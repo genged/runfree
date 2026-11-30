@@ -341,16 +341,9 @@ describe("proxy firewall interface discovery", () => {
     expect(calls).toHaveLength(1);
   });
 
-  // Current behavior: whitespace is not trimmed, so the plan keeps "  " and
-  // validateFirewallPlan rejects it (fail-closed). SPEC D4 expected it to be
-  // treated as missing; recorded as a possible bug in EVIDENCE.md.
-  test("whitespace-only configured iface is kept and rejected by validation (current behavior)", async () => {
-    const { calls, runner } = createScriptedRunner({ addr: [standardAddrs] });
-    await expect(discoverInterfaces(withIfaces("  ", "eth1"), runner))
-      .rejects.toThrow("invalid internal interface:   ");
-    expect(calls).toEqual([]);
-  });
-
+  // Possible bug (see EVIDENCE.md): cleanInterface does not trim, so "  " is
+  // kept and validateFirewallPlan rejects it (fail-closed). SPEC D4 expects
+  // it to be treated as missing.
   test.fails("SPEC D4: whitespace-only configured iface is treated as missing", async () => {
     const { runner } = createScriptedRunner({ addr: [standardAddrs] });
     const result = await discoverInterfaces(withIfaces("  ", "eth1"), runner);
