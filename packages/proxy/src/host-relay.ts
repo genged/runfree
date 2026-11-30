@@ -330,6 +330,66 @@ export function effectiveHostServicePorts(root: string): number[] {
   return Object.values(control.networkPolicy.hostServices).map((entry) => entry.port).sort((left, right) => left - right);
 }
 
+/**
+ * The relay's policy reload loop: `tick()` re-reads the effective selection
+ * when `active.json` was replaced (or the last load failed) and converges the
+ * relay onto it.
+ */
+export function createHostRelayReloader(
+  root: string,
+  relay: Pick<HostRelay, "reconcile">,
+  log: (line: string) => void,
+  loadPorts: (root: string) => number[] = effectiveHostServicePorts,
+): { tick(): Promise<void> } {
+  let previousError: string | undefined;
+  let current: number[] = [];
+  let running = false;
+  let pending = false;
+  // The selection file's identity at the last successful reload: the control
+  // plane is re-read only when `active.json` was replaced (rename gives it a
+  // new inode), not on every 250 ms poll.
+  let loadedSelection: string | undefined;
+  const selectionRevision = (): string => {
+    try {
+      const stat = fs.statSync(path.join(root, "active.json"));
+      return `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
+    } catch {
+      return "missing";
+    }
+  };
+  const tick = async (): Promise<void> => {
+    // A watch event during a running reconcile is not dropped: it runs once more.
+    if (running) {
+      pending = true;
+      return;
+    }
+    running = true;
+    try {
+      do {
+        pending = false;
+        const revision = selectionRevision();
+        if (revision !== loadedSelection || previousError !== undefined) {
+          try {
+            current = loadPorts(root);
+            loadedSelection = revision;
+            previousError = undefined;
+          } catch (error) {
+            // Same rule as the proxy: an unreadable generation keeps the previous
+            // valid one; the proxy's own cuts are the revocation.
+            const message = error instanceof Error ? error.message : String(error);
+            if (message !== previousError) log(`host-relay: effective policy reload failed, keeping the previous ports: ${message}`);
+            previousError = message;
+          }
+        }
+        await relay.reconcile(current);
+      } while (pending);
+    } finally {
+      running = false;
+    }
+  };
+  return { tick };
+}
+
 function readEtcHosts(): Pick<HostRelayConfigInput, "etcHosts" | "etcHostsStat"> {
   const stat = fs.statSync("/etc/hosts");
   return {
@@ -365,59 +425,14 @@ async function main(): Promise<void> {
     wildcardListener: (port) => procWildcardListener(port),
     log,
   });
-  let previousError: string | undefined;
-  let current: number[] = [];
-  let running = false;
-  let pending = false;
-  // The selection file's identity at the last successful reload: the control
-  // plane is re-read only when `active.json` was replaced (rename gives it a
-  // new inode), not on every 250 ms poll.
-  let loadedSelection: string | undefined;
-  const selectionRevision = (): string => {
-    try {
-      const stat = fs.statSync(path.join(root as string, "active.json"));
-      return `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
-    } catch {
-      return "missing";
-    }
-  };
-  const tick = async (): Promise<void> => {
-    // A watch event during a running reconcile is not dropped: it runs once more.
-    if (running) {
-      pending = true;
-      return;
-    }
-    running = true;
-    try {
-      do {
-        pending = false;
-        const revision = selectionRevision();
-        if (revision !== loadedSelection || previousError !== undefined) {
-          try {
-            current = effectiveHostServicePorts(root as string);
-            loadedSelection = revision;
-            previousError = undefined;
-          } catch (error) {
-            // Same rule as the proxy: an unreadable generation keeps the previous
-            // valid one; the proxy's own cuts are the revocation.
-            const message = error instanceof Error ? error.message : String(error);
-            if (message !== previousError) log(`host-relay: effective policy reload failed, keeping the previous ports: ${message}`);
-            previousError = message;
-          }
-        }
-        await relay.reconcile(current);
-      } while (pending);
-    } finally {
-      running = false;
-    }
-  };
-  await tick();
+  const reloader = createHostRelayReloader(root as string, relay, log);
+  await reloader.tick();
   // The selection (`active.json`) is replaced by rename in the effective
   // root, which a directory watch sees. The poll stays the fallback for a
   // missed or unsupported watch, so a watch failure only costs latency.
   let watcher: fs.FSWatcher | undefined;
   try {
-    watcher = fs.watch(root as string, { persistent: false }, () => void tick());
+    watcher = fs.watch(root as string, { persistent: false }, () => void reloader.tick());
     watcher.on("error", (error) => {
       log(`host-relay: effective policy watch failed, polling only: ${errorCode(error)}`);
       watcher?.close();
@@ -425,7 +440,7 @@ async function main(): Promise<void> {
   } catch (error) {
     log(`host-relay: effective policy watch unavailable, polling only: ${errorCode(error)}`);
   }
-  const timer = setInterval(() => void tick(), HOST_RELAY_POLL_MS);
+  const timer = setInterval(() => void reloader.tick(), HOST_RELAY_POLL_MS);
   const stop = (): void => {
     clearInterval(timer);
     watcher?.close();
