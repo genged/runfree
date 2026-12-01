@@ -399,6 +399,9 @@ the host reads.
 
 - The host writes a credential only into a prepared runtime that it
   validated.
+- The host validates against the effective runtime that startup recorded,
+  and only that one. Without it, or when the check fails, the host writes
+  nothing and the refusal names its cause.
 - A prepared value must be admitted within 120 s, then used within a further
   120 s.
 - The host reads no source while it holds the lifecycle lock.
@@ -408,8 +411,8 @@ the host reads.
 Why: a value must not land in a proxy or a policy that changed after the host
 read the value.
 
-Enforced: [admin-core.ts](../packages/cli/src/admin/admin-core.ts) `admitPreparedRuntimeTokenSources`  
-Tests: [admin-token-policy.test.ts](../scripts/admin-token-policy.test.ts), [proxy-token-write.test.ts](../packages/cli/src/admin/proxy-token-write.test.ts).
+Enforced: [admin-core.ts](../packages/cli/src/admin/admin-core.ts) `admitPreparedRuntimeTokenSources`, [component-state.ts](../packages/cli/src/runtime/component-state.ts) `resolveActiveRuntime`  
+Tests: [admin-token-policy.test.ts](../scripts/admin-token-policy.test.ts), [proxy-token-write.test.ts](../packages/cli/src/admin/proxy-token-write.test.ts), [runtime.test.ts](../packages/cli/src/runtime.test.ts) (active runtime parity).
 
 ### CRED-4. The proxy keeps a token only while its source still gives it.
 

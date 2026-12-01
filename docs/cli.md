@@ -922,6 +922,21 @@ Useful options:
 | `--show-refs` | `credential status`, `credential source show` | Also print each `op://` reference. Without it, a 1Password binding or key prints only `1password`. Control characters in a reference print as `?`. |
 | `--via <connection>` | `credential add`, `credential set-source` | Read the `--from-1password` reference, or the `--from-source` signing key, through a [1Password connection source](#1password-connection-sources). |
 
+`credential status` prints a `last sync:` line for each credential:
+
+| Line | Meaning |
+| --- | --- |
+| `ok (...) at <time>` | The last read succeeded and the proxy got the value. |
+| `failed (...) at <time>` | The last read failed. |
+| `stale (<reason>) — proxy holds the value resolved at <time>` | A short source failure. The proxy keeps the last good value and reads again at the next launch or when the refresh interval falls due. |
+| `stale (refresh refused: <cause>) — last value resolved at <time>; the proxy may no longer hold it` | A refresh was due, but the host refused to write to the proxy, for example because the running runtime cannot be checked. Run the command that `<cause>` names, or `runfree up`. |
+| `never` | No sync has run. |
+
+For a `jwt` or `google-service-account` source, `held value: expired at
+<time>` follows when the last signed value is past its TTL.
+`credential sync --watch` logs a refusal once when its reason changes and once
+when it clears, not on every retry.
+
 The CLI selects a destination by host and header only. When a credential
 already has a destination on that host and header with a different scope
 (path prefix or protocol), `credential add` and `credential link` refuse
