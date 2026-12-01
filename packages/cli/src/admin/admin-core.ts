@@ -3000,7 +3000,7 @@ function runtimeSecurityContractValidationIssue(
   if (proof.ok) return undefined;
   const issue = proof.issues[0];
   if (!issue) return `runtime security contract validation failed; run \`${remedy.up()}\``;
-  return `runtime security contract validation failed (${issue.container}: ${issue.code}: ${issue.detail}); run \`runfree up\``;
+  return `runtime security contract validation failed (${runtimeValidationCause(`${issue.container}: ${issue.code}: ${issue.detail}`)}); run \`${remedy.up()}\``;
 }
 
 function validatedRuntimeSecurityContractIssue(proof: NonNullable<AdminState["validatedRuntime"]>): RuntimeValidationOutcome {
@@ -3663,11 +3663,6 @@ export async function syncTokensSettlingSignals(options: TokenSyncOptions = {}):
 export type WatchCredentialReads = Readonly<{
   observedRuntime?: ProxyRuntime;
   reads: readonly CredentialReadInput[];
-  /**
-   * Why the pass reads nothing: the runtime validation refused it. Only our
-   * own runtime-state text, never a credential config or registry error.
-   */
-  refusal?: string;
 }>;
 
 /**
@@ -3699,7 +3694,7 @@ export function planWatchCredentialReads(input: Readonly<{
     storeGeneration = observedRuntime.storeGeneration;
   }
   if (runtimeState === "validation-required") {
-    return { observedRuntime, reads: [], refusal: runtimeStateMessage(runtimeState, observedRuntime?.validationMessage) };
+    return { observedRuntime, reads: [] };
   }
   if (runtimeState === "proxy-unreachable") return { observedRuntime, reads: [] };
   let policy: LoadedNetworkPolicy;

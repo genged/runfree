@@ -226,6 +226,27 @@ describe("retireLegacyRuntimeFiles", () => {
     expect(retiredEntries(runtimeDir)).toEqual([]);
   });
 
+  test("a leftover that cannot be removed warns once and does not stop the legacy tree from being retired", () => {
+    const { stateDir, runtimeDir, liveSnapshot } = stateDirWithLiveEntries();
+    const before = liveSnapshot();
+    writeLegacyTree(runtimeDir);
+    const stuck = path.join(runtimeDir, "retired-legacy.stuck");
+    fs.mkdirSync(stuck);
+    const rm = fs.rmSync;
+    vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+      if (String(target) === stuck) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+      rm(target, options);
+    });
+
+    const warnings = run(stateDir);
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(stuck);
+    expect(fs.existsSync(path.join(runtimeDir, "agent"))).toBe(false);
+    expect(retiredEntries(runtimeDir)).toEqual(["retired-legacy.stuck"]);
+    expect(liveSnapshot()).toBe(before);
+  });
+
   test("does nothing and warns once when the lifecycle lock is not held", () => {
     const { stateDir, runtimeDir } = stateDirWithLiveEntries();
     writeLegacyTree(runtimeDir);

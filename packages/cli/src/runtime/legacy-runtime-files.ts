@@ -80,7 +80,14 @@ export function retireLegacyRuntimeFiles(stateDir: string, options: RetireLegacy
       return;
     }
     for (const entry of fs.readdirSync(runtimeDir)) {
-      if (entry.startsWith(RETIRED_PREFIX)) removeRetired(path.join(runtimeDir, entry));
+      if (!entry.startsWith(RETIRED_PREFIX)) continue;
+      const retired = path.join(runtimeDir, entry);
+      // One stuck leftover must not stop the retire step below.
+      try {
+        removeRetired(retired);
+      } catch (error) {
+        warn(`could not remove ${retired} (${errorText(error)}); Runfree no longer reads it and the next startup retries`);
+      }
     }
     for (const entry of LEGACY_RUNTIME_ENTRIES) {
       const legacy = path.join(runtimeDir, entry);
@@ -88,7 +95,7 @@ export function retireLegacyRuntimeFiles(stateDir: string, options: RetireLegacy
       if (!stat) continue;
       const refusal = refusalReason(stat);
       if (refusal) {
-        warn(`legacy runtime path ${legacy} was left in place because ${refusal}; Runfree no longer reads it`);
+        warn(`legacy runtime path ${legacy} was left in place because ${refusal}; Runfree no longer reads it. Remove it by hand to stop this warning`);
         continue;
       }
       const retired = path.join(runtimeDir, `${RETIRED_PREFIX}${randomBytes(8).toString("hex")}`);
