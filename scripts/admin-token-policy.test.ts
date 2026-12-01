@@ -696,6 +696,10 @@ function installTokenSyncDockerFake(options: {
     }
     if (args[0] === "inspect") {
       if (args[1] === "--format" && text.includes("io.runfree.agent-image-input-digest")) {
+        if (env.FAKE_DOCKER_COMPONENT_INSPECT_STATUS === "timeout") {
+          // spawnSync killed the call at its timeout.
+          return spawnResult({ status: null, signal: "SIGTERM", error: Object.assign(new Error("spawnSync docker ETIMEDOUT"), { code: "ETIMEDOUT" }) });
+        }
         if (env.FAKE_DOCKER_COMPONENT_INSPECT_STATUS) {
           return spawnResult({ status: Number(env.FAKE_DOCKER_COMPONENT_INSPECT_STATUS), stderr: "Error response from daemon: context deadline exceeded\nsecond line\n" });
         }
@@ -4524,6 +4528,22 @@ describe("convergent proxy token store", () => {
         expect(receipt.resolvedAt).toBeLessThanOrEqual(preparedAfter);
         expect(preparedAfter).toBeLessThan(syncStartedAt);
         expect(published.stdout).not.toContain("credential sync deferred");
+      });
+
+      test("an inspect the hold allowance cuts short defers instead of refusing the runtime", async () => {
+        const { fakeDocker, hostOpBin, opLogPath, ackEnv } = await coldLaunch();
+        const published = await runAdmin(async () => {
+          prepareRuntimeTokenSources();
+          await credentialSyncIntent(coldSync());
+        }, { ...opEnv(fakeDocker, hostOpBin), ...ackEnv, FAKE_DOCKER_COMPONENT_INSPECT_STATUS: "timeout" }, launchState());
+
+        expect(published.status, published.stderr).toBe(TOKEN_SYNC_DEFERRED_STATUS);
+        expect(published.stdout).toContain("credential sync deferred to a source-truth sync: the locked credential sync used its time budget");
+        expect(published.stderr).not.toContain("validation-required");
+        // Only the preparation read a source; nothing was written or removed.
+        expect(readJsonLines(opLogPath)).toHaveLength(1);
+        expect(tokenWrites(fakeDocker.dockerLog)).toBe(0);
+        expect(tokenRemovalCount(fakeDocker.dockerLog)).toBe(0);
       });
 
       test("many credentials publish from one preparation with no source read under the lock", async () => {
