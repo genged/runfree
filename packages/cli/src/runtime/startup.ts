@@ -11,6 +11,7 @@ import { inspectRebindCreation, rebindParticipantIsAbsent } from "./control-plan
 
 import { projectHash } from "../project-identity.ts";
 import { runfreeLog, warn } from "../warnings.ts";
+import { retireLegacyRuntimeFiles } from "./legacy-runtime-files.ts";
 import { waitForProxyFirewallReadiness } from "./proxy-firewall-readiness.ts";
 import { planValidatedIngressForwardersForRebuild } from "./ingress-forwarder-ownership.ts";
 import { reclaimStaleSessionMcpCallbackForwarders } from "./session-callback-ingress.ts";
@@ -1854,6 +1855,7 @@ export async function startRuntime(
       try {
         heldLifecycleLock.assertHeld();
         selectedPlan = selectEffectiveRuntimePlan(activePlan);
+        retireLegacyRuntimeFiles(activePlan.paths.stateDir, { assertLockHeld: () => heldLifecycleLock.assertHeld() });
         heldLifecycleLock.assertHeld();
         if (!warm) timings.time("control-plane-selection", () => {
           const alreadySelected = readEffectiveControlPlaneV2(activePlan.paths.stateDir);
@@ -2257,6 +2259,7 @@ export async function startRuntime(
               // reads the fresh candidate proof as stale. Re-running this on
               // crash recovery re-selects the same digest.
               const selectedPlan = selectEffectiveRuntimePlan(activePlan);
+              retireLegacyRuntimeFiles(activePlan.paths.stateDir, { assertLockHeld: () => heldLifecycleLock.assertHeld() });
               heldLifecycleLock.assertHeld();
               // Token sync is the sensitive side effect: the only proof allowed
               // to authorize it is the one this process just minted against the

@@ -34,7 +34,7 @@ import {
   type ControlPlaneRebindTransaction,
 } from "../packages/cli/src/runtime/control-plane-rebind.ts";
 import { mcpOAuthCallbackPort } from "../packages/cli/src/runtime/mcp.ts";
-import { activeRuntimePlanFromContext } from "../packages/cli/src/runtime/plan.ts";
+import { selectEffectiveRuntimeGenerationForTest } from "../packages/cli/src/runtime/effective-generation.test-harness.ts";
 import { createRuntimeSecurityContract } from "../packages/cli/src/runtime/security-contract.ts";
 import {
   assertProviderMayRun,
@@ -43,6 +43,7 @@ import {
   type GoogleServiceAccountSource,
   jwtSigningKeyFromPem,
   readOnePasswordRef,
+  signedValueExpiresAt,
   runCommandSource,
   googleServiceAccountKeyFromJson,
   type JwtPrivateKeyCacheEntry,
@@ -321,8 +322,10 @@ function readSourceRegistry(): unknown {
   return JSON.parse(fs.readFileSync(path.join(home, ".config/runfree/sources.json"), "utf8")) as unknown;
 }
 
-function readTokenStatus(): Record<string, { message: string; ok: boolean; source?: string; state?: string; heldValueResolvedAt?: string }> {
-  return JSON.parse(fs.readFileSync(path.join(home, ".local/state/runfree/token-sync-status.json"), "utf8")) as Record<string, { message: string; ok: boolean; source?: string; state?: string; heldValueResolvedAt?: string }>;
+type TokenStatusRecordForTest = { message: string; ok: boolean; source?: string; state?: string; heldValueResolvedAt?: string; cause?: string; expiresAt?: string; syncedAt?: string };
+
+function readTokenStatus(): Record<string, TokenStatusRecordForTest> {
+  return JSON.parse(fs.readFileSync(path.join(home, ".local/state/runfree/token-sync-status.json"), "utf8")) as Record<string, TokenStatusRecordForTest>;
 }
 
 function adminStateDir(): string {
@@ -422,7 +425,9 @@ function expectedTokenSyncActivePlan() {
     fs.writeFileSync(project.paths.claudeMcpConfigPath, '{\n  "mcpServers": {}\n}\n');
   }
   ensureSelectedEffectiveControls();
-  return activeRuntimePlanFromContext(tokenSyncRuntimeContext());
+  // The faked running proxy was started from an effective runtime generation:
+  // admin validation reads only that generation.
+  return selectEffectiveRuntimeGenerationForTest(tokenSyncRuntimeContext());
 }
 
 function expectedTokenSyncContract() {
@@ -553,8 +558,16 @@ function verifyEs256Jwt(jwt: string, publicKeyPem: string): { header: Record<str
 // live proxy identity to be a real Docker object id (the control-plane rebind
 // journal only records 64-hex container ids and `runfree-<projectId>` compose
 // projects); every other caller keeps the short stand-ins.
-function installTokenSyncDockerFake(options: { composeProject?: string; onMarkerSwap?: () => void; onTokenWrite?: (tokenName: string) => void; proxyId?: string } = {}): { dockerLog: string; fakeBin: string; heldTokens: Set<string> } {
+function installTokenSyncDockerFake(options: {
+  composeProject?: string;
+  /** Per observation batch: true omits the validation marker and "stale" serves an outdated one, so the runtime is refused. */
+  markerRefused?: (script: string) => boolean | "stale";
+  onMarkerSwap?: () => void;
+  onTokenWrite?: (tokenName: string) => void;
+  proxyId?: string;
+} = {}): { dockerLog: string; fakeBin: string; heldTokens: Set<string> } {
   const proxyId = options.proxyId ?? "proxy-id";
+  const markerRefused = options.markerRefused;
   const onMarkerSwap = options.onMarkerSwap;
   const onTokenWrite = options.onTokenWrite;
   const composeProjectLabel = options.composeProject ?? "fake-project";
@@ -601,11 +614,12 @@ function installTokenSyncDockerFake(options: { composeProject?: string; onMarker
         fs.mkdirSync(path.dirname(file), { recursive: true });
         return file;
       };
-      if (env.FAKE_DOCKER_VALIDATION_MARKER !== "missing") {
+      const refusal = markerRefused?.(script) ?? false;
+      if (env.FAKE_DOCKER_VALIDATION_MARKER !== "missing" && refusal !== true) {
         // Simulates the proxy's token store being replaced once the trigger
         // file exists (the fake `op` creates its log on first resolution).
         const swapTrigger = env.FAKE_DOCKER_MARKER_SWAP_AFTER ?? env.FAKE_DOCKER_MARKER_SWAP_FLAG;
-        fs.writeFileSync(at("/run/runfree-runtime-validation.json"), swapTrigger && fs.existsSync(swapTrigger)
+        fs.writeFileSync(at("/run/runfree-runtime-validation.json"), refusal === "stale" || swapTrigger && fs.existsSync(swapTrigger)
           ? JSON.stringify({ ...JSON.parse(validationMarkerJson), proofVersion: 999 })
           : env.FAKE_DOCKER_VALIDATION_MARKER_JSON ?? validationMarkerJson);
       }
@@ -682,6 +696,13 @@ function installTokenSyncDockerFake(options: { composeProject?: string; onMarker
     }
     if (args[0] === "inspect") {
       if (args[1] === "--format" && text.includes("io.runfree.agent-image-input-digest")) {
+        if (env.FAKE_DOCKER_COMPONENT_INSPECT_STATUS === "timeout") {
+          // spawnSync killed the call at its timeout.
+          return spawnResult({ status: null, signal: "SIGTERM", error: Object.assign(new Error("spawnSync docker ETIMEDOUT"), { code: "ETIMEDOUT" }) });
+        }
+        if (env.FAKE_DOCKER_COMPONENT_INSPECT_STATUS) {
+          return spawnResult({ status: Number(env.FAKE_DOCKER_COMPONENT_INSPECT_STATUS), stderr: "Error response from daemon: context deadline exceeded\nsecond line\n" });
+        }
         let rows = expectedTokenSyncComponentRows(args.slice(3), proxyId);
         // The incarnation grouped into the component inspect.
         if (text.includes("{{.State.StartedAt}}") && env.FAKE_DOCKER_COMPONENT_ROW_SHAPE !== "without-started-at") {
@@ -696,6 +717,9 @@ function installTokenSyncDockerFake(options: { composeProject?: string; onMarker
         });
       }
       if (args[1] === proxyId || (args[1] === "agent-id" && args[2] === proxyId)) {
+        if (env.FAKE_DOCKER_CONTRACT_INSPECT_STATUS) {
+          return spawnResult({ status: Number(env.FAKE_DOCKER_CONTRACT_INSPECT_STATUS), stderr: "Error response from daemon: \u001b[31mbusy\n" });
+        }
         return spawnResult({ stdout: dockerInspectSecurityEvidence(args.slice(1), proxyId) });
       }
       if (text.includes(".State.Running") && text.includes(".State.StartedAt")) {
@@ -2035,6 +2059,61 @@ exit 0
       { args: ["document", "get", "AuthKey_KEY123", "--vault", "Private"] },
     ]);
     expect(dockerExecCalls(fakeDocker.dockerLog)).toHaveLength(2);
+  });
+
+  test("a signed value's expiry is the exp claim it was signed with; other sources have none", () => {
+    const createdAt = "2026-12-01T00:00:00.000Z";
+    const registry = {
+      jwt: { type: "jwt", alg: "ES256", privateKey: { source: "1password", ref: "op://a/b" }, headers: {}, claims: {}, ttlSeconds: 1140, createdAt },
+      gsa: { type: "google-service-account", keyJson: { source: "1password", ref: "op://a/c" }, clientEmail: "sa@example.iam.gserviceaccount.com",
+        scopes: ["https://www.googleapis.com/auth/webmasters.readonly"], ttlSeconds: 3600, createdAt },
+      cmd: { type: "command", argv: ["/bin/true"], displayArgv: ["true"], createdAt },
+    } as Parameters<typeof signedValueExpiresAt>[1];
+    const part = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString("base64url");
+    // Signed later than any read start: the claim, not the read time, decides.
+    const exp = Date.parse("2026-12-01T10:19:42.000Z") / 1000;
+    const token = `${part({ alg: "ES256" })}.${part({ iat: exp - 1140, exp })}.sig`;
+    expect(signedValueExpiresAt({ source: "named", name: "jwt" }, registry, token)).toBe("2026-12-01T10:19:42.000Z");
+    expect(signedValueExpiresAt({ source: "named", name: "gsa" }, registry, token)).toBe("2026-12-01T10:19:42.000Z");
+    expect(signedValueExpiresAt({ source: "named", name: "jwt" }, registry, "not-a-jwt")).toBeUndefined();
+    expect(signedValueExpiresAt({ source: "named", name: "jwt" }, registry, `${part({})}.${part({ exp: "soon" })}.sig`)).toBeUndefined();
+    expect(signedValueExpiresAt({ source: "named", name: "cmd" }, registry, token)).toBeUndefined();
+    expect(signedValueExpiresAt({ source: "env", env: "GITHUB_TOKEN" }, registry, token)).toBeUndefined();
+  });
+
+  test("credential status prints when a held JWT value expired", async () => {
+    const { fakeDocker, hostOpBin } = await configureAppStoreJwtFixture({ refreshEvery: "18m" });
+    // The watcher read the source an hour ago: its 19m value has expired.
+    const resolvedAt = Date.now() - 60 * 60 * 1000;
+    const watch = await runAdmin(() => credentialSyncIntent({ verbose: false, watch: true, quiet: false, delayFirstSync: false, cacheSourceSecrets: true }), {
+      FAKE_DOCKER_LOG: fakeDocker.dockerLog,
+      OP_SERVICE_ACCOUNT_TOKEN: "op-session",
+      PATH: `${fakeDocker.fakeBin}${path.delimiter}${hostOpBin}${path.delimiter}${process.env.PATH ?? ""}`,
+      RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "1",
+      RUNFREE_TEST_TOKEN_SYNC_WATCH_NOW_MS: String(resolvedAt),
+      RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "1",
+    });
+    expect(watch.status, watch.stderr).toBe(0);
+    // The signer stamps whole seconds: exp is the signing second plus the 19m ttl.
+    const expiresAt = new Date((Math.floor(resolvedAt / 1000) + 19 * 60) * 1000).toISOString();
+    expect(readTokenStatus()["appstore-connect"]).toMatchObject({ ok: true, state: "ok", expiresAt });
+
+    const status = await runAdmin(() => credentialStatus({ name: "appstore-connect" }));
+    expect(status.status, status.stderr).toBe(0);
+    expect(status.stdout).toContain(`  held value: expired at ${expiresAt}`);
+  });
+
+  test("credential status reads a status file written before refusal causes and expiry existed", async () => {
+    writeFixtureRepo({ hosts: ["api.github.com"], tokens: { github: { description: "GitHub token", credentials: [{ host: "api.github.com", header: "Authorization", scheme: "bearer" }] } } });
+    writeTokenConfig({ github: { source: "env", env: "GITHUB_TOKEN" } });
+    fs.mkdirSync(adminStateDir(), { recursive: true });
+    fs.writeFileSync(path.join(adminStateDir(), "token-sync-status.json"), JSON.stringify({
+      github: { source: "env", ok: true, syncedAt: "2026-06-18T00:00:00.000Z", message: "synced to proxy tmpfs" },
+    }));
+    const status = await runAdmin(() => credentialStatus({ name: "github" }));
+    expect(status.status, status.stderr).toBe(0);
+    expect(status.stdout).toContain("  last sync: ok (synced to proxy tmpfs) at 2026-06-18T00:00:00.000Z");
+    expect(status.stdout).not.toContain("held value:");
   });
 
   test("credential sync watch derives JWT refresh interval from ttl", async () => {
@@ -3784,6 +3863,15 @@ describe("convergent proxy token store", () => {
       expect(fs.existsSync(marker)).toBe(true);
     });
 
+    test("a call the total budget cuts short defers; a call past its own limit is a failed observation", () => {
+      // The total runs out during the call: a deferral, never a verdict about
+      // the runtime (a cut-short docker inspect is not "validation-required").
+      expect(() => withAdminCallTimeout(20_000, () => runCapture("sleep", ["5"]), 200)).toThrow(TokenSyncDeferredError);
+      // The per-call limit with total left over stays an ordinary failure.
+      const timedOut = withAdminCallTimeout(200, () => runCapture("sleep", ["5"]), 30_000);
+      expect(timedOut.status).not.toBe(0);
+    });
+
     test("a locked write that fails or times out defers and removes nothing", async () => {
       writeGithubOnePasswordFixture();
       const fakeDocker = installTokenSyncDockerFake();
@@ -3878,6 +3966,152 @@ describe("convergent proxy token store", () => {
       const free = tryAcquireControlLock(adminProjectInfoForTokenSync());
       expect(free).toBeDefined();
       free?.release();
+    });
+
+    // A watcher pass a credential precheck refuses reads no source. It says
+    // so once per reason, marks due tokens stale with the cause under the
+    // token-store lock, and says once when a pass works again.
+    async function refusedWatchFixture(options: { due: boolean }) {
+      writeGithubOnePasswordFixture();
+      writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/token", refreshEverySeconds: 600 } });
+      // One answer per watcher pass: `true` omits the validation marker,
+      // "stale" serves an outdated one, `false` serves the valid one. A pass
+      // opens with the plan's marker-only observation; the precheck's later
+      // observations in the same pass get the same answer.
+      let answers: Array<boolean | "stale"> | undefined;
+      let passes = 0;
+      let current: boolean | "stale" = false;
+      const fakeDocker = installTokenSyncDockerFake({
+        markerRefused: (script) => {
+          if (!answers) return false;
+          const planObservation = !script.includes("held-token-names") && !script.includes("request-proxy-status") && !script.includes("firewall-status");
+          if (planObservation) current = answers[passes++] ?? false;
+          return current;
+        },
+      });
+      const hostOpBin = makeHostOpBin();
+      const opLogPath = path.join(tmpBase, `refused-watch-op-${Math.random().toString(16).slice(2)}.jsonl`);
+      installFakeOp(hostOpBin, { logPath: opLogPath, output: "ghp_secret\n" });
+      await populate(fakeDocker, hostOpBin);
+      const ackEnv = await convergeSelectedGeneration();
+      const [receipt] = readReceiptsFile();
+      // Due: resolved 20 minutes ago, refreshed every 10. Not due: just now.
+      const heldAt = options.due ? Date.now() - 20 * 60 * 1000 : receipt.resolvedAt;
+      fs.writeFileSync(receiptsFilePath(), `${JSON.stringify({ schemaVersion: 1, receipts: [{ ...receipt, resolvedAt: heldAt }] })}\n`);
+      fs.writeFileSync(opLogPath, "");
+      const watch = (passAnswers: Array<boolean | "stale">, env: NodeJS.ProcessEnv = ackEnv) => {
+        answers = passAnswers;
+        passes = 0;
+        return runAdmin(() => credentialSyncIntent({
+          verbose: false, watch: true, quiet: true, delayFirstSync: false, cacheSourceSecrets: true,
+        }), {
+          ...opEnv(fakeDocker, hostOpBin),
+          ...env,
+          RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: String(passAnswers.length),
+          RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "0",
+        }, { policyAccess: "effective-read-only" });
+      };
+      return { fakeDocker, heldAt, opLogPath, watch };
+    }
+    const refusalLines = (stderr: string) => stderr.split("\n").filter((line) => line.startsWith("credential sync watch refused: "));
+    const recoveryLines = (stderr: string) => stderr.split("\n").filter((line) => line.startsWith("credential sync watch resumed"));
+
+    test("a refused watcher pass logs its cause once, marks due tokens stale, and logs its recovery once", async () => {
+      const fixture = await refusedWatchFixture({ due: true });
+
+      // One refused due pass: one line, the due token stale with its cause.
+      const refused = await fixture.watch([true]);
+      expect(refused.status, refused.stderr).toBe(0);
+      expect(refusalLines(refused.stderr)).toHaveLength(1);
+      expect(refusalLines(refused.stderr)[0]).toContain("runtime validation required before proxy token sync");
+      expect(refused.stderr).not.toContain("credential sync watch iteration failed");
+      expect(readJsonLines(fixture.opLogPath)).toEqual([]);
+      expect(tokenRemovalCount(fixture.fakeDocker.dockerLog)).toBe(0);
+      const staleRecord = readTokenStatus().github;
+      const heldValueResolvedAt = new Date(fixture.heldAt).toISOString();
+      expect(staleRecord).toMatchObject({ ok: false, state: "stale", heldValueResolvedAt });
+      expect(staleRecord.cause).toBe(refusalLines(refused.stderr)[0]?.slice("credential sync watch refused: ".length));
+
+      // `credential status` names the refusal, not the interval re-read, and
+      // never claims the proxy still holds the value.
+      const status = await runAdmin(() => credentialStatus({ name: "github" }));
+      expect(status.status, status.stderr).toBe(0);
+      expect(status.stdout).toContain(`  last sync: stale (refresh refused: ${staleRecord.cause}) — last value resolved at ${heldValueResolvedAt}; the proxy may no longer hold it; read again once the refusal clears (last attempt ${staleRecord.syncedAt})`);
+      expect(status.stdout).not.toContain("refresh interval falls due");
+      expect(status.stdout).not.toContain("proxy holds");
+
+      // Two refused passes with the same reason, then a working one: one
+      // refusal line, one recovery line, and the token is ok again.
+      const recovered = await fixture.watch([true, true, false]);
+      expect(recovered.status, recovered.stderr).toBe(0);
+      expect(refusalLines(recovered.stderr)).toHaveLength(1);
+      expect(recoveryLines(recovered.stderr)).toHaveLength(1);
+      expect(readJsonLines(fixture.opLogPath)).toHaveLength(1);
+      expect(readTokenStatus().github).toMatchObject({ ok: true, state: "ok" });
+      expect(readTokenStatus().github.cause).toBeUndefined();
+    });
+
+    test("a refused watcher pass logs a new line when the reason changes", async () => {
+      const fixture = await refusedWatchFixture({ due: true });
+      const watch = await fixture.watch([true, "stale", "stale", false]);
+      expect(watch.status, watch.stderr).toBe(0);
+      const lines = refusalLines(watch.stderr);
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).not.toBe(lines[1]);
+      expect(lines[1]).toContain("runtime validation marker has stale proof version");
+      expect(recoveryLines(watch.stderr)).toHaveLength(1);
+    });
+
+    test("a refused watcher pass leaves a token that is not yet due ok", async () => {
+      const fixture = await refusedWatchFixture({ due: false });
+      const before = readTokenStatus().github;
+      expect(before).toMatchObject({ ok: true, state: "ok" });
+      const refused = await fixture.watch([true]);
+      expect(refusalLines(refused.stderr)).toHaveLength(1);
+      expect(readTokenStatus().github).toEqual(before);
+    });
+
+    test("a refusal by the plan's own precheck is deduplicated and marks due tokens stale", async () => {
+      const fixture = await refusedWatchFixture({ due: true });
+      // No consumer acknowledges the selected policy generation: the plan's
+      // precheck refuses before any source read.
+      const refused = await fixture.watch([false, false], {});
+      expect(refused.status, refused.stderr).toBe(0);
+      const lines = refusalLines(refused.stderr);
+      expect(lines).toEqual(["credential sync watch refused: credential resolution requires request-proxy and firewall acknowledgement of the selected effective policy generation"]);
+      expect(refused.stderr).not.toContain("credential sync watch iteration failed");
+      expect(readJsonLines(fixture.opLogPath)).toEqual([]);
+      expect(readTokenStatus().github).toMatchObject({
+        ok: false,
+        state: "stale",
+        cause: "credential resolution requires request-proxy and firewall acknowledgement of the selected effective policy generation",
+      });
+    });
+
+    test("a refusal cause never carries an unreadable host credential config", async () => {
+      writeGithubOnePasswordFixture();
+      writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/token", refreshEverySeconds: 600 } });
+      let armed = false;
+      const fakeDocker = installTokenSyncDockerFake({ markerRefused: () => armed });
+      const hostOpBin = makeHostOpBin();
+      installFakeOp(hostOpBin, { output: "ghp_secret\n" });
+      await populate(fakeDocker, hostOpBin);
+      const ackEnv = await convergeSelectedGeneration();
+      const before = fs.readFileSync(path.join(adminStateDir(), "token-sync-status.json"), "utf8");
+      fs.writeFileSync(tokenConfigPath(), "{ SENTINEL-CREDENTIAL-CONFIG");
+      armed = true;
+      const refused = await runAdmin(() => credentialSyncIntent({
+        verbose: false, watch: true, quiet: true, delayFirstSync: false, cacheSourceSecrets: true,
+      }), {
+        ...opEnv(fakeDocker, hostOpBin),
+        ...ackEnv,
+        RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "1",
+        RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "0",
+      }, { policyAccess: "effective-read-only" });
+      expect(refused.stderr).toContain("credential sync watch refused: ");
+      expect(refused.stderr).not.toContain("SENTINEL");
+      // No due set can be decided without the config: the status file is untouched.
+      expect(fs.readFileSync(path.join(adminStateDir(), "token-sync-status.json"), "utf8")).toBe(before);
     });
 
     // Record the selected effective policy generation as converged, the state
@@ -4294,6 +4528,22 @@ describe("convergent proxy token store", () => {
         expect(receipt.resolvedAt).toBeLessThanOrEqual(preparedAfter);
         expect(preparedAfter).toBeLessThan(syncStartedAt);
         expect(published.stdout).not.toContain("credential sync deferred");
+      });
+
+      test("an inspect the hold allowance cuts short defers instead of refusing the runtime", async () => {
+        const { fakeDocker, hostOpBin, opLogPath, ackEnv } = await coldLaunch();
+        const published = await runAdmin(async () => {
+          prepareRuntimeTokenSources();
+          await credentialSyncIntent(coldSync());
+        }, { ...opEnv(fakeDocker, hostOpBin), ...ackEnv, FAKE_DOCKER_COMPONENT_INSPECT_STATUS: "timeout" }, launchState());
+
+        expect(published.status, published.stderr).toBe(TOKEN_SYNC_DEFERRED_STATUS);
+        expect(published.stdout).toContain("credential sync deferred to a source-truth sync: the locked credential sync used its time budget");
+        expect(published.stderr).not.toContain("validation-required");
+        // Only the preparation read a source; nothing was written or removed.
+        expect(readJsonLines(opLogPath)).toHaveLength(1);
+        expect(tokenWrites(fakeDocker.dockerLog)).toBe(0);
+        expect(tokenRemovalCount(fakeDocker.dockerLog)).toBe(0);
       });
 
       test("many credentials publish from one preparation with no source read under the lock", async () => {
@@ -5162,6 +5412,32 @@ describe("convergent proxy token store", () => {
     const malformed = await runAdmin(() => credentialSyncIntent(syncInput), opEnv(fakeDocker, hostOpBin));
     expect(malformed.status).toBe(1);
     expect(readReceiptsFile()).toHaveLength(0);
+  });
+
+  test("a failed docker inspect on the validation path names its exit status and Docker's first error line", async () => {
+    writeGithubOnePasswordFixture();
+    const fakeDocker = installTokenSyncDockerFake();
+    const hostOpBin = makeHostOpBin();
+    const opLogPath = path.join(tmpBase, `inspect-failure-op-${Math.random().toString(16).slice(2)}.jsonl`);
+    installFakeOp(hostOpBin, { logPath: opLogPath, output: "ghp_secret\n" });
+
+    const component = await runAdmin(() => credentialSyncIntent(syncInput), {
+      ...opEnv(fakeDocker, hostOpBin),
+      FAKE_DOCKER_COMPONENT_INSPECT_STATUS: "124",
+    });
+    expect(component.status).toBe(1);
+    expect(component.stderr).toContain("runtime component labels cannot be inspected (docker inspect exit 124: Error response from daemon: context deadline exceeded)");
+    expect(component.stderr).not.toContain("second line");
+
+    const contract = await runAdmin(() => credentialSyncIntent(syncInput), {
+      ...opEnv(fakeDocker, hostOpBin),
+      FAKE_DOCKER_CONTRACT_INSPECT_STATUS: "1",
+    });
+    expect(contract.status).toBe(1);
+    expect(contract.stderr).toContain("runtime security contract cannot be checked (docker inspect exit 1: Error response from daemon:  [31mbusy)");
+    expect(contract.stderr).not.toContain("\u001b");
+    // Refused before any source read.
+    expect(fs.existsSync(opLogPath)).toBe(false);
   });
 
   test("a transient store-generation read failure fails the run without deleting or writing receipts", async () => {

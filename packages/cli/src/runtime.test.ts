@@ -131,6 +131,9 @@ import { defaultConfig, projectControlPaths, type RunfreeConfig, type ProjectInf
 import { service, serviceHostNames } from "../../../scripts/services.ts";
 import { agentRuntimeImageTag, effectiveRuntimeDigest, proxyRuntimeImageTag } from "./agent-image.ts";
 import { desiredServiceEntry } from "./admin/service-policy.ts";
+import { currentRuntimeValidationTarget } from "./admin/admin-core.ts";
+import { createAdminState } from "./admin/context.ts";
+import { runAdminAction } from "./admin/options.ts";
 import {
   approveNetworkCandidate,
   approveRuntimeIsolationControl,
@@ -195,6 +198,7 @@ import {
 import { sessionContainerInspectJsonFixture, sessionContainerRecordFixture } from "./runtime/session-container.test-harness.ts";
 import { createRetainedSessionRebindProofPlan } from "./runtime/session-admission-driver-preflight.ts";
 import { boundCallbackForwarder } from "./runtime/session-callback-ingress.test-harness.ts";
+import { selectEffectiveRuntimeGenerationForTest } from "./runtime/effective-generation.test-harness.ts";
 import { INGRESS_FORWARDER_IMAGE } from "./runtime/ingress-forwarder.ts";
 import { hostBootId, hostProcessStart } from "./runtime/host-identity.ts";
 import { createSessionLaunchTarget } from "./runtime/session-launch.ts";
@@ -3638,28 +3642,26 @@ describe("runtime recovery", () => {
     });
   });
 
-  test("logs use the generated project runtime compose file when available", async () => {
+  test("logs use the selected generation's compose file, never a stale legacy runtime tree", async () => {
     const fakeBin = path.join(tmp, "fake-bin");
     const logs = installFakeRuntimeCommands(fakeBin);
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
     persistRuntimeNetwork(project, fixedNetwork);
-    const generatedRuntimeRoot = path.join(project.paths.stateDir, "runtime");
-    writeRuntimeAssets(generatedRuntimeRoot);
-    const generatedComposeDir = path.join(generatedRuntimeRoot, "agent");
-    const generatedComposeFile = path.join(generatedComposeDir, "compose.yaml");
-    fs.writeFileSync(generatedComposeFile, "services:\n  proxy: {}\n");
+    const legacyRuntimeRoot = path.join(project.paths.stateDir, "runtime");
+    writeRuntimeAssets(legacyRuntimeRoot);
+    fs.writeFileSync(path.join(legacyRuntimeRoot, "agent", "compose.yaml"), "services:\n  proxy: {}\n");
     const env = useFakeRuntime(logs, {
       FAKE_COMPOSE_PROJECT: composeProjectName(projectRoot),
       FAKE_COMPOSE_CONTAINERS: `${FAKE_AGENT_CONTAINER_ID}\n`,
     });
+    const context: RuntimeContext = { projectRoot, project, runtimeRoot: path.join(tmp, "runtime"), env };
+    const selected = selectEffectiveRuntimeGenerationForTest(context);
+    const generatedComposeDir = selected.activeRuntime.composeDirectory;
+    const generatedComposeFile = selected.activeRuntime.composeFile;
+    expect(generatedComposeDir.startsWith(path.join(legacyRuntimeRoot, "materializations"))).toBe(true);
 
-    const status = await logsRuntime({
-      projectRoot,
-      project,
-      runtimeRoot: path.join(tmp, "runtime"),
-      env,
-    }, nodeRuntimeIO, { service: "proxy", verbose: false });
+    const status = await logsRuntime(context, nodeRuntimeIO, { service: "proxy", verbose: false });
 
     expect(status).toBe(0);
     const logsCall = readJsonLines(logs.dockerLog).find((entry) => Array.isArray(entry.args)
@@ -5033,6 +5035,84 @@ describe("runtime command flow", () => {
       expect(denyProbeRuns(io.calls.slice(start))).toBe(1);
       const after = JSON.parse(fs.readFileSync(recordPath(context), "utf8")) as { writtenAt: string };
       expect(Date.parse(after.writtenAt)).toBeGreaterThanOrEqual(Date.parse(before.writtenAt));
+    });
+
+    describe("legacy runtime files", () => {
+      const runtimeDirOf = (context: RuntimeContext): string => path.join(context.project.paths.stateDir, "runtime");
+      function plantLegacyTree(context: RuntimeContext): void {
+        const legacy = path.join(runtimeDirOf(context), "agent");
+        fs.mkdirSync(legacy, { recursive: true });
+        // The pre-materialization compose that wedged credential refresh.
+        fs.writeFileSync(path.join(legacy, "compose.yaml"), "services:\n  proxy:\n    environment:\n      X: ${RUNFREE_MCP_OPERATION_POLICY_HOST_PATH}\n");
+      }
+      function liveSnapshot(context: RuntimeContext): string {
+        const runtimeDir = runtimeDirOf(context);
+        const walk = (target: string): string[] => fs.lstatSync(target).isDirectory()
+          ? fs.readdirSync(target).sort().flatMap((entry) => walk(path.join(target, entry)))
+          : [`${path.relative(runtimeDir, target)}=${fs.readFileSync(target, "utf8")}`];
+        return JSON.stringify(walk(path.join(runtimeDir, "materializations"))
+          .concat(fs.readFileSync(path.join(runtimeDir, "effective.json"), "utf8")));
+      }
+
+      test.each([
+        ["runfree up", {}],
+        ["a warm launch", { launch: true }],
+      ] as const)("%s retires a legacy runtime/agent tree and reclaims leftovers, leaving the live generation", async (_label, options) => {
+        const context = launchContext();
+        const io = createRuntimeIO();
+        await warmedUp(context, io);
+        plantLegacyTree(context);
+        fs.mkdirSync(path.join(runtimeDirOf(context), "retired-legacy.leftover", "agent"), { recursive: true });
+        const before = liveSnapshot(context);
+
+        expect((await startRuntime(context, io, false, { ...options })).status).toBe(0);
+
+        expect(fs.readdirSync(runtimeDirOf(context)).filter((entry) => entry === "agent" || entry.startsWith("retired-legacy")))
+          .toEqual([]);
+        expect(liveSnapshot(context)).toBe(before);
+        expect(fs.existsSync(path.join(runtimeDirOf(context), "v2"))).toBe(true);
+        expect((await startRuntime(context, io, false, { launch: true })).status).toBe(0);
+      });
+
+      test("a legacy runtime/agent symlink is refused and its target untouched; startup still succeeds", async () => {
+        const context = launchContext();
+        const io = createRuntimeIO();
+        await warmedUp(context, io);
+        const outside = path.join(tmp, "outside-legacy");
+        fs.mkdirSync(outside, { recursive: true });
+        fs.writeFileSync(path.join(outside, "compose.yaml"), "keep\n");
+        fs.symlinkSync(outside, path.join(runtimeDirOf(context), "agent"));
+
+        expect((await startRuntime(context, io, false, {})).status).toBe(0);
+
+        expect(fs.lstatSync(path.join(runtimeDirOf(context), "agent")).isSymbolicLink()).toBe(true);
+        expect(fs.readFileSync(path.join(outside, "compose.yaml"), "utf8")).toBe("keep\n");
+        expect(pendingWarningsForTest().filter((event) => event.message.includes("legacy runtime path"))).toHaveLength(1);
+      });
+
+      test("a rename failure logs one warning and startup continues", async () => {
+        const context = launchContext();
+        const io = createRuntimeIO();
+        await warmedUp(context, io);
+        plantLegacyTree(context);
+        const legacy = path.join(runtimeDirOf(context), "agent");
+        const rename = fs.renameSync;
+        const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+          if (String(from) === legacy) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+          rename(from, to);
+        });
+        try {
+          expect((await startRuntime(context, io, false, {})).status).toBe(0);
+        } finally {
+          spy.mockRestore();
+        }
+        expect(fs.existsSync(path.join(legacy, "compose.yaml"))).toBe(true);
+        expect(pendingWarningsForTest().filter((event) => event.message.includes("legacy runtime files"))).toHaveLength(1);
+
+        // Reclamation: the next startup retires it.
+        expect((await startRuntime(context, io, false, { launch: true })).status).toBe(0);
+        expect(fs.existsSync(legacy)).toBe(false);
+      });
     });
 
     test("a startup whose session reconcile fails writes no warm-proof record, and the next launch reclaims", async () => {
@@ -10379,6 +10459,34 @@ describe("runtime command flow", () => {
     expect(io.calls).not.toContainEqual(expect.objectContaining({ method: "admin" }));
   });
 
+  test("sessions probes with the package inspector, never a stale legacy runtime tree", async () => {
+    const projectRoot = path.join(tmp, "project");
+    const project = prepareProject(projectRoot);
+    persistRuntimeNetwork(project, fixedNetwork);
+    const context: RuntimeContext = { projectRoot, project, runtimeRoot: path.join(tmp, "runtime"), env: { PATH: "/fake-bin" } };
+    selectEffectiveRuntimeGenerationForTest(context);
+    fs.mkdirSync(path.join(project.paths.stateDir, "runtime", "agent"), { recursive: true });
+    fs.writeFileSync(path.join(project.paths.stateDir, "runtime", "agent", "inspect-active-sessions.sh"), "LEGACY-INSPECTOR");
+    const projectName = composeProjectName(projectRoot);
+    const io = createRuntimeIO({
+      capture: (command, args) => {
+        if (command === "docker" && args[0] === "ps"
+          && args.includes(`label=com.docker.compose.project=${projectName}`)
+          && args.includes("label=com.docker.compose.service=agent")) {
+          return captureResult(0, "agent-id\n");
+        }
+        return captureResult(0);
+      },
+    });
+
+    expect(await sessionsRuntime(context, io)).toBe(0);
+    const probes = io.calls.filter((call) => call.command === "docker" && call.args[0] === "exec" && call.input !== undefined);
+    expect(probes.map((call) => call.input)).toContain(
+      fs.readFileSync(path.join(context.runtimeRoot, "agent", "inspect-active-sessions.sh"), "utf8"),
+    );
+    expect(probes.map((call) => call.input).join("\n")).not.toContain("LEGACY-INSPECTOR");
+  });
+
   test("sessions lists live per-session lifecycle sessions without a Compose agent", async () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
@@ -10947,3 +11055,109 @@ describe("runtime command flow", () => {
   });
 
 });
+
+// One state dir, two readers: the credential watcher's admin validation
+// target and the startup that wrote the validation marker must agree on the
+// contract hash. A stale pre-generation runtime tree under the state dir is
+// never a render source for either.
+describe("active runtime parity", () => {
+  function parityContext(): RuntimeContext {
+    const projectRoot = path.join(tmp, "project");
+    const project = prepareProject(projectRoot);
+    // A real startup persists the network it chose; the admin reader takes it
+    // from there, not from the fixture's context.
+    fs.writeFileSync(path.join(project.paths.stateDir, "runtime-network.json"), `${JSON.stringify(fixedNetwork, null, 2)}\n`);
+    return {
+      projectRoot,
+      project,
+      runtimeRoot: path.join(tmp, "runtime"),
+      env: { PATH: "/fake-bin", XDG_STATE_HOME: path.join(tmp, "xdg-state") },
+      network: fixedNetwork,
+    };
+  }
+
+  // The admin state the watcher builds from the command context: the package
+  // root and the generated runtime environment, no supplied runtime context.
+  async function adminTargetHash(context: RuntimeContext, launchEnv?: NodeJS.ProcessEnv): Promise<string | undefined> {
+    const env = launchEnv ?? runtimeEnvironment(context.projectRoot, context.project, context.runtimeRoot, context.env, undefined, {
+      runtimeDigest: effectiveRuntimeDigest(context.projectRoot, context.project.config),
+    });
+    const state = createAdminState({
+      projectRoot: context.projectRoot,
+      packageRoot: context.runtimeRoot,
+      policyPath: context.project.paths.controlProxyActivePath,
+      tokenConfigPath: context.project.paths.tokenConfigPath,
+      stateDir: context.project.paths.stateDir,
+      env,
+    });
+    let hash: string | undefined;
+    await runAdminAction(state, () => {
+      const resolved = currentRuntimeValidationTarget();
+      if (!resolved.ok) throw new Error(resolved.cause);
+      hash = resolved.target.contract.contractHash;
+    });
+    return hash;
+  }
+
+  function validatedContractHash(io: { calls: RuntimeIoCall[] }): string {
+    const index = runtimeValidationMarkerWriteIndex(io);
+    const input = io.calls[index]?.input;
+    if (input === undefined) throw new Error("startup wrote no runtime validation marker");
+    return (JSON.parse(input) as { contractHash: string }).contractHash;
+  }
+
+  test("a selected generation of another project throws before any Docker call", async () => {
+    const context = parityContext();
+    // Another project whose state dir is this one selects its own generation.
+    const otherRoot = path.join(tmp, "other");
+    const other: RuntimeContext = { ...context, projectRoot: otherRoot, project: prepareProject(otherRoot) };
+    expect(other.project.paths.stateDir).toBe(context.project.paths.stateDir);
+    selectEffectiveRuntimeGenerationForTest(other);
+    const io = createRuntimeIO();
+    expect(() => logsRuntime(context, io, { service: "proxy", verbose: false }))
+      .toThrow("selected runtime generation belongs to another project");
+    expect(() => activeRuntimePlanFromContext(context)).toThrow("selected runtime generation belongs to another project");
+    expect(io.calls.filter((call) => call.command === "docker")).toEqual([]);
+  });
+
+  test.each([false, true])("the admin target hashes the contract startup validated (stale legacy tree: %s)", async (legacy) => {
+    const context = parityContext();
+    const io = createRuntimeIO();
+    expect((await startRuntime(context, io, false, {})).status).toBe(0);
+    const validated = validatedContractHash(io);
+    if (legacy) {
+      // A pre-generation runtime tree whose Compose file still interpolates a
+      // variable the current topology digest does not classify.
+      const legacyAgent = path.join(context.project.paths.stateDir, "runtime", "agent");
+      fs.mkdirSync(legacyAgent, { recursive: true });
+      const compose = fs.readFileSync(path.join(context.runtimeRoot, "agent", "compose.yaml"), "utf8")
+        .replace("services:\n", "x-legacy: ${RUNFREE_MCP_OPERATION_POLICY_HOST_PATH:?required}\nservices:\n");
+      fs.writeFileSync(path.join(legacyAgent, "compose.yaml"), compose);
+    }
+    const sessionStart = createRuntimeSecurityContract(
+      activeRuntimePlanFromContext(generatedRuntimeContextIfAvailable(context)),
+    ).contractHash;
+    expect(sessionStart).toBe(validated);
+    expect(await adminTargetHash(context)).toBe(validated);
+  });
+
+  // The watcher inherits the launch environment, whose runtime root names the
+  // generation's materialization. The package root, not that variable, is the
+  // render source, so the watcher still validates.
+  test("a watcher that inherits the materialization root as RUNFREE_RUNTIME_ROOT hashes the validated contract", async () => {
+    const context = parityContext();
+    const io = createRuntimeIO();
+    expect((await startRuntime(context, io, false, {})).status).toBe(0);
+    const validated = validatedContractHash(io);
+    const generation = generatedRuntimeContextIfAvailable(context);
+    expect(generation.runtimeRoot.startsWith(path.join(context.project.paths.stateDir, "runtime"))).toBe(true);
+    const launchEnv = {
+      ...runtimeEnvironment(context.projectRoot, context.project, context.runtimeRoot, context.env, undefined, {
+        runtimeDigest: effectiveRuntimeDigest(context.projectRoot, context.project.config),
+      }),
+      RUNFREE_RUNTIME_ROOT: generation.runtimeRoot,
+    };
+    expect(await adminTargetHash(context, launchEnv)).toBe(validated);
+  });
+});
+

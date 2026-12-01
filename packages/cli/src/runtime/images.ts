@@ -3,9 +3,9 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import {
-  readEffectiveRuntimeGeneration,
   createRuntimeComponentState,
   readRuntimeGenerationManifest,
+  resolveActiveRuntime,
   runtimeGenerationManifestPath,
   selectEffectiveRuntimeGeneration,
   serializeRuntimeGenerationManifest,
@@ -76,7 +76,13 @@ import {
 } from "./dependency-overlays.ts";
 import { composeProjectName, projectHash } from "./env.ts";
 import { persistGitRepositoryLayout } from "./git-layout.ts";
-import { runtimeContextFromPlan, type ActiveRuntimePlan, type RuntimePlan } from "./plan.ts";
+import {
+  resolveActiveRuntimeForContext,
+  runtimeContextForActiveRuntime,
+  runtimeContextFromPlan,
+  type ActiveRuntimePlan,
+  type RuntimePlan,
+} from "./plan.ts";
 import {
   createSessionTemplateArtifactV1,
   serializeSessionTemplateArtifactV1,
@@ -134,29 +140,10 @@ function verboseRuntimeImage(options: RuntimeImageOptions | undefined, message: 
   if (options?.verbose) runfreeLog(`verbose: ${message}`);
 }
 
-export function projectRuntimeRoot(context: RuntimeContext): string {
-  return path.join(context.project.paths.stateDir, "runtime");
-}
-
 export function generatedRuntimeContextIfAvailable(context: RuntimeContext): RuntimeContext {
-  const manifest = readEffectiveRuntimeGeneration(context.project.paths.stateDir);
-  const legacyRoot = projectRuntimeRoot(context);
-  const runtimeRoot = manifest
-    ? path.dirname(runtimeGenerationManifestPath(context.project.paths.stateDir, manifest.components.materializationDigest))
-    : legacyRoot;
-  if (!fs.existsSync(path.join(runtimeRoot, "agent", "compose.yaml"))) return context;
-  if (manifest && (
-    manifest.projectId !== projectHash(context.projectRoot)
-    || manifest.composeProject !== composeProjectName(context.projectRoot)
-  )) {
-    throw new Error("selected runtime generation belongs to another project");
-  }
-  return {
-    ...context,
-    baseRuntimeRoot: context.baseRuntimeRoot ?? context.runtimeRoot,
-    runtimeRoot,
-    ...(manifest ? { runtimeComponents: manifest.components, agentImage: manifest.images.agent } : {}),
-  };
+  // No live generation yet: startup creates one from the package runtime.
+  const resolved = resolveActiveRuntimeForContext(context);
+  return resolved.kind === "effective" ? runtimeContextForActiveRuntime(context, resolved) : context;
 }
 
 function sortedBuildArgs(args: Record<string, string> | undefined): Array<[string, string]> {
@@ -1159,15 +1146,12 @@ export function materializeRetainedRebindRuntimePlan(
 }
 
 export function existingActiveRuntimePlan(plan: RuntimePlan): ActiveRuntimePlan {
-  const manifest = readEffectiveRuntimeGeneration(plan.paths.stateDir);
-  if (manifest) {
-    if (manifest.projectId !== plan.projectId || manifest.composeProject !== plan.composeProjectName) {
-      throw new Error("selected runtime generation belongs to another project");
-    }
-    const runtimeRoot = path.dirname(runtimeGenerationManifestPath(
-      plan.paths.stateDir,
-      manifest.components.materializationDigest,
-    ));
+  const resolved = resolveActiveRuntime(plan.paths.stateDir, {
+    projectId: plan.projectId,
+    composeProject: plan.composeProjectName,
+  });
+  if (resolved.kind === "effective") {
+    const { manifest, runtimeRoot } = resolved;
     return withActiveRuntime(plan, {
       activeRuntimeRoot: runtimeRoot,
       composeFile: path.join(runtimeRoot, "agent", "compose.yaml"),
@@ -1180,17 +1164,14 @@ export function existingActiveRuntimePlan(plan: RuntimePlan): ActiveRuntimePlan 
       state: "effective",
     });
   }
-  const legacyRuntimeRoot = projectRuntimeRoot(runtimeContextFromPlan(plan));
-  const runtimeRoot = fs.existsSync(path.join(legacyRuntimeRoot, "agent", "compose.yaml"))
-    ? legacyRuntimeRoot
-    : plan.baseRuntimeRoot;
+  const runtimeRoot = plan.baseRuntimeRoot;
   const agentImage = plan.agentImage?.projectImage ?? agentRuntimeImageTag(plan.components.embeddedAgentImageInputDigest);
   return withActiveRuntime(plan, {
     activeRuntimeRoot: runtimeRoot,
     composeFile: path.join(runtimeRoot, "agent", "compose.yaml"),
     composeDirectory: path.join(runtimeRoot, "agent"),
     runtimeDigest: plan.runtimeDigest,
-    materialized: runtimeRoot === plan.projectRuntimeRoot,
+    materialized: false,
     agentImage,
     proxyImage: proxyRuntimeImageTag(plan.components.proxyImageInputDigest),
     state: "legacy",

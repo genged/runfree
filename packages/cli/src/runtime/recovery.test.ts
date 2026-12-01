@@ -879,6 +879,31 @@ describe("live classification and launch plans", () => {
     }).state).toBe("active");
   });
 
+  // The resume path classifies with its command context (runtime.ts
+  // `resumeRecoveryRuntime`): the inspector comes from the package runtime,
+  // never from a stale pre-generation tree under the project state.
+  test("the live classifier never runs the inspector from a stale legacy runtime tree", () => {
+    hostEvidence(undefined, { outcome: "interrupted", exitStatus: 137, endedAt: "2026-07-31T00:02:00.000Z" });
+    const item = firstItem();
+    const context = runtimeContext();
+    fs.mkdirSync(path.join(context.runtimeRoot, "agent"), { recursive: true });
+    fs.writeFileSync(path.join(context.runtimeRoot, "agent", "inspect-active-sessions.sh"), "package-inspector");
+    fs.mkdirSync(path.join(stateDir, "runtime", "agent"), { recursive: true });
+    fs.writeFileSync(path.join(stateDir, "runtime", "agent", "inspect-active-sessions.sh"), "LEGACY-INSPECTOR");
+    const inputs: Array<string | undefined> = [];
+    const io = {
+      capture: (_command: string, _args: string[], options?: { input?: string }) => {
+        inputs.push(options?.input);
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    } as unknown as RuntimeIO;
+
+    classifyRecoveryItemLive(item, context, io, { activeSessions: [], agentContainerId: "agent-id" });
+
+    expect(inputs).toContain("package-inspector");
+    expect(inputs.join("\n")).not.toContain("LEGACY-INSPECTOR");
+  });
+
   test("builds descriptor-owned argv and never interpolates the conversation id into shell source", () => {
     claudeEvidence();
     const item = firstItem();

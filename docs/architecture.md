@@ -1188,6 +1188,14 @@ re-reads every source, so a value rotated or revoked at its source reaches the
 proxy seconds later. The reuse and failure rules are in
 [security-rules.md](security-rules.md#credentials).
 
+One selector decides which runtime is live: the effective runtime that
+startup records in the project state. Session start, the credential watcher,
+`runfree credential sync`, and a policy reload all check the proxy against
+that runtime and nothing else. Files left from older runtime layouts are
+never read; startup removes them. When no effective runtime is recorded, or
+the running proxy cannot be checked against it, the host writes no credential
+and names the cause and the fix.
+
 ## Services
 
 Services are named host bundles. Curated services ship with Runfree, and `runfree service explain <id>` describes one; user-defined services use `user-*` ids and are stored under the Runfree XDG config root. Credentialless operational services cover native subscription/login traffic for Claude and Codex, and model-catalog reads for Pi. Pi's model-provider access remains a separate choice. These services are distinct from credential-bearing API-key services.

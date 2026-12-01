@@ -5,12 +5,27 @@ import path from "node:path";
 
 import { afterEach, expect, test, vi } from "vitest";
 
+// Task-local fault injection: a topology digest that fails the way a Compose
+// file with an unclassified interpolation does.
+const topologyFault = vi.hoisted(() => ({ message: undefined as string | undefined }));
+vi.mock("../runtime/topology-digest.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../runtime/topology-digest.ts")>();
+  return {
+    ...actual,
+    runtimeTopologyDigest: (...args: Parameters<typeof actual.runtimeTopologyDigest>) => {
+      if (topologyFault.message !== undefined) throw new Error(topologyFault.message);
+      return actual.runtimeTopologyDigest(...args);
+    },
+  };
+});
+
 import { defaultConfig, projectControlPaths, type ProjectInfo } from "../config.ts";
 import { approveNetworkCandidate, approveRuntimeIsolationControl } from "../control/approvals.ts";
 import { captureDesiredPolicyCandidate } from "../control/candidates.ts";
 import { publishEffectivePolicyGeneration } from "../control/effective.ts";
-import { activeRuntimePlanFromContext } from "../runtime/plan.ts";
+import { selectEffectiveRuntimeGenerationForTest } from "../runtime/effective-generation.test-harness.ts";
 import { createRuntimeSecurityContract } from "../runtime/security-contract.ts";
+import { currentRuntimeValidationTarget, proxyRuntime } from "./admin-core.ts";
 import { createAdminState } from "./context.ts";
 import { domainList, reloadProxy, runAdminAction, takeLastTokenSyncReceipts, credentialSyncIntent } from "./options.ts";
 import { ensureClaudeMcpConfigFile, mcpOAuthCallbackPort } from "../runtime/mcp.ts";
@@ -20,6 +35,7 @@ let consoleLogSpy: ReturnType<typeof vi.spyOn> | undefined;
 let consoleErrorSpy: ReturnType<typeof vi.spyOn> | undefined;
 
 afterEach(() => {
+  topologyFault.message = undefined;
   consoleLogSpy?.mockRestore();
   consoleLogSpy = undefined;
   consoleErrorSpy?.mockRestore();
@@ -118,7 +134,9 @@ function expectedAdminTarget(options: {
     fs.writeFileSync(project.paths.claudeMcpConfigPath, '{\n  "mcpServers": {}\n}\n');
   }
   prepareSelectedAdminControls(options.projectRoot, project, options.policyPath);
-  const plan = activeRuntimePlanFromContext({
+  // The faked running proxy was started from an effective runtime generation:
+  // admin validation reads only that generation.
+  const plan = selectEffectiveRuntimeGenerationForTest({
     projectRoot: options.projectRoot,
     project,
     runtimeRoot: path.join(process.cwd(), "packages/agent-runtime"),
@@ -1212,3 +1230,172 @@ test.each(["binding", "required-removal", "optional-addition", "named-change", "
     } finally { clearPreparedRuntimeTokenSources(project); fs.rmSync(root, { recursive: true, force: true }); }
   },
 );
+
+// The admin paths validate against the effective runtime generation only.
+// Each refusal below names its cause and happens before any proxy restart or
+// credential source read.
+function validationTargetFixture(options: { tokenConfig?: string; selectGeneration?: boolean } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-admin-validation-target-"));
+  const projectRoot = path.join(root, "project");
+  const policyPath = path.join(projectRoot, ".runfree", "network-policy.json");
+  const stateDir = path.join(root, "state");
+  const tokenConfigPath = path.join(root, "config", "tokens.json");
+  const sourceConfigPath = path.join(root, "config", "sources.json");
+  fs.mkdirSync(path.dirname(policyPath), { recursive: true });
+  fs.mkdirSync(path.dirname(tokenConfigPath), { recursive: true });
+  const credentials = [{ host: "api.github.com", header: "Authorization", scheme: "bearer" }];
+  fs.writeFileSync(policyPath, JSON.stringify({ hosts: ["api.github.com"], tokens: { github: { description: "GitHub", credentials } } }));
+  fs.writeFileSync(tokenConfigPath, options.tokenConfig ?? JSON.stringify({ github: { source: "named", name: "fixture" } }));
+  fs.writeFileSync(sourceConfigPath, JSON.stringify({ fixture: { type: "command", argv: [fs.realpathSync(process.execPath), "--version"],
+    displayArgv: ["node", "--version"], createdAt: "2026-09-06T00:00:00.000Z" } }));
+  const runtimeDigest = "sha256:validation-target";
+  const contractOptions = { policyPath, projectRoot, runtimeDigest, stateDir, tokenConfigPath };
+  const expected = options.selectGeneration === false ? undefined : expectedAdminTarget(contractOptions);
+  if (options.selectGeneration === false) {
+    fs.mkdirSync(projectRoot, { recursive: true });
+    prepareSelectedAdminControls(projectRoot, adminTestProjectInfo(contractOptions), policyPath);
+  }
+  // A stale pre-generation runtime tree whose Compose file interpolates a
+  // variable no current topology classifies: never a validation input.
+  fs.mkdirSync(path.join(stateDir, "runtime", "agent"), { recursive: true });
+  fs.writeFileSync(path.join(stateDir, "runtime", "agent", "compose.yaml"),
+    "services:\n  proxy:\n    environment:\n      X: ${RUNFREE_MCP_OPERATION_POLICY_HOST_PATH:?required}\n");
+  const calls: Array<{ command: string; args: string[] }> = [];
+  const processes = vi.fn((command: string, args: string[]) => {
+    calls.push({ command, args: [...args] });
+    const reply = (stdout: string) => ({ status: 0, stdout, stderr: "", pid: 1, signal: null, output: [] });
+    if (command !== "docker") return reply("");
+    if (args[0] === "ps") return reply(args.join(" ").includes("com.docker.compose.service=proxy") ? "proxy-id\n" : "agent-id\n");
+    if (args[0] === "inspect" && args.join(" ").includes("com.docker.compose.project")) return reply("runfree-test\n");
+    // A stopped proxy: reload-policy goes straight to its restart path.
+    if (args[0] === "inspect") return reply("false\n");
+    return reply("");
+  });
+  const state = createAdminState({ projectRoot, policyPath, stateDir, tokenConfigPath, sourceConfigPath, processRunner: processes,
+    env: {
+      HOME: root,
+      PATH: process.env.PATH,
+      RUNFREE_RUNTIME_DIGEST: runtimeDigest,
+      RUNFREE_RUNTIME_ROOT: path.join(process.cwd(), "packages/agent-runtime"),
+      XDG_CONFIG_HOME: path.join(root, ".config"),
+      XDG_STATE_HOME: path.join(root, ".local", "state"),
+    } });
+  const disruptions = () => calls.filter((call) => call.command === "docker"
+    && (call.args.includes("restart") || call.args.includes("start") || call.args[0] === "exec"));
+  const sourceReads = () => calls.filter((call) => call.command !== "docker" && call.command !== "command");
+  return { root, projectRoot, stateDir, state, expected, disruptions, sourceReads };
+}
+
+async function targetCause(state: ReturnType<typeof createAdminState>): Promise<string | undefined> {
+  let cause: string | undefined;
+  await runAdminAction(state, () => {
+    const resolved = currentRuntimeValidationTarget();
+    cause = resolved.ok ? undefined : resolved.cause;
+  });
+  return cause;
+}
+
+test("the admin validation target ignores a stale legacy runtime tree and hashes the effective generation", async () => {
+  const fixture = validationTargetFixture();
+  try {
+    let hash: string | undefined;
+    expect(await runAdminAction(fixture.state, () => {
+      const resolved = currentRuntimeValidationTarget();
+      if (!resolved.ok) throw new Error(resolved.cause);
+      hash = resolved.target.contract.contractHash;
+    })).toBe(0);
+    expect(hash).toBe(fixture.expected?.contract.contractHash);
+  } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+});
+
+test.each([
+  ["a named source", undefined],
+  ["a malformed host credential config", "{ SENTINEL-CREDENTIAL-CONFIG"],
+])("with no effective runtime generation, reload-policy refuses naming runfree up before restart or source read (%s)", async (_label, tokenConfig) => {
+  const fixture = validationTargetFixture({ selectGeneration: false, ...(tokenConfig ? { tokenConfig } : {}) });
+  consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+  consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(await targetCause(fixture.state)).toBe("no effective runtime generation");
+    const status = await runAdminAction(fixture.state, () => reloadProxy());
+    const errors = consoleErrorSpy.mock.calls.flat().join("\n");
+    expect(status).not.toBe(0);
+    expect(errors).toContain("runtime security contract cannot be checked (no effective runtime generation); run `runfree up`");
+    expect(errors).not.toContain("SENTINEL");
+    expect(fixture.disruptions()).toEqual([]);
+    expect(fixture.sourceReads()).toEqual([]);
+  } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+});
+
+test("a generation selected for another project is refused before any Docker call", async () => {
+  const fixture = validationTargetFixture();
+  try {
+    // Another project sharing this state dir selects its own generation.
+    fs.rmSync(path.join(fixture.stateDir, "runtime", "effective.json"));
+    const otherRoot = path.join(fixture.root, "other");
+    const otherPolicy = path.join(otherRoot, ".runfree", "network-policy.json");
+    fs.mkdirSync(path.dirname(otherPolicy), { recursive: true });
+    fs.writeFileSync(otherPolicy, JSON.stringify({ hosts: [], tokens: {} }));
+    expectedAdminTarget({ policyPath: otherPolicy, projectRoot: otherRoot, runtimeDigest: "sha256:other",
+      stateDir: fixture.stateDir, tokenConfigPath: path.join(fixture.root, "config", "tokens.json") });
+    expect(await targetCause(fixture.state)).toBe("selected runtime generation belongs to another project");
+    expect(fixture.disruptions()).toEqual([]);
+    expect(fixture.sourceReads()).toEqual([]);
+  } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+});
+
+test("an injected topology-digest failure is named in the refusal", async () => {
+  const fixture = validationTargetFixture();
+  try {
+    topologyFault.message = "compose interpolation RUNFREE_INJECTED_FAULT is unclassified";
+    expect(await targetCause(fixture.state)).toBe("compose interpolation RUNFREE_INJECTED_FAULT is unclassified");
+    // The startup proof handed to an in-process admin pass.
+    const validatedRuntime = {
+      components: fixture.expected?.contract.components, contractHash: fixture.expected?.contract.contractHash,
+      mcpOAuthCallbackPort: mcpOAuthCallbackPort(fixture.projectRoot), mcpOAuthCallbackTopologyVersion: 2,
+      projectId: projectHash(fixture.projectRoot), proofVersion: 4, proxyId: "proxy-id",
+    } as NonNullable<ReturnType<typeof createAdminState>["validatedRuntime"]>;
+    let message: string | undefined;
+    await runAdminAction({ ...fixture.state, validatedRuntime }, () => {
+      message = proxyRuntime().validationMessage;
+    });
+    expect(message).toBe("runtime security contract cannot be checked (compose interpolation RUNFREE_INJECTED_FAULT is unclassified); run `runfree up`");
+  } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+});
+
+test("a refusal cause keeps our own words and drops JSON parser text and control characters", async () => {
+  const fixture = validationTargetFixture();
+  try {
+    fs.writeFileSync(path.join(fixture.stateDir, "dependency-overlays.json"), "SENTINEL-OVERLAY\u001b[2J");
+    const cause = await targetCause(fixture.state);
+    expect(cause).toContain(`dependency overlay record ${path.join(fixture.stateDir, "dependency-overlays.json")} is unreadable`);
+    expect(cause).toContain("(not valid JSON)");
+    expect(cause).not.toContain("SENTINEL");
+    expect(cause).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+  } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+});
+
+// A cause that already names its remedy is not given a second one.
+test.each([
+  ["a cause with its own remedy", "malformed",
+    "runtime security contract cannot be checked: runtime effective selection is malformed; recreate the runtime with `runfree destroy --force`, then `runfree up`"],
+  ["a cause without a remedy", "fault",
+    "runtime security contract cannot be checked (compose interpolation RUNFREE_INJECTED_FAULT is unclassified); run `runfree up`"],
+] as const)("the refusal names one remedy (%s)", async (_label, shape, expected) => {
+  const fixture = validationTargetFixture();
+  try {
+    if (shape === "malformed") fs.writeFileSync(path.join(fixture.stateDir, "runtime", "effective.json"), "{ torn");
+    else topologyFault.message = "compose interpolation RUNFREE_INJECTED_FAULT is unclassified";
+    const validatedRuntime = {
+      components: fixture.expected?.contract.components, contractHash: fixture.expected?.contract.contractHash,
+      mcpOAuthCallbackPort: mcpOAuthCallbackPort(fixture.projectRoot), mcpOAuthCallbackTopologyVersion: 2,
+      projectId: projectHash(fixture.projectRoot), proofVersion: 4, proxyId: "proxy-id",
+    } as NonNullable<ReturnType<typeof createAdminState>["validatedRuntime"]>;
+    let message: string | undefined;
+    await runAdminAction({ ...fixture.state, validatedRuntime }, () => {
+      message = proxyRuntime().validationMessage;
+    });
+    expect(message).toBe(expected);
+    expect(message?.match(/`runfree up`/g)).toHaveLength(1);
+  } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+});

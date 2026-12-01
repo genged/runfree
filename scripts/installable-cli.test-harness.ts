@@ -24,7 +24,8 @@ import {
   publishEffectivePolicyGeneration,
   readActiveControlSelection,
 } from "../packages/cli/src/control/effective.ts";
-import { activeRuntimePlanFromContext, type ActiveRuntimePlan } from "../packages/cli/src/runtime/plan.ts";
+import type { ActiveRuntimePlan } from "../packages/cli/src/runtime/plan.ts";
+import { selectEffectiveRuntimeGenerationForTest } from "../packages/cli/src/runtime/effective-generation.test-harness.ts";
 import { createRuntimeSecurityContract } from "../packages/cli/src/runtime/security-contract.ts";
 import { cliEntryArgv } from "../tests/support/prebuilt-entry.ts";
 
@@ -146,7 +147,9 @@ export function runtimeTargetForTsCliProject(project: ProjectInfo): {
   if (!fs.existsSync(project.paths.claudeMcpConfigPath)) {
     fs.writeFileSync(project.paths.claudeMcpConfigPath, '{\n  "mcpServers": {}\n}\n');
   }
-  const plan = activeRuntimePlanFromContext({
+  // The faked running proxy was started from an effective runtime generation:
+  // admin validation reads only that generation.
+  const plan = selectEffectiveRuntimeGenerationForTest({
     projectRoot: tmp,
     project,
     runtimeRoot: path.join(tmpBase, "xdg-data/runfree/current/runtime"),

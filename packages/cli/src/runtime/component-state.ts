@@ -290,3 +290,31 @@ export function readEffectiveRuntimeGeneration(stateDir: string): RuntimeGenerat
   if (!manifest) throw new Error(`runtime effective selection references a missing materialization; ${RUNTIME_SELECTION_REMEDY}`);
   return manifest;
 }
+
+export type ActiveRuntimeResolution =
+  | Readonly<{ kind: "effective"; manifest: RuntimeGenerationManifest; runtimeRoot: string }>
+  | Readonly<{ kind: "none"; reason: string }>;
+
+/**
+ * The one answer to "which runtime generation is live". Only the effective
+ * selection names it: a runtime tree found elsewhere under the state directory
+ * is never evidence of what the running proxy was created from. A missing
+ * pointer is `none` (startup creates one); a damaged pointer, a symlink, or a
+ * missing materialization throws its own remedy, and a generation of another
+ * project throws before any caller can act on it.
+ */
+export function resolveActiveRuntime(
+  stateDir: string,
+  expected: Readonly<{ projectId: string; composeProject: string }>,
+): ActiveRuntimeResolution {
+  const manifest = readEffectiveRuntimeGeneration(stateDir);
+  if (!manifest) return { kind: "none", reason: "no effective runtime generation" };
+  if (manifest.projectId !== expected.projectId || manifest.composeProject !== expected.composeProject) {
+    throw new Error("selected runtime generation belongs to another project");
+  }
+  return {
+    kind: "effective",
+    manifest,
+    runtimeRoot: runtimeMaterializationRoot(stateDir, manifest.components.materializationDigest),
+  };
+}
