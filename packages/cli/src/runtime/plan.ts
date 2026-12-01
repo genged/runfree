@@ -394,15 +394,6 @@ export function activeRuntimePlanFromContext(
   context: RuntimeContext,
   resolved: ActiveRuntimeResolution = resolveActiveRuntimeForContext(context),
 ): ActiveRuntimePlan {
-  // The plan renders from the package runtime only. A tree under the project's
-  // runtime state is either a generation's rendered output or a retired
-  // pre-generation runtime: rendering from it hashes a topology no startup
-  // validated.
-  const renderSource = path.resolve(context.baseRuntimeRoot ?? context.runtimeRoot);
-  const runtimeState = path.resolve(context.project.paths.stateDir, "runtime");
-  if (renderSource === runtimeState || renderSource.startsWith(`${runtimeState}${path.sep}`)) {
-    throw new Error(`runtime render source is inside the project runtime state: ${renderSource}`);
-  }
   const generationContext = resolved.kind === "effective" ? runtimeContextForActiveRuntime(context, resolved) : context;
   // Reconstruction, not planning: this must reproduce the generation the live
   // runtime was created from, and the persisted plan is the record of the

@@ -2803,7 +2803,12 @@ function runtimeValidationCause(error: unknown): string {
   return own.length > 300 ? `${own.slice(0, 300)}...` : own;
 }
 
+// A cause from our own runtime-state readers may already name its remedy
+// (a damaged selection names `runfree destroy --force`, then `runfree up`).
+const NAMED_REMEDY = /`runfree [^`]+`/;
+
 function runtimeContractUncheckable(cause: string): string {
+  if (NAMED_REMEDY.test(cause)) return `runtime security contract cannot be checked: ${cause}`;
   return `runtime security contract cannot be checked (${cause}); run \`${remedy.up()}\``;
 }
 
@@ -2820,7 +2825,10 @@ export function currentRuntimeValidationTarget():
     const base: RuntimeContext = supplied ?? {
       projectRoot: projectRoot(),
       project: adminProjectInfo(),
-      runtimeRoot: childEnv().RUNFREE_RUNTIME_ROOT ?? currentAdminState().packageRoot,
+      // The package runtime is the render source. RUNFREE_RUNTIME_ROOT can
+      // name a generation's materialization (a watcher inherits the launch
+      // environment), which is rendered output, not a source.
+      runtimeRoot: currentAdminState().packageRoot,
       env: childEnv(),
     };
     const resolved = resolveActiveRuntimeForContext(base);

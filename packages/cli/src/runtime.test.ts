@@ -11000,8 +11000,8 @@ describe("active runtime parity", () => {
 
   // The admin state the watcher builds from the command context: the package
   // root and the generated runtime environment, no supplied runtime context.
-  async function adminTargetHash(context: RuntimeContext): Promise<string | undefined> {
-    const env = runtimeEnvironment(context.projectRoot, context.project, context.runtimeRoot, context.env, undefined, {
+  async function adminTargetHash(context: RuntimeContext, launchEnv?: NodeJS.ProcessEnv): Promise<string | undefined> {
+    const env = launchEnv ?? runtimeEnvironment(context.projectRoot, context.project, context.runtimeRoot, context.env, undefined, {
       runtimeDigest: effectiveRuntimeDigest(context.projectRoot, context.project.config),
     });
     const state = createAdminState({
@@ -11061,6 +11061,26 @@ describe("active runtime parity", () => {
     ).contractHash;
     expect(sessionStart).toBe(validated);
     expect(await adminTargetHash(context)).toBe(validated);
+  });
+
+  // The watcher inherits the launch environment, whose runtime root names the
+  // generation's materialization. The package root, not that variable, is the
+  // render source, so the watcher still validates.
+  test("a watcher that inherits the materialization root as RUNFREE_RUNTIME_ROOT hashes the validated contract", async () => {
+    const context = parityContext();
+    const io = createRuntimeIO();
+    expect((await startRuntime(context, io, false, {})).status).toBe(0);
+    const validated = validatedContractHash(io);
+    const generation = generatedRuntimeContextIfAvailable(context);
+    expect(generation.runtimeRoot.startsWith(path.join(context.project.paths.stateDir, "runtime"))).toBe(true);
+    const launchEnv = {
+      ...runtimeEnvironment(context.projectRoot, context.project, context.runtimeRoot, context.env, undefined, {
+        runtimeDigest: effectiveRuntimeDigest(context.projectRoot, context.project.config),
+      }),
+      RUNFREE_PACKAGE_ROOT: generation.runtimeRoot,
+      RUNFREE_RUNTIME_ROOT: generation.runtimeRoot,
+    };
+    expect(await adminTargetHash(context, launchEnv)).toBe(validated);
   });
 });
 

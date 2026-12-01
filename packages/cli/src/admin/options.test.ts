@@ -1375,3 +1375,27 @@ test("a refusal cause keeps our own words and drops JSON parser text and control
   } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
 });
 
+// A cause that already names its remedy is not given a second one.
+test.each([
+  ["a cause with its own remedy", "malformed",
+    "runtime security contract cannot be checked: runtime effective selection is malformed; recreate the runtime with `runfree destroy --force`, then `runfree up`"],
+  ["a cause without a remedy", "fault",
+    "runtime security contract cannot be checked (compose interpolation RUNFREE_INJECTED_FAULT is unclassified); run `runfree up`"],
+] as const)("the refusal names one remedy (%s)", async (_label, shape, expected) => {
+  const fixture = validationTargetFixture();
+  try {
+    if (shape === "malformed") fs.writeFileSync(path.join(fixture.stateDir, "runtime", "effective.json"), "{ torn");
+    else topologyFault.message = "compose interpolation RUNFREE_INJECTED_FAULT is unclassified";
+    const validatedRuntime = {
+      components: fixture.expected?.contract.components, contractHash: fixture.expected?.contract.contractHash,
+      mcpOAuthCallbackPort: mcpOAuthCallbackPort(fixture.projectRoot), mcpOAuthCallbackTopologyVersion: 2,
+      projectId: projectHash(fixture.projectRoot), proofVersion: 4, proxyId: "proxy-id",
+    } as NonNullable<ReturnType<typeof createAdminState>["validatedRuntime"]>;
+    let message: string | undefined;
+    await runAdminAction({ ...fixture.state, validatedRuntime }, () => {
+      message = proxyRuntime().validationMessage;
+    });
+    expect(message).toBe(expected);
+    expect(message?.match(/`runfree up`/g)).toHaveLength(1);
+  } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+});
