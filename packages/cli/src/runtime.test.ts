@@ -10381,6 +10381,34 @@ describe("runtime command flow", () => {
     expect(io.calls).not.toContainEqual(expect.objectContaining({ method: "admin" }));
   });
 
+  test("sessions probes with the package inspector, never a stale legacy runtime tree", async () => {
+    const projectRoot = path.join(tmp, "project");
+    const project = prepareProject(projectRoot);
+    persistRuntimeNetwork(project, fixedNetwork);
+    const context: RuntimeContext = { projectRoot, project, runtimeRoot: path.join(tmp, "runtime"), env: { PATH: "/fake-bin" } };
+    selectEffectiveRuntimeGenerationForTest(context);
+    fs.mkdirSync(path.join(project.paths.stateDir, "runtime", "agent"), { recursive: true });
+    fs.writeFileSync(path.join(project.paths.stateDir, "runtime", "agent", "inspect-active-sessions.sh"), "LEGACY-INSPECTOR");
+    const projectName = composeProjectName(projectRoot);
+    const io = createRuntimeIO({
+      capture: (command, args) => {
+        if (command === "docker" && args[0] === "ps"
+          && args.includes(`label=com.docker.compose.project=${projectName}`)
+          && args.includes("label=com.docker.compose.service=agent")) {
+          return captureResult(0, "agent-id\n");
+        }
+        return captureResult(0);
+      },
+    });
+
+    expect(await sessionsRuntime(context, io)).toBe(0);
+    const probes = io.calls.filter((call) => call.command === "docker" && call.args[0] === "exec" && call.input !== undefined);
+    expect(probes.map((call) => call.input)).toContain(
+      fs.readFileSync(path.join(context.runtimeRoot, "agent", "inspect-active-sessions.sh"), "utf8"),
+    );
+    expect(probes.map((call) => call.input).join("\n")).not.toContain("LEGACY-INSPECTOR");
+  });
+
   test("sessions lists live per-session lifecycle sessions without a Compose agent", async () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
