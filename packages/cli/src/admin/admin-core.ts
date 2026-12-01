@@ -2056,9 +2056,12 @@ function adminSpawnSync(
   const deadlineBounded = remaining === undefined ? options : { ...options, timeout: Math.max(1, Math.floor(Math.min(options.timeout || remaining, remaining))) };
   const callBound = adminCallTimeoutMs.getStore();
   let callLimit = callBound?.callMs;
+  // Whether the sync's total, not the per-call limit, bounds this call.
+  let boundByTotal = false;
   if (callBound?.deadline !== undefined) {
     const left = callBound.deadline - performance.now();
     if (left <= 0) throw new TokenSyncDeferredError("the locked credential sync used its time budget");
+    boundByTotal = left < callBound.callMs;
     callLimit = Math.min(callLimit as number, left);
   }
   const bounded = callLimit === undefined
@@ -2069,8 +2072,9 @@ function adminSpawnSync(
   if (deadline !== undefined && performance.now() >= deadline) throw new Error("proxy reload lifecycle budget ended; sessions were preserved; retry runtime reload-policy --force");
   // A call the total cut short says nothing about what it observed: a
   // timed-out docker inspect must defer like the check above, never read as a
-  // runtime that failed validation. The unlocked order observes again.
-  if (callBound?.deadline !== undefined && performance.now() >= callBound.deadline) {
+  // runtime that failed validation. The unlocked order observes again. The
+  // timeout flag, not the clock: a rounded kill can land just before the total.
+  if (boundByTotal && (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
     throw new TokenSyncDeferredError("the locked credential sync used its time budget");
   }
   return result;
