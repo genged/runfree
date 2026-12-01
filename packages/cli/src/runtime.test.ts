@@ -5037,6 +5037,84 @@ describe("runtime command flow", () => {
       expect(Date.parse(after.writtenAt)).toBeGreaterThanOrEqual(Date.parse(before.writtenAt));
     });
 
+    describe("legacy runtime files", () => {
+      const runtimeDirOf = (context: RuntimeContext): string => path.join(context.project.paths.stateDir, "runtime");
+      function plantLegacyTree(context: RuntimeContext): void {
+        const legacy = path.join(runtimeDirOf(context), "agent");
+        fs.mkdirSync(legacy, { recursive: true });
+        // The pre-materialization compose that wedged credential refresh.
+        fs.writeFileSync(path.join(legacy, "compose.yaml"), "services:\n  proxy:\n    environment:\n      X: ${RUNFREE_MCP_OPERATION_POLICY_HOST_PATH}\n");
+      }
+      function liveSnapshot(context: RuntimeContext): string {
+        const runtimeDir = runtimeDirOf(context);
+        const walk = (target: string): string[] => fs.lstatSync(target).isDirectory()
+          ? fs.readdirSync(target).sort().flatMap((entry) => walk(path.join(target, entry)))
+          : [`${path.relative(runtimeDir, target)}=${fs.readFileSync(target, "utf8")}`];
+        return JSON.stringify(walk(path.join(runtimeDir, "materializations"))
+          .concat(fs.readFileSync(path.join(runtimeDir, "effective.json"), "utf8")));
+      }
+
+      test.each([
+        ["runfree up", {}],
+        ["a warm launch", { launch: true }],
+      ] as const)("%s retires a legacy runtime/agent tree and reclaims leftovers, leaving the live generation", async (_label, options) => {
+        const context = launchContext();
+        const io = createRuntimeIO();
+        await warmedUp(context, io);
+        plantLegacyTree(context);
+        fs.mkdirSync(path.join(runtimeDirOf(context), "retired-legacy.leftover", "agent"), { recursive: true });
+        const before = liveSnapshot(context);
+
+        expect((await startRuntime(context, io, false, { ...options })).status).toBe(0);
+
+        expect(fs.readdirSync(runtimeDirOf(context)).filter((entry) => entry === "agent" || entry.startsWith("retired-legacy")))
+          .toEqual([]);
+        expect(liveSnapshot(context)).toBe(before);
+        expect(fs.existsSync(path.join(runtimeDirOf(context), "v2"))).toBe(true);
+        expect((await startRuntime(context, io, false, { launch: true })).status).toBe(0);
+      });
+
+      test("a legacy runtime/agent symlink is refused and its target untouched; startup still succeeds", async () => {
+        const context = launchContext();
+        const io = createRuntimeIO();
+        await warmedUp(context, io);
+        const outside = path.join(tmp, "outside-legacy");
+        fs.mkdirSync(outside, { recursive: true });
+        fs.writeFileSync(path.join(outside, "compose.yaml"), "keep\n");
+        fs.symlinkSync(outside, path.join(runtimeDirOf(context), "agent"));
+
+        expect((await startRuntime(context, io, false, {})).status).toBe(0);
+
+        expect(fs.lstatSync(path.join(runtimeDirOf(context), "agent")).isSymbolicLink()).toBe(true);
+        expect(fs.readFileSync(path.join(outside, "compose.yaml"), "utf8")).toBe("keep\n");
+        expect(pendingWarningsForTest().filter((event) => event.message.includes("legacy runtime path"))).toHaveLength(1);
+      });
+
+      test("a rename failure logs one warning and startup continues", async () => {
+        const context = launchContext();
+        const io = createRuntimeIO();
+        await warmedUp(context, io);
+        plantLegacyTree(context);
+        const legacy = path.join(runtimeDirOf(context), "agent");
+        const rename = fs.renameSync;
+        const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+          if (String(from) === legacy) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+          rename(from, to);
+        });
+        try {
+          expect((await startRuntime(context, io, false, {})).status).toBe(0);
+        } finally {
+          spy.mockRestore();
+        }
+        expect(fs.existsSync(path.join(legacy, "compose.yaml"))).toBe(true);
+        expect(pendingWarningsForTest().filter((event) => event.message.includes("legacy runtime files"))).toHaveLength(1);
+
+        // Reclamation: the next startup retires it.
+        expect((await startRuntime(context, io, false, { launch: true })).status).toBe(0);
+        expect(fs.existsSync(legacy)).toBe(false);
+      });
+    });
+
     test("a startup whose session reconcile fails writes no warm-proof record, and the next launch reclaims", async () => {
       const context = launchContext();
       let failListing = false;
