@@ -11077,7 +11077,6 @@ describe("active runtime parity", () => {
       ...runtimeEnvironment(context.projectRoot, context.project, context.runtimeRoot, context.env, undefined, {
         runtimeDigest: effectiveRuntimeDigest(context.projectRoot, context.project.config),
       }),
-      RUNFREE_PACKAGE_ROOT: generation.runtimeRoot,
       RUNFREE_RUNTIME_ROOT: generation.runtimeRoot,
     };
     expect(await adminTargetHash(context, launchEnv)).toBe(validated);

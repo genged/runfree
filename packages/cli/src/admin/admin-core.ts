@@ -3774,8 +3774,9 @@ export function planWatchCredentialReads(input: Readonly<{
 
 /**
  * Records a refused watcher pass under the token-store lock: each token whose
- * receipt-proven value fell due by its refresh interval is `stale`, with the
- * refusal as its cause and the held value's resolve time. Nothing else
+ * last receipted value fell due by its refresh interval is `stale`, with the
+ * refusal as its cause and that value's resolve time. The receipt is not
+ * re-proved against the live proxy, which may have restarted since. Nothing else
  * changes; no source, proxy, or receipt is touched. An unreadable policy,
  * credential config, or source registry records nothing: its own error text
  * never becomes a cause. Returns the tokens it marked.
@@ -3815,7 +3816,7 @@ export function recordWatchCredentialRefusal(cause: string): string[] {
         state: "stale",
         heldValueResolvedAt: new Date(receipt.resolvedAt).toISOString(),
         syncedAt: new Date(nowMs).toISOString(),
-        message: "refresh refused; the proxy keeps the held value",
+        message: "refresh refused; the proxy may no longer hold the last value",
         cause,
         ...(expiresAt ? { expiresAt } : {}),
       };

@@ -445,8 +445,9 @@ async function lockedWatchPass(
 }
 
 /**
- * A watcher pass the runtime validation refused: nothing was read or written
- * to the proxy, and due tokens were recorded stale with this cause.
+ * A watcher pass a credential precheck refused (`CredentialSyncNotConvergedError`:
+ * runtime validation, policy convergence, or consumer acknowledgement): due
+ * tokens were recorded stale with this cause.
  */
 class WatchPassRefusedError extends Error {
   constructor(readonly refusal: string) {
@@ -461,6 +462,20 @@ class WatchPassRefusedError extends Error {
  * is read and published by one immediate follow-up pass.
  */
 async function runWatchPass(options: WatchPassOptions, lifetime: CredentialLifetime, snapshot?: TokenSyncRuntimeSnapshot): Promise<TokenSyncResult> {
+  try {
+    return await runUnrefusedWatchPass(options, lifetime, snapshot);
+  } catch (error) {
+    // A precheck refusal, from the plan or the locked pass. Its messages are
+    // fixed text plus the runtime validation message, never credential
+    // config text. The due tokens' status says so, under the token-store lock.
+    if (!(error instanceof CredentialSyncNotConvergedError)) throw error;
+    lifetime.assertActive();
+    recordWatchCredentialRefusal(error.message);
+    throw new WatchPassRefusedError(error.message);
+  }
+}
+
+async function runUnrefusedWatchPass(options: WatchPassOptions, lifetime: CredentialLifetime, snapshot?: TokenSyncRuntimeSnapshot): Promise<TokenSyncResult> {
   lifetime.assertActive();
   const planInput = {
     ledger: options.resolutionLedger,
@@ -469,17 +484,7 @@ async function runWatchPass(options: WatchPassOptions, lifetime: CredentialLifet
     sourceSecretCache: options.sourceSecretCache,
   };
   const planned = planWatchCredentialReads({ ...planInput, ...(options.mode ? { mode: options.mode } : {}), ...(snapshot ? { snapshot } : {}) });
-  let sync: TokenSyncResult;
-  try {
-    sync = await lockedWatchPass(options, lifetime, planned.reads, planned.observedRuntime);
-  } catch (error) {
-    // The locked pass refused the same runtime before any read or write: the
-    // due tokens' status says so, under the token-store lock.
-    if (planned.refusal === undefined || !(error instanceof CredentialSyncNotConvergedError)) throw error;
-    lifetime.assertActive();
-    recordWatchCredentialRefusal(planned.refusal);
-    throw new WatchPassRefusedError(planned.refusal);
-  }
+  const sync = await lockedWatchPass(options, lifetime, planned.reads, planned.observedRuntime);
   if (sync.unprepared.length === 0) return sync;
   const followUp = planWatchCredentialReads({
     ...planInput,
@@ -937,9 +942,10 @@ export function credentialStatus(input: CredentialStatusInput = {}): void {
         : `  cleanup: runfree credential clear-source ${name}`);
     }
     if (sync?.state === "stale" && sync.cause !== undefined) {
-      // A watcher pass the runtime refused: nothing is read until the cause
-      // is fixed, whatever the refresh interval says.
-      console.log(`  last sync: stale (refresh refused: ${sync.cause}) — proxy holds the value resolved at ${sync.heldValueResolvedAt ?? "an earlier sync"}; read again once the refusal clears (last attempt ${sync.syncedAt})`);
+      // A watcher pass a precheck refused: nothing is read until the cause is
+      // fixed, whatever the refresh interval says. The receipt may name a
+      // proxy that has restarted since, so no claim that it holds the value.
+      console.log(`  last sync: stale (refresh refused: ${sync.cause}) — last value resolved at ${sync.heldValueResolvedAt ?? "an earlier sync"}; the proxy may no longer hold it; read again once the refusal clears (last attempt ${sync.syncedAt})`);
     } else if (sync?.state === "stale") {
       // A value kept by a detached pass is not retried by that watcher (it
       // would read the source just as non-interactively); the next launch or

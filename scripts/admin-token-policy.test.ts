@@ -560,8 +560,8 @@ function verifyEs256Jwt(jwt: string, publicKeyPem: string): { header: Record<str
 // projects); every other caller keeps the short stand-ins.
 function installTokenSyncDockerFake(options: {
   composeProject?: string;
-  /** Per observation batch: true omits the validation marker, so the runtime is refused. */
-  markerRefused?: (script: string) => boolean;
+  /** Per observation batch: true omits the validation marker and "stale" serves an outdated one, so the runtime is refused. */
+  markerRefused?: (script: string) => boolean | "stale";
   onMarkerSwap?: () => void;
   onTokenWrite?: (tokenName: string) => void;
   proxyId?: string;
@@ -614,11 +614,12 @@ function installTokenSyncDockerFake(options: {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         return file;
       };
-      if (env.FAKE_DOCKER_VALIDATION_MARKER !== "missing" && markerRefused?.(script) !== true) {
+      const refusal = markerRefused?.(script) ?? false;
+      if (env.FAKE_DOCKER_VALIDATION_MARKER !== "missing" && refusal !== true) {
         // Simulates the proxy's token store being replaced once the trigger
         // file exists (the fake `op` creates its log on first resolution).
         const swapTrigger = env.FAKE_DOCKER_MARKER_SWAP_AFTER ?? env.FAKE_DOCKER_MARKER_SWAP_FLAG;
-        fs.writeFileSync(at("/run/runfree-runtime-validation.json"), swapTrigger && fs.existsSync(swapTrigger)
+        fs.writeFileSync(at("/run/runfree-runtime-validation.json"), refusal === "stale" || swapTrigger && fs.existsSync(swapTrigger)
           ? JSON.stringify({ ...JSON.parse(validationMarkerJson), proofVersion: 999 })
           : env.FAKE_DOCKER_VALIDATION_MARKER_JSON ?? validationMarkerJson);
       }
@@ -3942,25 +3943,25 @@ describe("convergent proxy token store", () => {
       free?.release();
     });
 
-    // A watcher pass the runtime validation refuses reads no source. It says
+    // A watcher pass a credential precheck refuses reads no source. It says
     // so once per reason, marks due tokens stale with the cause under the
     // token-store lock, and says once when a pass works again.
-    test("a refused watcher pass logs its cause once, marks due tokens stale, and logs its recovery once", async () => {
+    async function refusedWatchFixture(options: { due: boolean }) {
       writeGithubOnePasswordFixture();
       writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/token", refreshEverySeconds: 600 } });
-      // Refuse the first `refusedPasses` passes. A pass opens with the plan's
-      // marker-only observation; the precheck's later observation in the same
-      // pass sees the same answer.
-      let armed = false;
+      // One answer per watcher pass: `true` omits the validation marker,
+      // "stale" serves an outdated one, `false` serves the valid one. A pass
+      // opens with the plan's marker-only observation; the precheck's later
+      // observations in the same pass get the same answer.
+      let answers: Array<boolean | "stale"> | undefined;
       let passes = 0;
-      let refusedPasses = 0;
-      let refusing = false;
+      let current: boolean | "stale" = false;
       const fakeDocker = installTokenSyncDockerFake({
         markerRefused: (script) => {
-          if (!armed) return false;
+          if (!answers) return false;
           const planObservation = !script.includes("held-token-names") && !script.includes("request-proxy-status") && !script.includes("firewall-status");
-          if (planObservation) refusing = ++passes <= refusedPasses;
-          return refusing;
+          if (planObservation) current = answers[passes++] ?? false;
+          return current;
         },
       });
       const hostOpBin = makeHostOpBin();
@@ -3968,53 +3969,98 @@ describe("convergent proxy token store", () => {
       installFakeOp(hostOpBin, { logPath: opLogPath, output: "ghp_secret\n" });
       await populate(fakeDocker, hostOpBin);
       const ackEnv = await convergeSelectedGeneration();
-      // The held value is due: resolved 20 minutes ago, refreshed every 10.
-      const heldAt = Date.now() - 20 * 60 * 1000;
       const [receipt] = readReceiptsFile();
+      // Due: resolved 20 minutes ago, refreshed every 10. Not due: just now.
+      const heldAt = options.due ? Date.now() - 20 * 60 * 1000 : receipt.resolvedAt;
       fs.writeFileSync(receiptsFilePath(), `${JSON.stringify({ schemaVersion: 1, receipts: [{ ...receipt, resolvedAt: heldAt }] })}\n`);
       fs.writeFileSync(opLogPath, "");
-      const watch = (iterations: number) => runAdmin(() => credentialSyncIntent({
-        verbose: false, watch: true, quiet: true, delayFirstSync: false, cacheSourceSecrets: true,
-      }), {
-        ...opEnv(fakeDocker, hostOpBin),
-        ...ackEnv,
-        RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: String(iterations),
-        RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "0",
-      }, { policyAccess: "effective-read-only" });
-      const refusalLines = (stderr: string) => stderr.split("\n").filter((line) => line.startsWith("credential sync watch refused: "));
-      const recoveryLines = (stderr: string) => stderr.split("\n").filter((line) => line.startsWith("credential sync watch resumed"));
+      const watch = (passAnswers: Array<boolean | "stale">, env: NodeJS.ProcessEnv = ackEnv) => {
+        answers = passAnswers;
+        passes = 0;
+        return runAdmin(() => credentialSyncIntent({
+          verbose: false, watch: true, quiet: true, delayFirstSync: false, cacheSourceSecrets: true,
+        }), {
+          ...opEnv(fakeDocker, hostOpBin),
+          ...env,
+          RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: String(passAnswers.length),
+          RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "0",
+        }, { policyAccess: "effective-read-only" });
+      };
+      return { fakeDocker, heldAt, opLogPath, watch };
+    }
+    const refusalLines = (stderr: string) => stderr.split("\n").filter((line) => line.startsWith("credential sync watch refused: "));
+    const recoveryLines = (stderr: string) => stderr.split("\n").filter((line) => line.startsWith("credential sync watch resumed"));
+
+    test("a refused watcher pass logs its cause once, marks due tokens stale, and logs its recovery once", async () => {
+      const fixture = await refusedWatchFixture({ due: true });
 
       // One refused due pass: one line, the due token stale with its cause.
-      armed = true;
-      refusedPasses = 1;
-      const refused = await watch(1);
+      const refused = await fixture.watch([true]);
       expect(refused.status, refused.stderr).toBe(0);
       expect(refusalLines(refused.stderr)).toHaveLength(1);
       expect(refusalLines(refused.stderr)[0]).toContain("runtime validation required before proxy token sync");
       expect(refused.stderr).not.toContain("credential sync watch iteration failed");
-      expect(readJsonLines(opLogPath)).toEqual([]);
-      expect(tokenRemovalCount(fakeDocker.dockerLog)).toBe(0);
+      expect(readJsonLines(fixture.opLogPath)).toEqual([]);
+      expect(tokenRemovalCount(fixture.fakeDocker.dockerLog)).toBe(0);
       const staleRecord = readTokenStatus().github;
-      expect(staleRecord).toMatchObject({ ok: false, state: "stale", heldValueResolvedAt: new Date(heldAt).toISOString() });
+      const heldValueResolvedAt = new Date(fixture.heldAt).toISOString();
+      expect(staleRecord).toMatchObject({ ok: false, state: "stale", heldValueResolvedAt });
       expect(staleRecord.cause).toBe(refusalLines(refused.stderr)[0]?.slice("credential sync watch refused: ".length));
 
-      // `credential status` names the refusal, not the interval re-read.
+      // `credential status` names the refusal, not the interval re-read, and
+      // never claims the proxy still holds the value.
       const status = await runAdmin(() => credentialStatus({ name: "github" }));
       expect(status.status, status.stderr).toBe(0);
-      expect(status.stdout).toContain(`  last sync: stale (refresh refused: ${staleRecord.cause}) — proxy holds the value resolved at ${new Date(heldAt).toISOString()}; read again once the refusal clears (last attempt ${staleRecord.syncedAt})`);
+      expect(status.stdout).toContain(`  last sync: stale (refresh refused: ${staleRecord.cause}) — last value resolved at ${heldValueResolvedAt}; the proxy may no longer hold it; read again once the refusal clears (last attempt ${staleRecord.syncedAt})`);
       expect(status.stdout).not.toContain("refresh interval falls due");
+      expect(status.stdout).not.toContain("proxy holds");
 
       // Two refused passes with the same reason, then a working one: one
       // refusal line, one recovery line, and the token is ok again.
-      passes = 0;
-      refusedPasses = 2;
-      const recovered = await watch(3);
+      const recovered = await fixture.watch([true, true, false]);
       expect(recovered.status, recovered.stderr).toBe(0);
       expect(refusalLines(recovered.stderr)).toHaveLength(1);
       expect(recoveryLines(recovered.stderr)).toHaveLength(1);
-      expect(readJsonLines(opLogPath)).toHaveLength(1);
+      expect(readJsonLines(fixture.opLogPath)).toHaveLength(1);
       expect(readTokenStatus().github).toMatchObject({ ok: true, state: "ok" });
       expect(readTokenStatus().github.cause).toBeUndefined();
+    });
+
+    test("a refused watcher pass logs a new line when the reason changes", async () => {
+      const fixture = await refusedWatchFixture({ due: true });
+      const watch = await fixture.watch([true, "stale", "stale", false]);
+      expect(watch.status, watch.stderr).toBe(0);
+      const lines = refusalLines(watch.stderr);
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).not.toBe(lines[1]);
+      expect(lines[1]).toContain("runtime validation marker has stale proof version");
+      expect(recoveryLines(watch.stderr)).toHaveLength(1);
+    });
+
+    test("a refused watcher pass leaves a token that is not yet due ok", async () => {
+      const fixture = await refusedWatchFixture({ due: false });
+      const before = readTokenStatus().github;
+      expect(before).toMatchObject({ ok: true, state: "ok" });
+      const refused = await fixture.watch([true]);
+      expect(refusalLines(refused.stderr)).toHaveLength(1);
+      expect(readTokenStatus().github).toEqual(before);
+    });
+
+    test("a refusal by the plan's own precheck is deduplicated and marks due tokens stale", async () => {
+      const fixture = await refusedWatchFixture({ due: true });
+      // No consumer acknowledges the selected policy generation: the plan's
+      // precheck refuses before any source read.
+      const refused = await fixture.watch([false, false], {});
+      expect(refused.status, refused.stderr).toBe(0);
+      const lines = refusalLines(refused.stderr);
+      expect(lines).toEqual(["credential sync watch refused: credential resolution requires request-proxy and firewall acknowledgement of the selected effective policy generation"]);
+      expect(refused.stderr).not.toContain("credential sync watch iteration failed");
+      expect(readJsonLines(fixture.opLogPath)).toEqual([]);
+      expect(readTokenStatus().github).toMatchObject({
+        ok: false,
+        state: "stale",
+        cause: "credential resolution requires request-proxy and firewall acknowledgement of the selected effective policy generation",
+      });
     });
 
     test("a refusal cause never carries an unreadable host credential config", async () => {
