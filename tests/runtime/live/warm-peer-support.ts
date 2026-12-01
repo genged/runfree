@@ -55,16 +55,21 @@ export async function startHeldPeers(
     const before = new Set(sessionContainers(fixture));
     const run = startRunfree(fixture, ["claude"], extraEnv);
     let exited = false;
-    void run.completion.then(() => { exited = true; }, () => { exited = true; });
+    // Kept so an early exit reports why the peer ended, not only that it did.
+    let ended = "";
+    void run.completion.then(
+      (result) => { exited = true; ended = ` (status ${String(result.status)}): ${describeOutput(result.output, 4000)}`; },
+      (error: unknown) => { exited = true; ended = `: ${error instanceof Error ? error.message : String(error)}`; },
+    );
     const container = await waitFor(() => {
-      if (exited) throw new Error(`held peer ${index} ended before its session started`);
+      if (exited) throw new Error(`held peer ${index} ended before its session started${ended}`);
       const id = sessionContainers(fixture).find((candidate) => !before.has(candidate));
       if (!id) return undefined;
       const state = docker(["inspect", "-f", "{{.State.Running}}", id]);
       return state.status === 0 && state.stdout.trim() === "true" ? id : undefined;
     }, HELD_PEER_START_TIMEOUT_MS, `held peer ${index}`);
     await waitFor(() => {
-      if (exited) throw new Error(`held peer ${index} ended before its stand-in acknowledged the hold`);
+      if (exited) throw new Error(`held peer ${index} ended before its stand-in acknowledged the hold${ended}`);
       return heldAcknowledged(fixture, container) ? true : undefined;
     }, HELD_PEER_START_TIMEOUT_MS, `held peer ${index}'s hold acknowledgement`);
     peers.push(Object.freeze({ container, run }));
