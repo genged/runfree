@@ -2067,6 +2067,12 @@ function adminSpawnSync(
   const result = currentAdminState().processRunner?.(command, args, bounded)
     ?? childProcess.spawnSync(command, args, bounded) as childProcess.SpawnSyncReturns<string>;
   if (deadline !== undefined && performance.now() >= deadline) throw new Error("proxy reload lifecycle budget ended; sessions were preserved; retry runtime reload-policy --force");
+  // A call the total cut short says nothing about what it observed: a
+  // timed-out docker inspect must defer like the check above, never read as a
+  // runtime that failed validation. The unlocked order observes again.
+  if (callBound?.deadline !== undefined && performance.now() >= callBound.deadline) {
+    throw new TokenSyncDeferredError("the locked credential sync used its time budget");
+  }
   return result;
 }
 

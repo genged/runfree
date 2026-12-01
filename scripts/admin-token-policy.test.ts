@@ -3859,6 +3859,15 @@ describe("convergent proxy token store", () => {
       expect(fs.existsSync(marker)).toBe(true);
     });
 
+    test("a call the total budget cuts short defers; a call past its own limit is a failed observation", () => {
+      // The total runs out during the call: a deferral, never a verdict about
+      // the runtime (a cut-short docker inspect is not "validation-required").
+      expect(() => withAdminCallTimeout(20_000, () => runCapture("sleep", ["5"]), 200)).toThrow(TokenSyncDeferredError);
+      // The per-call limit with total left over stays an ordinary failure.
+      const timedOut = withAdminCallTimeout(200, () => runCapture("sleep", ["5"]), 30_000);
+      expect(timedOut.status).not.toBe(0);
+    });
+
     test("a locked write that fails or times out defers and removes nothing", async () => {
       writeGithubOnePasswordFixture();
       const fakeDocker = installTokenSyncDockerFake();
