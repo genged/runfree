@@ -288,6 +288,14 @@ type TokenSyncRecord = {
   // receipt-proven proxy tmpfs value (see heldValueResolvedAt).
   state?: TokenSyncState;
   heldValueResolvedAt?: string;
+  /**
+   * A "stale" record a watcher wrote because the runtime refused its pass:
+   * the refusal, from our own runtime-state readers. Absent for a stale
+   * record kept by a source failure, and in records of older CLIs.
+   */
+  cause?: string;
+  /** When the held value of a signed source (jwt, google-service-account) stops working. */
+  expiresAt?: string;
   syncedAt: string;
   message: string;
 };
@@ -2512,6 +2520,20 @@ function namedSignedSource(source: TokenSource | undefined, registry?: SourceReg
   }
 }
 
+/**
+ * When a signed source's value resolved at `resolvedAtMs` expires: the resolve
+ * time plus the source ttl. Undefined for any other source, or when the
+ * source registry cannot say.
+ */
+export function signedValueExpiresAt(source: TokenSource | undefined, registry: SourceRegistry | undefined, resolvedAtMs: number): string | undefined {
+  try {
+    const signed = namedSignedSource(source, registry);
+    return signed ? new Date(resolvedAtMs + signed.ttlSeconds * 1000).toISOString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function effectiveTokenRefresh(source: TokenSource | undefined, registry?: SourceRegistry): EffectiveTokenRefresh {
   if (!source) return { mode: "manual" };
   const signed = namedSignedSource(source, registry);
@@ -3641,6 +3663,11 @@ export async function syncTokensSettlingSignals(options: TokenSyncOptions = {}):
 export type WatchCredentialReads = Readonly<{
   observedRuntime?: ProxyRuntime;
   reads: readonly CredentialReadInput[];
+  /**
+   * Why the pass reads nothing: the runtime validation refused it. Only our
+   * own runtime-state text, never a credential config or registry error.
+   */
+  refusal?: string;
 }>;
 
 /**
@@ -3671,7 +3698,10 @@ export function planWatchCredentialReads(input: Readonly<{
     runtimeState = observedRuntime.state;
     storeGeneration = observedRuntime.storeGeneration;
   }
-  if (runtimeState === "validation-required" || runtimeState === "proxy-unreachable") return { observedRuntime, reads: [] };
+  if (runtimeState === "validation-required") {
+    return { observedRuntime, reads: [], refusal: runtimeStateMessage(runtimeState, observedRuntime?.validationMessage) };
+  }
+  if (runtimeState === "proxy-unreachable") return { observedRuntime, reads: [] };
   let policy: LoadedNetworkPolicy;
   let config: TokenSourceConfig;
   try {
@@ -3740,6 +3770,60 @@ export function planWatchCredentialReads(input: Readonly<{
     observedRuntime ??= effective?.runtime;
   }
   return { observedRuntime, reads };
+}
+
+/**
+ * Records a refused watcher pass under the token-store lock: each token whose
+ * receipt-proven value fell due by its refresh interval is `stale`, with the
+ * refusal as its cause and the held value's resolve time. Nothing else
+ * changes; no source, proxy, or receipt is touched. An unreadable policy,
+ * credential config, or source registry records nothing: its own error text
+ * never becomes a cause. Returns the tokens it marked.
+ */
+export function recordWatchCredentialRefusal(cause: string): string[] {
+  return withTokenStoreLock(() => {
+    let policy: LoadedNetworkPolicy;
+    let config: TokenSourceConfig;
+    let registry: SourceRegistry | undefined;
+    try {
+      policy = loadPolicy();
+      config = loadTokenConfig();
+      registry = Object.values(config).some((source) => tokenSourceReadsRegistry(source)) ? loadSourceRegistry() : undefined;
+    } catch {
+      return [];
+    }
+    const nowMs = tokenSyncWatchNowMs();
+    const receipts = loadPersistedTokenReceipts();
+    const status = loadTokenStatus();
+    const marked: string[] = [];
+    for (const tokenName of Object.keys(policy.tokens)) {
+      const source = config[tokenName];
+      const receipt = receipts.get(tokenName);
+      if (!source || !receipt) continue;
+      const sourceRegistry = tokenSourceReadsRegistry(source) ? registry : undefined;
+      let refresh: EffectiveTokenRefresh;
+      try {
+        refresh = effectiveTokenRefresh(source, sourceRegistry);
+      } catch {
+        continue;
+      }
+      if (refresh.mode === "manual" || receipt.resolvedAt + refresh.seconds * 1000 > nowMs) continue;
+      const expiresAt = signedValueExpiresAt(source, sourceRegistry, receipt.resolvedAt);
+      status[tokenName] = {
+        source: source.source,
+        ok: false,
+        state: "stale",
+        heldValueResolvedAt: new Date(receipt.resolvedAt).toISOString(),
+        syncedAt: new Date(nowMs).toISOString(),
+        message: "refresh refused; the proxy keeps the held value",
+        cause,
+        ...(expiresAt ? { expiresAt } : {}),
+      };
+      marked.push(tokenName);
+    }
+    if (marked.length > 0) saveTokenStatus(status);
+    return marked;
+  });
 }
 
 type EffectiveCredentialSnapshot = {
@@ -4527,12 +4611,14 @@ function syncTokensUnderLock(
         receipts.push(receipt);
         recordReceipt(receipt);
       }
+      const expiresAt = signedValueExpiresAt(source, registryForSource, resolvedAt);
       status[tokenName] = {
         source: source.source,
         ok: true,
         state: "ok",
         syncedAt: new Date(syncNowMs).toISOString(),
         message: runtimeStateMessage(runtime.state),
+        ...(expiresAt ? { expiresAt } : {}),
       };
       if (!options.quiet) console.log(`${tokenName}: ${runtimeStateMessage(runtime.state, runtime.validationMessage)} from ${describeSource(source)}`);
     } catch (error) {
@@ -4589,6 +4675,11 @@ function syncTokensUnderLock(
       if (keptReceipt) {
         const heldValueResolvedAt = new Date(keptReceipt.resolvedAt).toISOString();
         const staleMessage = `${message}; keeping last-good proxy value resolved at ${heldValueResolvedAt} (stale)`;
+        const expiresAt = signedValueExpiresAt(
+          source,
+          tokenSourceReadsRegistry(source) && sourceRegistryError === undefined ? sourceRegistry : undefined,
+          keptReceipt.resolvedAt,
+        );
         status[tokenName] = {
           source: source.source,
           ok: false,
@@ -4596,6 +4687,7 @@ function syncTokensUnderLock(
           heldValueResolvedAt,
           syncedAt: new Date(syncNowMs).toISOString(),
           message,
+          ...(expiresAt ? { expiresAt } : {}),
         };
         stale.push(tokenName);
         failedMessages[tokenName] = staleMessage;

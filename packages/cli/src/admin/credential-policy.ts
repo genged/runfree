@@ -41,6 +41,7 @@ import {
   newTokenResolutionLedger,
   parseDurationSeconds,
   planWatchCredentialReads,
+  recordWatchCredentialRefusal,
   printTokenSyncFailures,
   type ProxyRuntime,
   readConnectionLoginSync,
@@ -444,6 +445,17 @@ async function lockedWatchPass(
 }
 
 /**
+ * A watcher pass the runtime validation refused: nothing was read or written
+ * to the proxy, and due tokens were recorded stale with this cause.
+ */
+class WatchPassRefusedError extends Error {
+  constructor(readonly refusal: string) {
+    super(refusal);
+    this.name = "WatchPassRefusedError";
+  }
+}
+
+/**
  * One watcher pass: plan its reads, read them before the lock, publish under
  * it. A due token the plan did not foresee (the proxy lost a value it held)
  * is read and published by one immediate follow-up pass.
@@ -457,7 +469,17 @@ async function runWatchPass(options: WatchPassOptions, lifetime: CredentialLifet
     sourceSecretCache: options.sourceSecretCache,
   };
   const planned = planWatchCredentialReads({ ...planInput, ...(options.mode ? { mode: options.mode } : {}), ...(snapshot ? { snapshot } : {}) });
-  const sync = await lockedWatchPass(options, lifetime, planned.reads, planned.observedRuntime);
+  let sync: TokenSyncResult;
+  try {
+    sync = await lockedWatchPass(options, lifetime, planned.reads, planned.observedRuntime);
+  } catch (error) {
+    // The locked pass refused the same runtime before any read or write: the
+    // due tokens' status says so, under the token-store lock.
+    if (planned.refusal === undefined || !(error instanceof CredentialSyncNotConvergedError)) throw error;
+    lifetime.assertActive();
+    recordWatchCredentialRefusal(planned.refusal);
+    throw new WatchPassRefusedError(planned.refusal);
+  }
   if (sync.unprepared.length === 0) return sync;
   const followUp = planWatchCredentialReads({
     ...planInput,
@@ -516,6 +538,7 @@ async function watchCredentialSources(
   const resolutionLedger = newTokenResolutionLedger(readStartupTokenResolutionReceipts());
   const passOptions = { quiet: options.quiet, verbose: options.verbose, resolutionLedger, sourceSecretCache };
   if (!options.quiet) console.log(`source secret cache: ${sourceSecretCache ? "memory-only" : "disabled"}`);
+  const refusals = watchRefusalReporter();
   if (options.initialSourceTruth) {
     // The launch reused saved credentials without re-reading their sources
     // (launch plan D4), so the watcher owes one source-truth pass now — before
@@ -526,12 +549,14 @@ async function watchCredentialSources(
     let firstPass: TokenSyncRuntimeSnapshot | undefined;
     try {
       const sync = await runWatchPass({ ...passOptions, mode: "source-truth", keepLastGoodOnAnyResolutionFailure: true }, lifetime);
+      refusals.passed();
       firstPass = { runtimeState: sync.runtimeState, storeGeneration: sync.storeGeneration };
       const problems = [...sync.failed, ...sync.stale];
       if (options.quiet && problems.length > 0) console.error(`credential sync watch failed for: ${problems.join(", ")}`);
     } catch (error) {
       if (error instanceof CredentialCancellationError) throw error;
-      console.error(`credential sync watch first source-truth pass failed: ${error instanceof Error ? error.message : String(error)}`);
+      if (error instanceof WatchPassRefusedError) refusals.refused(error.refusal);
+      else console.error(`credential sync watch first source-truth pass failed: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (!(await sleepUntilNextTokenSync({ ...options, resolutionLedger }, lifetime, firstPass))) return;
   } else if (options.delayFirstSync && !(await sleepUntilNextTokenSync({ ...options, resolutionLedger }, lifetime))) return;
@@ -543,6 +568,7 @@ async function watchCredentialSources(
     let syncThrew = false;
     try {
       const sync = await runWatchPass(passOptions, lifetime, snapshot);
+      refusals.passed();
       snapshot = { runtimeState: sync.runtimeState, storeGeneration: sync.storeGeneration };
       const problems = [...sync.failed, ...sync.stale];
       if (options.quiet && problems.length > 0) console.error(`credential sync watch failed for: ${problems.join(", ")}`);
@@ -553,7 +579,10 @@ async function watchCredentialSources(
       // 1Password prompt — must cost one iteration, never the whole watch.
       syncThrew = true;
       snapshot = undefined;
-      console.error(`credential sync watch iteration failed: ${error instanceof Error ? error.message : String(error)}`);
+      // A refusal repeats every retry until its cause is fixed: it is logged
+      // once per reason, not once per retry. The retry cadence is unchanged.
+      if (error instanceof WatchPassRefusedError) refusals.refused(error.refusal);
+      else console.error(`credential sync watch iteration failed: ${error instanceof Error ? error.message : String(error)}`);
     }
     iterations += 1;
     if (maxIterations !== undefined && iterations >= maxIterations) return;
@@ -563,6 +592,21 @@ async function watchCredentialSources(
     }
     if (!(await sleepUntilNextTokenSync({ ...options, resolutionLedger }, lifetime, snapshot))) return;
   }
+}
+
+/** Logs a refusal once per change of reason, and once when a pass works again. */
+function watchRefusalReporter(): Readonly<{ refused: (refusal: string) => void; passed: () => void }> {
+  let current: string | undefined;
+  return {
+    refused: (refusal) => {
+      if (refusal !== current) console.error(`credential sync watch refused: ${refusal}`);
+      current = refusal;
+    },
+    passed: () => {
+      if (current !== undefined) console.error("credential sync watch resumed: the runtime validates again");
+      current = undefined;
+    },
+  };
 }
 
 function structuralOwner(name: string): ReturnType<typeof credentialOwner> {
@@ -892,7 +936,11 @@ export function credentialStatus(input: CredentialStatusInput = {}): void {
         ? `  cleanup: remove or rename the reserved ${name} entry in the host credential config`
         : `  cleanup: runfree credential clear-source ${name}`);
     }
-    if (sync?.state === "stale") {
+    if (sync?.state === "stale" && sync.cause !== undefined) {
+      // A watcher pass the runtime refused: nothing is read until the cause
+      // is fixed, whatever the refresh interval says.
+      console.log(`  last sync: stale (refresh refused: ${sync.cause}) — proxy holds the value resolved at ${sync.heldValueResolvedAt ?? "an earlier sync"}; read again once the refusal clears (last attempt ${sync.syncedAt})`);
+    } else if (sync?.state === "stale") {
       // A value kept by a detached pass is not retried by that watcher (it
       // would read the source just as non-interactively); the next launch or
       // the token's own refresh interval reads it again.
@@ -901,6 +949,9 @@ export function credentialStatus(input: CredentialStatusInput = {}): void {
       console.log(`  last sync: ${sync.ok ? "ok" : "failed"} (${sync.message}) at ${sync.syncedAt}`);
     } else {
       console.log("  last sync: never");
+    }
+    if (sync?.expiresAt !== undefined && Date.parse(sync.expiresAt) <= Date.now()) {
+      console.log(`  held value: expired at ${sync.expiresAt}`);
     }
   }
 }
