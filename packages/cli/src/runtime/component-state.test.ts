@@ -10,6 +10,7 @@ import {
   createRuntimeComponentState,
   readEffectiveRuntimeGeneration,
   readRuntimeGenerationManifest,
+  resolveActiveRuntime,
   runtimeEffectiveSelectionPath,
   runtimeGenerationDigest,
   runtimeGenerationManifestPath,
@@ -190,5 +191,60 @@ describe("runtime generation selection", () => {
     const manifestPath = runtimeGenerationManifestPath(stateDir, value.components.materializationDigest);
     fs.writeFileSync(manifestPath, JSON.stringify({ ...value, unexpected: true }));
     expect(() => readRuntimeGenerationManifest(stateDir, value.components.materializationDigest)).toThrow("manifest is invalid");
+  });
+});
+
+describe("active runtime resolution", () => {
+  function stateWithLegacyTree(): string {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-components-"));
+    roots.push(stateDir);
+    // A stale legacy runtime tree is never evidence of a live generation.
+    fs.mkdirSync(path.join(stateDir, "runtime", "agent"), { recursive: true });
+    fs.writeFileSync(path.join(stateDir, "runtime", "agent", "compose.yaml"), "services: {}\n");
+    return stateDir;
+  }
+  const expected = (value: RuntimeGenerationManifest) => ({ projectId: value.projectId, composeProject: value.composeProject });
+
+  test("names the selected generation and its own materialization root", () => {
+    const stateDir = stateWithLegacyTree();
+    const value = manifest();
+    publish(stateDir, value);
+    selectEffectiveRuntimeGeneration(stateDir, value.components.materializationDigest);
+    expect(resolveActiveRuntime(stateDir, expected(value))).toEqual({
+      kind: "effective",
+      manifest: value,
+      runtimeRoot: runtimeMaterializationRoot(stateDir, value.components.materializationDigest),
+    });
+  });
+
+  test("a missing selection is none, even beside a legacy runtime tree", () => {
+    const stateDir = stateWithLegacyTree();
+    const resolved = resolveActiveRuntime(stateDir, expected(manifest()));
+    expect(resolved.kind).toBe("none");
+  });
+
+  test("a generation of another project or compose project throws", () => {
+    const stateDir = stateWithLegacyTree();
+    const value = manifest("other");
+    publish(stateDir, value);
+    selectEffectiveRuntimeGeneration(stateDir, value.components.materializationDigest);
+    expect(() => resolveActiveRuntime(stateDir, expected(manifest())))
+      .toThrow("selected runtime generation belongs to another project");
+    expect(() => resolveActiveRuntime(stateDir, { projectId: value.projectId, composeProject: "runfree-elsewhere" }))
+      .toThrow("selected runtime generation belongs to another project");
+  });
+
+  // Only an absent pointer is "no generation". A broken one keeps its remedy:
+  // reading it as none would hide damage behind a generic `runfree up`.
+  test.each(["malformed", "symlink", "missing-materialization"] as const)("a %s selection throws, never none", (damage) => {
+    const stateDir = stateWithLegacyTree();
+    const selection = runtimeEffectiveSelectionPath(stateDir);
+    fs.mkdirSync(path.dirname(selection), { recursive: true });
+    if (damage === "malformed") fs.writeFileSync(selection, "{ torn");
+    if (damage === "symlink") fs.symlinkSync("missing.json", selection);
+    if (damage === "missing-materialization") {
+      fs.writeFileSync(selection, JSON.stringify({ schemaVersion: 1, materializationDigest: digest("gone") }));
+    }
+    expect(() => resolveActiveRuntime(stateDir, expected(manifest()))).toThrow(/runtime (effective selection|state path)/);
   });
 });

@@ -34,7 +34,7 @@ import {
   type ControlPlaneRebindTransaction,
 } from "../packages/cli/src/runtime/control-plane-rebind.ts";
 import { mcpOAuthCallbackPort } from "../packages/cli/src/runtime/mcp.ts";
-import { activeRuntimePlanFromContext } from "../packages/cli/src/runtime/plan.ts";
+import { selectEffectiveRuntimeGenerationForTest } from "../packages/cli/src/runtime/effective-generation.test-harness.ts";
 import { createRuntimeSecurityContract } from "../packages/cli/src/runtime/security-contract.ts";
 import {
   assertProviderMayRun,
@@ -422,7 +422,9 @@ function expectedTokenSyncActivePlan() {
     fs.writeFileSync(project.paths.claudeMcpConfigPath, '{\n  "mcpServers": {}\n}\n');
   }
   ensureSelectedEffectiveControls();
-  return activeRuntimePlanFromContext(tokenSyncRuntimeContext());
+  // The faked running proxy was started from an effective runtime generation:
+  // admin validation reads only that generation.
+  return selectEffectiveRuntimeGenerationForTest(tokenSyncRuntimeContext());
 }
 
 function expectedTokenSyncContract() {

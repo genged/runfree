@@ -29,9 +29,9 @@ import {
 } from "./dependency-overlays.ts";
 import {
   createRuntimeComponentState,
-  readEffectiveRuntimeGeneration,
-  runtimeGenerationManifestPath,
+  resolveActiveRuntime,
   runtimeMaterializationRoot,
+  type ActiveRuntimeResolution,
   type RuntimeComponentState,
 } from "./component-state.ts";
 import {
@@ -365,23 +365,56 @@ export function createRuntimePlan(
   };
 }
 
-export function activeRuntimePlanFromContext(context: RuntimeContext): ActiveRuntimePlan {
+/** The live generation of the context's project; see `resolveActiveRuntime`. */
+export function resolveActiveRuntimeForContext(context: RuntimeContext): ActiveRuntimeResolution {
+  return resolveActiveRuntime(context.project.paths.stateDir, {
+    projectId: projectHash(context.projectRoot),
+    composeProject: composeProjectName(context.projectRoot),
+  });
+}
+
+/**
+ * The context of a resolved generation: its materialization is the runtime
+ * root, and the render source stays the package runtime the context names.
+ */
+export function runtimeContextForActiveRuntime(
+  context: RuntimeContext,
+  resolved: Extract<ActiveRuntimeResolution, { kind: "effective" }>,
+): RuntimeContext {
+  return {
+    ...context,
+    baseRuntimeRoot: context.baseRuntimeRoot ?? context.runtimeRoot,
+    runtimeRoot: resolved.runtimeRoot,
+    runtimeComponents: resolved.manifest.components,
+    agentImage: resolved.manifest.images.agent,
+  };
+}
+
+export function activeRuntimePlanFromContext(
+  context: RuntimeContext,
+  resolved: ActiveRuntimeResolution = resolveActiveRuntimeForContext(context),
+): ActiveRuntimePlan {
+  // The plan renders from the package runtime only. A tree under the project's
+  // runtime state is either a generation's rendered output or a retired
+  // pre-generation runtime: rendering from it hashes a topology no startup
+  // validated.
+  const renderSource = path.resolve(context.baseRuntimeRoot ?? context.runtimeRoot);
+  const runtimeState = path.resolve(context.project.paths.stateDir, "runtime");
+  if (renderSource === runtimeState || renderSource.startsWith(`${runtimeState}${path.sep}`)) {
+    throw new Error(`runtime render source is inside the project runtime state: ${renderSource}`);
+  }
+  const generationContext = resolved.kind === "effective" ? runtimeContextForActiveRuntime(context, resolved) : context;
   // Reconstruction, not planning: this must reproduce the generation the live
   // runtime was created from, and the persisted plan is the record of the
   // overlay set startup created named volumes for. Re-scanning here would see
   // gitignored worktrees those volumes were never created for, and the session
   // container template built from this plan would demand them.
-  const persisted = context.dependencyOverlayPlan ? undefined : persistedDependencyOverlayPlan(context);
-  const planContext = persisted ? { ...context, dependencyOverlayPlan: persisted } : context;
+  const persisted = generationContext.dependencyOverlayPlan ? undefined : persistedDependencyOverlayPlan(generationContext);
+  const planContext = persisted ? { ...generationContext, dependencyOverlayPlan: persisted } : generationContext;
   const plan = createRuntimePlan(planContext, { dockerSubnets: [], persistNetwork: false });
-  const manifest = readEffectiveRuntimeGeneration(context.project.paths.stateDir);
-  if (manifest && (manifest.projectId !== plan.projectId || manifest.composeProject !== plan.composeProjectName)) {
-    throw new Error("selected runtime generation belongs to another project");
-  }
+  const manifest = resolved.kind === "effective" ? resolved.manifest : undefined;
   const components = manifest?.components ?? context.runtimeComponents ?? plan.components;
-  const activeRuntimeRoot = manifest
-    ? path.dirname(runtimeGenerationManifestPath(context.project.paths.stateDir, manifest.components.materializationDigest))
-    : context.runtimeRoot;
+  const activeRuntimeRoot = resolved.kind === "effective" ? resolved.runtimeRoot : context.runtimeRoot;
   return {
     ...plan,
     components,

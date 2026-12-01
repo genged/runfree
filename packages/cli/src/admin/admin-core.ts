@@ -100,7 +100,7 @@ import {
   hostBootId,
   hostProcessStart,
 } from "../runtime/host-identity.ts";
-import { activeRuntimePlanFromContext } from "../runtime/plan.ts";
+import { activeRuntimePlanFromContext, resolveActiveRuntimeForContext, runtimeContextForActiveRuntime } from "../runtime/plan.ts";
 import type { ActiveRuntimePlan } from "../runtime/plan.ts";
 import {
   composeServiceContainerFilters,
@@ -2783,31 +2783,55 @@ function adminProjectInfo(): ProjectInfo {
   };
 }
 
-function runtimeRootForSecurityContract(project: ProjectInfo): string {
-  const projectRuntimeRoot = path.join(project.paths.stateDir, "runtime");
-  if (fs.existsSync(path.join(projectRuntimeRoot, "agent", "compose.yaml"))) return projectRuntimeRoot;
-  return childEnv().RUNFREE_RUNTIME_ROOT ?? currentAdminState().packageRoot;
+type RuntimeValidationTarget = Readonly<{ contract: RuntimeSecurityContract; plan: ActiveRuntimePlan; context: RuntimeContext }>;
+
+// V8's JSON.parse messages quote the bytes they failed on; a cause keeps the
+// text before them (our own words: a path or a field) and drops the rest.
+const JSON_PARSE_DETAIL = /(?:Unexpected (?:token|end|non-whitespace)|Expected |Bad (?:control|escaped)|Unterminated string)[\s\S]*JSON/;
+
+/**
+ * A refusal cause shown to the host user and written to the watcher log. It
+ * comes from our own runtime-state readers (paths, variable names), never
+ * from a credential source: those are read only after the target is built.
+ */
+function runtimeValidationCause(error: unknown): string {
+  if (error instanceof SyntaxError) return "a runtime input is not valid JSON";
+  const message = (error instanceof Error ? error.message : String(error))
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ");
+  const jsonAt = message.search(JSON_PARSE_DETAIL);
+  const own = (jsonAt >= 0 ? `${message.slice(0, jsonAt).trimEnd()} (not valid JSON)` : message).trim() || "unknown error";
+  return own.length > 300 ? `${own.slice(0, 300)}...` : own;
 }
 
-function currentRuntimeValidationTarget(): { contract: RuntimeSecurityContract; plan: ActiveRuntimePlan } | undefined {
+function runtimeContractUncheckable(cause: string): string {
+  return `runtime security contract cannot be checked (${cause}); run \`${remedy.up()}\``;
+}
+
+/**
+ * The runtime the credential paths validate against: the effective runtime
+ * generation only (`resolveActiveRuntime`), rendered from the package
+ * runtime. No generation is a refusal; `runfree up` creates one.
+ */
+export function currentRuntimeValidationTarget():
+  | Readonly<{ ok: true; target: RuntimeValidationTarget }>
+  | Readonly<{ ok: false; cause: string }> {
   try {
     const supplied = currentAdminState().runtimeContext;
-    const project = supplied?.project ?? adminProjectInfo();
-    const context: RuntimeContext = supplied ?? {
+    const base: RuntimeContext = supplied ?? {
       projectRoot: projectRoot(),
-      project,
-      runtimeRoot: runtimeRootForSecurityContract(project),
+      project: adminProjectInfo(),
+      runtimeRoot: childEnv().RUNFREE_RUNTIME_ROOT ?? currentAdminState().packageRoot,
       env: childEnv(),
     };
-    const plan = activeRuntimePlanFromContext(context);
-    return { contract: createRuntimeSecurityContract(plan), plan };
-  } catch {
-    return undefined;
+    const resolved = resolveActiveRuntimeForContext(base);
+    if (resolved.kind === "none") return { ok: false, cause: resolved.reason };
+    const plan = activeRuntimePlanFromContext(base, resolved);
+    const contract = createRuntimeSecurityContract(plan);
+    if (!contract.contractHash) return { ok: false, cause: "the runtime security contract has no hash" };
+    return { ok: true, target: { contract, plan, context: runtimeContextForActiveRuntime(base, resolved) } };
+  } catch (error) {
+    return { ok: false, cause: runtimeValidationCause(error) };
   }
-}
-
-function currentRuntimeSecurityContract(): RuntimeSecurityContract | undefined {
-  return currentRuntimeValidationTarget()?.contract;
 }
 
 /** A refusal, or the proved components' incarnation (undefined when Docker did not report it). */
@@ -2817,7 +2841,7 @@ const RUNTIME_CONTAINER_INSPECT_FIELDS = 11;
 
 function liveRuntimeComponentValidationIssue(
   proof: Record<string, unknown>,
-  target: NonNullable<ReturnType<typeof currentRuntimeValidationTarget>>,
+  target: RuntimeValidationTarget,
 ): RuntimeValidationOutcome {
   const agentId = typeof proof.agentId === "string" ? proof.agentId : undefined;
   const proxyId = typeof proof.proxyId === "string" ? proof.proxyId : undefined;
@@ -2888,17 +2912,21 @@ function runtimeSecurityContractContainerEvidence(
   };
 }
 
-function runtimeSecurityContractEvidence(contract: RuntimeSecurityContract, agentId: string | undefined, proxyId: string): RuntimeSecurityContractEvidence {
+function runtimeSecurityContractEvidence(
+  contract: RuntimeSecurityContract,
+  agentId: string | undefined,
+  proxyId: string,
+): Readonly<{ evidence: RuntimeSecurityContractEvidence }> | Readonly<{ cause: string }> {
   const client = adminDockerClient();
   const evidence: RuntimeSecurityContractEvidence = {};
   const inspectIds = agentId !== undefined ? [agentId, proxyId] : [proxyId];
   const inspectResult = client.inspect(inspectIds);
-  if (inspectResult.status !== 0) return evidence;
+  if (inspectResult.status !== 0) return { evidence };
   let parsed: unknown;
   try {
     parsed = JSON.parse(inspectResult.stdout) as unknown;
   } catch {
-    return evidence;
+    return { cause: "docker inspect output is not valid JSON" };
   }
   const inspects = Array.isArray(parsed) ? parsed as DockerContainerInspect[] : undefined;
   // No shared agent to inspect in the per-session shape: its security contract
@@ -2917,27 +2945,26 @@ function runtimeSecurityContractEvidence(contract: RuntimeSecurityContract, agen
   if (proxyInspect) {
     evidence.proxy = runtimeSecurityContractContainerEvidence(proxyId, proxyInspect, contractContainer(contract, "proxy"));
   }
-  return evidence;
+  return { evidence };
 }
 
 function runtimeSecurityContractValidationIssue(
   marker: Record<string, unknown>,
   agentId: string | undefined,
   proxyId: string,
+  contract: RuntimeSecurityContract,
 ): string | undefined {
-  const contract = currentRuntimeSecurityContract();
-  if (!contract?.contractHash) {
-    return `runtime security contract cannot be checked; run \`${remedy.up()}\``;
-  }
   if (runtimeValidationComponentsIssue(marker.components, contract.components)) {
     return `runtime validation marker is stale for runtime components; run \`${remedy.up()}\``;
   }
   if (marker.contractHash !== contract.contractHash) {
     return `runtime validation marker is stale for runtime security contract; run \`${remedy.up()}\``;
   }
+  const evidence = runtimeSecurityContractEvidence(contract, agentId, proxyId);
+  if ("cause" in evidence) return runtimeContractUncheckable(evidence.cause);
   const proof = validateRuntimeSecurityContractEvidence(
     contract,
-    runtimeSecurityContractEvidence(contract, agentId, proxyId),
+    evidence.evidence,
     { requireLiveProbes: true, scope: "startup" },
   );
   if (proof.ok) return undefined;
@@ -2948,10 +2975,11 @@ function runtimeSecurityContractValidationIssue(
 
 function validatedRuntimeSecurityContractIssue(proof: NonNullable<AdminState["validatedRuntime"]>): RuntimeValidationOutcome {
   if (proof.proofVersion !== 4 || typeof proof.contractHash !== "string" || proof.contractHash === "") {
-    return { issue: `runtime security contract cannot be checked; run \`${remedy.up()}\`` };
+    return { issue: runtimeContractUncheckable("the startup validation proof has no current contract hash") };
   }
-  const target = currentRuntimeValidationTarget();
-  if (!target?.contract.contractHash) return { issue: `runtime security contract cannot be checked; run \`${remedy.up()}\`` };
+  const resolved = currentRuntimeValidationTarget();
+  if (!resolved.ok) return { issue: runtimeContractUncheckable(resolved.cause) };
+  const { target } = resolved;
   if (runtimeValidationComponentsIssue(proof.components, target.contract.components)) {
     return { issue: `runtime validation marker is stale for runtime components; run \`${remedy.up()}\`` };
   }
@@ -3007,11 +3035,11 @@ function proxyRuntimeValidationIssue(project: string, proxyId: string, agentId: 
   ) {
     return { issue: `runtime validation marker is stale for MCP OAuth callback sidecar; run \`${remedy.up()}\`` };
   }
-  const securityContractValidation = runtimeSecurityContractValidationIssue(parsed, agentId, proxyId);
+  const resolved = currentRuntimeValidationTarget();
+  if (!resolved.ok) return { issue: runtimeContractUncheckable(resolved.cause) };
+  const securityContractValidation = runtimeSecurityContractValidationIssue(parsed, agentId, proxyId, resolved.target.contract);
   if (securityContractValidation) return { issue: securityContractValidation };
-  const target = currentRuntimeValidationTarget();
-  if (!target) return { issue: `runtime security contract cannot be checked; run \`${remedy.up()}\`` };
-  return liveRuntimeComponentValidationIssue(parsed, target);
+  return liveRuntimeComponentValidationIssue(parsed, resolved.target);
 }
 
 /**
@@ -5384,10 +5412,12 @@ export async function restoreAdmissionAfterProxyRestart(input: {
 }
 
 async function restartProxyAndSync(project: string, proxyId: string, policy: LoadedNetworkPolicy, options: ProxyReloadOptions): Promise<void> {
-  const hostProject = currentAdminState().runtimeContext?.project ?? adminProjectInfo();
-  const context: RuntimeContext = currentAdminState().runtimeContext ?? {
-    projectRoot: projectRoot(), project: hostProject, runtimeRoot: runtimeRootForSecurityContract(hostProject), env: childEnv(),
-  };
+  // The live generation is resolved before any source read or proxy restart:
+  // a restart this command cannot revalidate is refused while nothing changed.
+  const resolvedBefore = currentRuntimeValidationTarget();
+  if (!resolvedBefore.ok) die(runtimeContractUncheckable(resolvedBefore.cause));
+  const { context } = resolvedBefore.target;
+  const hostProject = context.project;
   prepareRuntimeTokenSources();
   try {
   const lifecycleLock = await tryAcquireProjectLifecycleLockWithRetry(context);
@@ -5419,10 +5449,10 @@ async function restartProxyAndSync(project: string, proxyId: string, policy: Loa
     // could be serving, so there is nothing for the pass to act on.
     const { readEffectiveControlPlaneV2 } = await import("../runtime/component-state-v2.ts");
     if (readEffectiveControlPlaneV2(stateDir())) {
-      const target = currentRuntimeValidationTarget();
-      if (!target) die("proxy restart needs exact runtime inputs to restore sessions; restore the inputs and retry runtime reload-policy --force");
+      const resolved = currentRuntimeValidationTarget();
+      if (!resolved.ok) die(`proxy restart needs exact runtime inputs to restore sessions (${resolved.cause}); restore the inputs and retry runtime reload-policy --force`);
       const { nodeRuntimeIO } = await import("../runtime.ts");
-      await restoreAdmissionAfterProxyRestart({ plan: target.plan, lifecycleLock, proxyId, deadline, baseIO: nodeRuntimeIO });
+      await restoreAdmissionAfterProxyRestart({ plan: resolved.target.plan, lifecycleLock, proxyId, deadline, baseIO: nodeRuntimeIO });
     }
     lifecycleLock.assertHeld();
     console.log("proxy restart: pending requests interrupted; approval grants and remembered denials reset; audit observations may be lost");

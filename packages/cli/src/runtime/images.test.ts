@@ -63,6 +63,7 @@ import {
   cleanupRunfreeImages,
   imageCleanupInputsDigest,
   ensureRuntimeMaterialized,
+  existingActiveRuntimePlan,
   selectPreparedSessionAgent,
   selectEffectiveRuntimePlan,
   withActiveRuntime,
@@ -1591,3 +1592,14 @@ test("cleanup without a durable effective control plane never reads the proxy's 
 
   expect(removed).toEqual([[staleId]]);
 });
+
+test("with no effective generation the existing runtime is the package runtime, never a legacy tree", () => {
+  const plan = defaultPlan();
+  fs.mkdirSync(path.join(plan.paths.stateDir, "runtime", "agent"), { recursive: true });
+  fs.writeFileSync(path.join(plan.paths.stateDir, "runtime", "agent", "compose.yaml"), "services: {}\n");
+  const existing = existingActiveRuntimePlan(plan);
+  expect(existing.activeRuntime.activeRuntimeRoot).toBe(plan.baseRuntimeRoot);
+  expect(existing.activeRuntime.state).toBe("legacy");
+  expect(existing.activeRuntime.materialized).toBe(false);
+});
+
