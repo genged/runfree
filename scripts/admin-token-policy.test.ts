@@ -2051,8 +2051,7 @@ exit 0
     expect(dockerExecCalls(fakeDocker.dockerLog)).toHaveLength(2);
   });
 
-  test("a signed value's expiry is its resolve time plus the source ttl; other sources have none", () => {
-    const resolvedAt = Date.parse("2026-12-01T10:00:00.000Z");
+  test("a signed value's expiry is the exp claim it was signed with; other sources have none", () => {
     const createdAt = "2026-12-01T00:00:00.000Z";
     const registry = {
       jwt: { type: "jwt", alg: "ES256", privateKey: { source: "1password", ref: "op://a/b" }, headers: {}, claims: {}, ttlSeconds: 1140, createdAt },
@@ -2060,10 +2059,16 @@ exit 0
         scopes: ["https://www.googleapis.com/auth/webmasters.readonly"], ttlSeconds: 3600, createdAt },
       cmd: { type: "command", argv: ["/bin/true"], displayArgv: ["true"], createdAt },
     } as Parameters<typeof signedValueExpiresAt>[1];
-    expect(signedValueExpiresAt({ source: "named", name: "jwt" }, registry, resolvedAt)).toBe("2026-12-01T10:19:00.000Z");
-    expect(signedValueExpiresAt({ source: "named", name: "gsa" }, registry, resolvedAt)).toBe("2026-12-01T11:00:00.000Z");
-    expect(signedValueExpiresAt({ source: "named", name: "cmd" }, registry, resolvedAt)).toBeUndefined();
-    expect(signedValueExpiresAt({ source: "env", env: "GITHUB_TOKEN" }, registry, resolvedAt)).toBeUndefined();
+    const part = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString("base64url");
+    // Signed later than any read start: the claim, not the read time, decides.
+    const exp = Date.parse("2026-12-01T10:19:42.000Z") / 1000;
+    const token = `${part({ alg: "ES256" })}.${part({ iat: exp - 1140, exp })}.sig`;
+    expect(signedValueExpiresAt({ source: "named", name: "jwt" }, registry, token)).toBe("2026-12-01T10:19:42.000Z");
+    expect(signedValueExpiresAt({ source: "named", name: "gsa" }, registry, token)).toBe("2026-12-01T10:19:42.000Z");
+    expect(signedValueExpiresAt({ source: "named", name: "jwt" }, registry, "not-a-jwt")).toBeUndefined();
+    expect(signedValueExpiresAt({ source: "named", name: "jwt" }, registry, `${part({})}.${part({ exp: "soon" })}.sig`)).toBeUndefined();
+    expect(signedValueExpiresAt({ source: "named", name: "cmd" }, registry, token)).toBeUndefined();
+    expect(signedValueExpiresAt({ source: "env", env: "GITHUB_TOKEN" }, registry, token)).toBeUndefined();
   });
 
   test("credential status prints when a held JWT value expired", async () => {
@@ -2079,7 +2084,8 @@ exit 0
       RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "1",
     });
     expect(watch.status, watch.stderr).toBe(0);
-    const expiresAt = new Date(resolvedAt + 19 * 60 * 1000).toISOString();
+    // The signer stamps whole seconds: exp is the signing second plus the 19m ttl.
+    const expiresAt = new Date((Math.floor(resolvedAt / 1000) + 19 * 60) * 1000).toISOString();
     expect(readTokenStatus()["appstore-connect"]).toMatchObject({ ok: true, state: "ok", expiresAt });
 
     const status = await runAdmin(() => credentialStatus({ name: "appstore-connect" }));

@@ -2521,14 +2521,18 @@ function namedSignedSource(source: TokenSource | undefined, registry?: SourceReg
 }
 
 /**
- * When a signed source's value resolved at `resolvedAtMs` expires: the resolve
- * time plus the source ttl. Undefined for any other source, or when the
- * source registry cannot say.
+ * When a value from a signed source expires: the `exp` claim the host signer
+ * wrote at signing time, which can be later than the read start. Undefined for
+ * any other source, or when the value carries no numeric `exp`. Reads only
+ * that claim; the value itself is never returned or logged.
  */
-export function signedValueExpiresAt(source: TokenSource | undefined, registry: SourceRegistry | undefined, resolvedAtMs: number): string | undefined {
+export function signedValueExpiresAt(source: TokenSource | undefined, registry: SourceRegistry | undefined, value: string): string | undefined {
   try {
-    const signed = namedSignedSource(source, registry);
-    return signed ? new Date(resolvedAtMs + signed.ttlSeconds * 1000).toISOString() : undefined;
+    if (!namedSignedSource(source, registry)) return undefined;
+    const payload = value.split(".")[1];
+    if (!payload) return undefined;
+    const exp: unknown = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"))?.exp;
+    return typeof exp === "number" && Number.isSafeInteger(exp) && exp > 0 ? new Date(exp * 1000).toISOString() : undefined;
   } catch {
     return undefined;
   }
@@ -3804,7 +3808,8 @@ export function recordWatchCredentialRefusal(cause: string): string[] {
         continue;
       }
       if (refresh.mode === "manual" || receipt.resolvedAt + refresh.seconds * 1000 > nowMs) continue;
-      const expiresAt = signedValueExpiresAt(source, sourceRegistry, receipt.resolvedAt);
+      // The held value's expiry, recorded when it was written.
+      const expiresAt = status[tokenName]?.expiresAt;
       status[tokenName] = {
         source: source.source,
         ok: false,
@@ -4607,7 +4612,7 @@ function syncTokensUnderLock(
         receipts.push(receipt);
         recordReceipt(receipt);
       }
-      const expiresAt = signedValueExpiresAt(source, registryForSource, resolvedAt);
+      const expiresAt = signedValueExpiresAt(source, registryForSource, value);
       status[tokenName] = {
         source: source.source,
         ok: true,
@@ -4671,11 +4676,8 @@ function syncTokensUnderLock(
       if (keptReceipt) {
         const heldValueResolvedAt = new Date(keptReceipt.resolvedAt).toISOString();
         const staleMessage = `${message}; keeping last-good proxy value resolved at ${heldValueResolvedAt} (stale)`;
-        const expiresAt = signedValueExpiresAt(
-          source,
-          tokenSourceReadsRegistry(source) && sourceRegistryError === undefined ? sourceRegistry : undefined,
-          keptReceipt.resolvedAt,
-        );
+        // The kept value's expiry, recorded when it was written.
+        const expiresAt = status[tokenName]?.expiresAt;
         status[tokenName] = {
           source: source.source,
           ok: false,
