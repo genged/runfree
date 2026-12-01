@@ -2829,6 +2829,16 @@ function runtimeValidationCause(error: unknown): string {
   return own.length > 300 ? `${own.slice(0, 300)}...` : own;
 }
 
+/**
+ * Why a Docker call on the validation path failed: its exit status (124 is
+ * our own timeout) and its first stderr line, cleaned like any other cause.
+ * Docker's own words only: these calls carry no credential.
+ */
+function dockerCallCause(call: string, result: Readonly<{ status: number; stderr: string }>): string {
+  const firstLine = result.stderr.trim().split("\n", 1)[0] ?? "";
+  return runtimeValidationCause(`${call} exit ${result.status}${firstLine ? `: ${firstLine}` : ""}`);
+}
+
 // A cause from our own runtime-state readers may already name its remedy
 // (a damaged selection names `runfree destroy --force`, then `runfree up`).
 const NAMED_REMEDY = /`runfree [^`]+`/;
@@ -2889,7 +2899,7 @@ function liveRuntimeComponentValidationIssue(
   // The incarnation is grouped into the component inspect: the credential
   // observation needs it, and this call already names the exact container.
   const inspect = adminDockerClient().inspect(ids, { format: `${runtimeContainerInspectFormat()}\t${STARTED_AT_INSPECT_FIELD}` });
-  if (inspect.status !== 0) return { issue: `runtime component labels cannot be inspected; run \`${remedy.up()}\`` };
+  if (inspect.status !== 0) return { issue: `runtime component labels cannot be inspected (${dockerCallCause("docker inspect", inspect)}); run \`${remedy.up()}\`` };
   const rows = inspectOutputRows(inspect.stdout).map((line) => splitTrailingStartedAt(line, RUNTIME_CONTAINER_INSPECT_FIELDS));
   const containers = parseRuntimeContainerInspectRows(rows.map((row) => row?.head ?? "").join("\n"));
   const observedIds = new Set(containers.map((container) => container.id));
@@ -2955,7 +2965,7 @@ function runtimeSecurityContractEvidence(
   const evidence: RuntimeSecurityContractEvidence = {};
   const inspectIds = agentId !== undefined ? [agentId, proxyId] : [proxyId];
   const inspectResult = client.inspect(inspectIds);
-  if (inspectResult.status !== 0) return { evidence };
+  if (inspectResult.status !== 0) return { cause: dockerCallCause("docker inspect", inspectResult) };
   let parsed: unknown;
   try {
     parsed = JSON.parse(inspectResult.stdout) as unknown;

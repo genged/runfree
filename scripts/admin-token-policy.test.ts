@@ -696,6 +696,9 @@ function installTokenSyncDockerFake(options: {
     }
     if (args[0] === "inspect") {
       if (args[1] === "--format" && text.includes("io.runfree.agent-image-input-digest")) {
+        if (env.FAKE_DOCKER_COMPONENT_INSPECT_STATUS) {
+          return spawnResult({ status: Number(env.FAKE_DOCKER_COMPONENT_INSPECT_STATUS), stderr: "Error response from daemon: context deadline exceeded\nsecond line\n" });
+        }
         let rows = expectedTokenSyncComponentRows(args.slice(3), proxyId);
         // The incarnation grouped into the component inspect.
         if (text.includes("{{.State.StartedAt}}") && env.FAKE_DOCKER_COMPONENT_ROW_SHAPE !== "without-started-at") {
@@ -710,6 +713,9 @@ function installTokenSyncDockerFake(options: {
         });
       }
       if (args[1] === proxyId || (args[1] === "agent-id" && args[2] === proxyId)) {
+        if (env.FAKE_DOCKER_CONTRACT_INSPECT_STATUS) {
+          return spawnResult({ status: Number(env.FAKE_DOCKER_CONTRACT_INSPECT_STATUS), stderr: "Error response from daemon: \u001b[31mbusy\n" });
+        }
         return spawnResult({ stdout: dockerInspectSecurityEvidence(args.slice(1), proxyId) });
       }
       if (text.includes(".State.Running") && text.includes(".State.StartedAt")) {
@@ -5377,6 +5383,32 @@ describe("convergent proxy token store", () => {
     const malformed = await runAdmin(() => credentialSyncIntent(syncInput), opEnv(fakeDocker, hostOpBin));
     expect(malformed.status).toBe(1);
     expect(readReceiptsFile()).toHaveLength(0);
+  });
+
+  test("a failed docker inspect on the validation path names its exit status and Docker's first error line", async () => {
+    writeGithubOnePasswordFixture();
+    const fakeDocker = installTokenSyncDockerFake();
+    const hostOpBin = makeHostOpBin();
+    const opLogPath = path.join(tmpBase, `inspect-failure-op-${Math.random().toString(16).slice(2)}.jsonl`);
+    installFakeOp(hostOpBin, { logPath: opLogPath, output: "ghp_secret\n" });
+
+    const component = await runAdmin(() => credentialSyncIntent(syncInput), {
+      ...opEnv(fakeDocker, hostOpBin),
+      FAKE_DOCKER_COMPONENT_INSPECT_STATUS: "124",
+    });
+    expect(component.status).toBe(1);
+    expect(component.stderr).toContain("runtime component labels cannot be inspected (docker inspect exit 124: Error response from daemon: context deadline exceeded)");
+    expect(component.stderr).not.toContain("second line");
+
+    const contract = await runAdmin(() => credentialSyncIntent(syncInput), {
+      ...opEnv(fakeDocker, hostOpBin),
+      FAKE_DOCKER_CONTRACT_INSPECT_STATUS: "1",
+    });
+    expect(contract.status).toBe(1);
+    expect(contract.stderr).toContain("runtime security contract cannot be checked (docker inspect exit 1: Error response from daemon:  [31mbusy)");
+    expect(contract.stderr).not.toContain("\u001b");
+    // Refused before any source read.
+    expect(fs.existsSync(opLogPath)).toBe(false);
   });
 
   test("a transient store-generation read failure fails the run without deleting or writing receipts", async () => {
