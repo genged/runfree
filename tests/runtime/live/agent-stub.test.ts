@@ -49,6 +49,24 @@ describe("resume stub", () => {
     expect(syntax.status, syntax.stderr).toBe(0);
   });
 
+  test("a fresh launch saves a conversation file for its --session-id, as the real CLI does", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "resume-stub-"));
+    const id = "11111111-2222-4333-8444-555555555555";
+    try {
+      const result = childProcess.spawnSync(
+        "sh",
+        ["-c", stageStub(path.join(dir, "stub")), "stub", "--dangerously-skip-permissions", "--session-id", id],
+        { encoding: "utf8", cwd: dir, env: { ...process.env, CLAUDE_CONFIG_DIR: path.join(dir, "claude") } },
+      );
+      expect(result.status, result.stderr).toBe(FALLTHROUGH_EXIT);
+      const projectDir = fs.realpathSync(dir).replace(/[^A-Za-z0-9]/g, "-");
+      const saved = fs.readFileSync(path.join(dir, "claude", "projects", projectDir, `${id}.jsonl`), "utf8");
+      expect(JSON.parse(saved)).toEqual({ type: "user", sessionId: id });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("falls through untouched when --resume never appears in argv", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "resume-stub-"));
     try {
