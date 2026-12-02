@@ -138,6 +138,12 @@ labelled picker, each row prefixed with its project name, that never asks the
 one question. Without a TTY, or with `--list`, `runfree resume` only prints the
 inventory table. Records with no record version are listed only by `--list`.
 
+A Claude row takes its name from the conversation's own title, the one Claude
+shows in its `/resume` list. A row from an earlier day shows the date. Claude
+saves a conversation only after the first message, and `/clear` or `/resume`
+moves the tab to another conversation. A Claude row whose conversation Claude
+never saved is listed only by `--list`, and resuming it by ID is refused.
+
 `runfree claude`, `runfree codex`, and `runfree pi` always start a fresh
 session; resuming happens only through `runfree resume`. See [Interrupted
 Session Recovery](architecture.md#interrupted-session-recovery).

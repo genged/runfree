@@ -41,6 +41,12 @@ import {
 } from "./sessions.ts";
 import type { ActiveAgentSession, RuntimeContext, RuntimeIO, SessionMetadata } from "./types.ts";
 import { isRecord } from "../strict-primitives.ts";
+import {
+  CLAUDE_TRANSCRIPT_LIMITS,
+  indexClaudeTranscripts,
+  readClaudeTranscriptTitle,
+  type ClaudeTranscriptIndex,
+} from "./claude-transcripts.ts";
 
 const PROJECT_ID_RE = /^[0-9a-f]{12}$/;
 const SESSION_ID_RE = /^rf-[0-9]{8}-[a-z0-9]{6,32}$/;
@@ -408,13 +414,17 @@ function parseClaudeRegistry(value: unknown): ClaudeRegistryEvidence | undefined
   if (!validEpochMs(value.startedAt) || !validEpochMs(value.updatedAt)) return undefined;
   if (value.name !== undefined && typeof value.name !== "string") return undefined;
   if (value.status !== undefined && typeof value.status !== "string") return undefined;
+  // A "derived" name is Claude's placeholder (folder name plus a number,
+  // such as "workspace-45"), not a conversation title: showing it as a name
+  // made every row look alike. The transcript title replaces it.
+  const name = typeof value.name === "string" && value.nameSource !== "derived" ? value.name : undefined;
   return {
     pid: value.pid as number,
     sessionId: value.sessionId.toLowerCase(),
     cwd: value.cwd,
     startedAt: value.startedAt as number,
     procStart: value.procStart,
-    ...(typeof value.name === "string" ? { name: value.name } : {}),
+    ...(name !== undefined ? { name } : {}),
     ...(typeof value.status === "string" ? { status: value.status } : {}),
     updatedAt: value.updatedAt as number,
   };
@@ -1437,7 +1447,57 @@ export function scanRecoveryInventory(input: {
     seenIds.add(item.id);
     deduped.push(item);
   }
-  return { items: deduped, truncated: global.truncated, invalidFiles: global.invalidFiles };
+  return { items: applyClaudeTranscripts(deduped), truncated: global.truncated, invalidFiles: global.invalidFiles };
+}
+
+export const CLAUDE_NO_SAVED_CONVERSATION_REASON =
+  "Claude saved no conversation for this session (it ended before the first message, or /clear or /resume moved it to another conversation)";
+
+function namesClaudeConversation(item: RecoveryItem): item is RecoveryItem & { conversationId: string } {
+  return item.agent.toLowerCase() === "claude"
+    && item.conversationId !== undefined
+    && item.conversationSource !== "codex-match";
+}
+
+/**
+ * Checks each Claude row against Claude's own saved conversations
+ * (`claude-transcripts.ts`). A row whose conversation file does not exist
+ * cannot be resumed (`claude --resume <id>` fails), so it is blocked: hidden
+ * from the picker and refused by `runfree resume --id`, but still listed by
+ * `runfree sessions`. A row whose file exists takes the conversation's own
+ * title. Both come from agent-written files; the agent could already delete
+ * or retitle its own conversations, so this gives it nothing new. An index
+ * the bounds cut short blocks nothing: a missing id then proves nothing.
+ */
+function applyClaudeTranscripts(items: readonly RecoveryItem[]): RecoveryItem[] {
+  const indexes = new Map<string, ClaudeTranscriptIndex>();
+  let titleReads = 0;
+  return items.map((item) => {
+    if (!namesClaudeConversation(item)) return item;
+    let index = indexes.get(item.stateDir);
+    if (!index) {
+      index = indexClaudeTranscripts(item.stateDir);
+      indexes.set(item.stateDir, index);
+    }
+    const file = index.files.get(item.conversationId.toLowerCase());
+    if (!file) {
+      if (!index.complete) return item;
+      return {
+        ...item,
+        resumeBlockedReason: CLAUDE_NO_SAVED_CONVERSATION_REASON,
+        ...(item.reason === undefined ? { reason: CLAUDE_NO_SAVED_CONVERSATION_REASON } : {}),
+      };
+    }
+    if (titleReads >= CLAUDE_TRANSCRIPT_LIMITS.maxTitleReads) return item;
+    titleReads += 1;
+    const title = readClaudeTranscriptTitle(file);
+    if (title === undefined) return item;
+    return {
+      ...item,
+      conversationName: title,
+      ...(item.evidenceKind === "host" ? { conversationNameSource: "claude-reported" as const } : {}),
+    };
+  });
 }
 
 function publicRecoveryItem(item: RecoveryItem): object {
@@ -1807,6 +1867,9 @@ export function classifyRecoveryItemLive(
       ...current,
       state: "interrupted",
     };
+  }
+  if (current.resumeBlockedReason) {
+    return { ...current, state: "unverified", reason: current.resumeBlockedReason };
   }
   return { ...current, state: probeClaudeRegistry(current, context, io, live) };
 }

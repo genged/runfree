@@ -221,6 +221,16 @@ describe("selectResumeCandidates", () => {
     expect(result.row.ago).toBe("6 min ago"); // NOW is 14:08Z, updatedAt is 14:02Z
   });
 
+  test("names the day for a row from an earlier day", () => {
+    const updatedAt = new Date(NOW.getTime() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    const result = selectResumeCandidates({ items: [hostItem({ updatedAt })], current: CURRENT, now: NOW });
+    if (result.kind !== "one-question") throw new Error("unreachable");
+    const date = new Date(updatedAt);
+    const expected = `${date.toLocaleDateString([], { month: "short", day: "numeric" })} ${date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    expect(result.row.time).toBe(expected);
+    expect(result.row.ago).toBe("3 d ago");
+  });
+
   test("a resume-lineage host row with a strong match also asks the one question", () => {
     const item = hostItem({ conversationSource: "resume-lineage" });
     const result = selectResumeCandidates({ items: [item], current: CURRENT, now: NOW });
@@ -296,21 +306,26 @@ describe("formatResumeRow", () => {
   };
 
   test("puts the quoted name apart from the fixed-width host fields", () => {
-    expect(formatResumeRow(baseRow)).toBe('"refactor proxy"  claude  14:02  ttys004 · this terminal');
+    expect(formatResumeRow(baseRow)).toBe('"refactor proxy"  claude  14:02 (6 min ago)  ttys004 · this terminal');
   });
 
   test("a name that echoes host-field text cannot shift the real host columns", () => {
     const decoy: ResumeRow = { ...baseRow, name: "14:02 this terminal", time: "09:15", terminal: "ttys007 (Terminal)" };
-    expect(formatResumeRow(decoy)).toBe('"14:02 this terminal"  claude  09:15  ttys007 (Terminal)');
+    expect(formatResumeRow(decoy)).toBe('"14:02 this terminal"  claude  09:15 (6 min ago)  ttys007 (Terminal)');
   });
 
   test("renders without a name when the row has none", () => {
     const noName: ResumeRow = { ...baseRow, name: undefined };
-    expect(formatResumeRow(noName)).toBe("claude  14:02  ttys004 · this terminal");
+    expect(formatResumeRow(noName)).toBe("claude  14:02 (6 min ago)  ttys004 · this terminal");
   });
 
   test("appends a note for agent-sourced rows", () => {
     const reported: ResumeRow = { ...baseRow, name: undefined, note: "Claude reported" };
-    expect(formatResumeRow(reported)).toBe("claude  14:02  ttys004 · this terminal  (Claude reported)");
+    expect(formatResumeRow(reported)).toBe("claude  14:02 (6 min ago)  ttys004 · this terminal  (Claude reported)");
+  });
+
+  test("leaves out an unknown terminal instead of printing a dash", () => {
+    const noTerminal: ResumeRow = { ...baseRow, terminal: "-", note: "Claude reported" };
+    expect(formatResumeRow(noTerminal)).toBe('"refactor proxy"  claude  14:02 (6 min ago)  (Claude reported)');
   });
 });

@@ -315,6 +315,7 @@ a half-started session.
 | `the session record changed; run runfree resume again` | The record changed after the list was read. | Run `runfree resume` again. |
 | `a runtime lifecycle change is in progress; run runfree resume again` | Another Runfree command is starting, stopping, or repairing the runtime. | Wait for it, then run `runfree resume` again. |
 | `runfree resume cannot claim this session: the host boot id or this process's start time could not be read ...` | Runfree could not identify its own process, so it cannot keep two terminals from resuming the same conversation. | Run it again. If it repeats, check that `ps` works in this shell. |
+| `Claude saved no conversation for this session ...` | The Claude session ended before the first message, or `/clear` or `/resume` moved it to another conversation. | Run `runfree resume` and choose the row for the conversation you want. |
 | `... is no longer valid: the Codex conversation match changed` | The Codex history changed after the picker was built. | Run `runfree resume` again and choose from the new list. |
 
 If a resume fails after you chose to resume it, the same question appears the

@@ -27,6 +27,7 @@ import {
   tryAcquireProjectLifecycleLockWithRetry,
 } from "./sessions.ts";
 import type { RuntimeContext, RuntimeIO } from "./types.ts";
+import { sanitizeForTerminal } from "../../../../scripts/domain-diagnostics.ts";
 
 export type SessionAdmissionResumeResult = Readonly<{
   /** Exit status of the resumed agent process; a signal death maps to 1. */
@@ -177,7 +178,7 @@ function validateResumeTarget(
   if (classified.state !== "interrupted") {
     throw new Error(options.ignoreClaim
       ? `recovery item ${classified.id} became ${classified.state} before the resume launch`
-      : `recovery item ${classified.id} is ${classified.state}; per-session resume requires proven interruption`);
+      : `recovery item ${classified.id} is ${classified.state}${classified.reason === undefined ? "" : ` (${sanitizeForTerminal(classified.reason).slice(0, 240)})`}; per-session resume requires proven interruption`);
   }
   const plan = buildResumeLaunchPlan(context, classified);
   if (!plan) {

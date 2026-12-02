@@ -183,6 +183,15 @@ async function cliRefusal(promise: Promise<number>): Promise<CliError> {
   throw new Error("expected command refusal");
 }
 
+// Claude's own saved conversation (`<CLAUDE_CONFIG_DIR>/projects/<cwd>/<id>.jsonl`).
+// Without it the recovery scan hides the row: `claude --resume <id>` could
+// not find the conversation (claude-transcripts.ts).
+function writeClaudeTranscript(stateDir: string, conversationId: string): void {
+  const dir = path.join(stateDir, "claude", "projects", "-workspace");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${conversationId}.jsonl`), `${JSON.stringify({ type: "user", sessionId: conversationId })}\n`);
+}
+
 function writeClaudeRecoveryFixture(stateRoot: string, projectRoot: string, name: string): void {
   fs.mkdirSync(projectRoot, { recursive: true });
   const stateDir = path.join(stateRoot, "runfree", "projects", projectHash(projectRoot));
@@ -205,6 +214,7 @@ function writeClaudeRecoveryFixture(stateRoot: string, projectRoot: string, name
       updatedAt: Date.parse("2026-08-01T00:01:00.000Z"),
     })}\n`,
   );
+  writeClaudeTranscript(stateDir, "11111111-2222-4333-8444-555555555555");
 }
 
 function writeHostRecoveryFixture(
@@ -272,6 +282,8 @@ function writeHostRecoveryFixtureV2(stateRoot: string, projectRoot: string, over
       ...overrides,
     })}\n`,
   );
+  const conversationId = overrides.resumeConversationId ?? overrides.launchConversationId ?? "11111111-2222-4333-8444-555555555555";
+  if (typeof conversationId === "string") writeClaudeTranscript(stateDir, conversationId);
   return filePath;
 }
 
