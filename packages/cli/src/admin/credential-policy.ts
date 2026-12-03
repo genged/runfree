@@ -90,6 +90,7 @@ import {
   createCredentialLifetime,
   hasControllingTerminal,
   settleHostSignals,
+  spawnParentAlive,
 } from "./credential-cancellation.ts";
 import { type CredentialReadInput } from "./credential-source-reader.ts";
 import {
@@ -284,27 +285,21 @@ function tokenSyncWatchSleepMs(intervalMs: number): number {
   return intervalMs;
 }
 
-// Parent liveness: the primary signal is an inherited lifetime pipe — the
-// parent holds the write end and never writes; its end of file means the
-// parent is gone. PIDs are recycled, so the `process.kill(pid, 0)` probe alone
-// could keep a watcher (and its 1Password access) alive under an unrelated
-// process that landed on the parent's PID; it remains only as a secondary
-// signal. Both, and SIGINT/SIGTERM/SIGHUP, stop the watch's lifetime, which
-// every read and every effect of a pass checks (credential-cancellation.ts).
+// Parent liveness: the synchronous proof is `getppid`. Every read and every
+// effect of a pass checks that this process's parent is still the session PID
+// the spawn passed; a `spawnSync` blocks the event loop, so this check needs
+// no event-loop turn. `process.kill(pid, 0)` is not used: a process that later
+// gets the session's PID would keep a watcher (and its 1Password access)
+// alive. The asynchronous wake-up is the inherited lifetime pipe (the parent
+// holds the write end and never writes; its end of file means a stop) and
+// SIGINT/SIGTERM/SIGHUP: they stop a sleeping watch at once
+// (credential-cancellation.ts).
 function parentLifetimePipeFd(): number | undefined {
   return inheritedFdFromEnv(childEnv().RUNFREE_TOKEN_SYNC_LIFETIME_FD);
 }
 
 function tokenSyncWatchParentPidAlive(): boolean {
-  const value = childEnv().RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID;
-  if (!value) return true;
-  if (!/^[1-9][0-9]{0,9}$/.test(value)) return false;
-  try {
-    process.kill(Number(value), 0);
-    return true;
-  } catch {
-    return false;
-  }
+  return spawnParentAlive(childEnv().RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID);
 }
 
 function lifetimeActive(lifetime: CredentialLifetime): boolean {

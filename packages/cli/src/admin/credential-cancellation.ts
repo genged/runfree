@@ -67,7 +67,7 @@ export async function settleHostSignals(): Promise<void> {
 export type CredentialLifetime = Readonly<{
   /** Aborted on the first stop cause. */
   signal: AbortSignal;
-  /** Re-runs the pipe and parent probes; throws `CredentialCancellationError` once stopped. */
+  /** Re-runs the parent probe; throws `CredentialCancellationError` once stopped. */
   assertActive(): void;
   /** The first stop cause, once stopped. */
   stopCause(): CredentialStopCause | undefined;
@@ -86,9 +86,19 @@ export type CredentialLifetime = Readonly<{
 }>;
 
 export type CredentialLifetimeOptions = Readonly<{
-  /** The inherited read end of the session's lifetime pipe; the parent never writes. */
+  /**
+   * The inherited read end of the session's lifetime pipe; the parent never
+   * writes. Its end of file is the asynchronous wake-up: it stops the
+   * lifetime at the next event-loop turn, so a sleeping watch stops at once.
+   * It is never read synchronously: under Bun the descriptor stays blocking,
+   * and a read would wait for the end of file.
+   */
   lifetimeFd?: number;
-  /** Secondary liveness: the parent's PID. Never the only proof (PIDs are recycled). */
+  /**
+   * The synchronous proof, run by every `assertActive()`: whether the parent
+   * still lives. `spawnParentAlive` answers it without an event-loop turn,
+   * which a check between `spawnSync` calls needs.
+   */
   parentAlive?: () => boolean;
   /** Process signals that stop the lifetime. */
   signals?: readonly NodeJS.Signals[];
@@ -107,21 +117,26 @@ export function hasControllingTerminal(): boolean {
 
 const LIFETIME_STOP_SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
 
-// The read end, probed synchronously. The socket wrapper made the descriptor
-// non-blocking, so a read while the parent still holds the write end fails
-// with EAGAIN; end of file reads 0. Any other error is a lost pipe too.
-function lifetimePipeEnded(fd: number): boolean {
-  try {
-    return fs.readSync(fd, Buffer.alloc(1), 0, 1, null) === 0;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "EAGAIN";
-  }
+/**
+ * Whether the process that spawned this one, whose PID the spawner passed as
+ * `value`, is still its parent. When a parent exits, the kernel gives the
+ * child a new parent (PID 1 or a subreaper) and never gives it back, so a
+ * `getppid` that differs proves the spawner is gone. Unlike `kill(pid, 0)`,
+ * a process that later gets the old PID does not fool it. One system call:
+ * it never blocks. No value (a watch run by hand) is alive; a malformed one
+ * is gone.
+ */
+export function spawnParentAlive(value: string | undefined): boolean {
+  if (value === undefined || value === "") return true;
+  if (!/^[1-9][0-9]{0,9}$/.test(value)) return false;
+  return process.ppid === Number(value);
 }
 
 /**
  * One lifetime per watch process. Transitions `active -> stopping` on the first
- * stop cause (lifetime pipe EOF/close/error, a stop signal, the parent PID
- * probe failing) and `stopping -> joined` in `close()`.
+ * stop cause and `stopping -> joined` in `close()`. Stop causes: the parent
+ * probe failing, seen synchronously by `assertActive()`; and lifetime pipe
+ * EOF/close/error or a stop signal, seen at the next event-loop turn.
  */
 export function createCredentialLifetime(options: CredentialLifetimeOptions = {}): CredentialLifetime {
   const controller = new AbortController();
@@ -137,17 +152,10 @@ export function createCredentialLifetime(options: CredentialLifetimeOptions = {}
   // pipe keeps `process.exit()` from completing while the parent holds the
   // write end, so a signalled watcher would never exit.
   let socket: net.Socket | undefined;
-  let socketOpen = false;
   if (options.lifetimeFd !== undefined) {
     try {
       socket = new net.Socket({ fd: options.lifetimeFd, readable: true, writable: false });
-      socketOpen = true;
-      // Once the socket has seen the end the probe never runs again: the fd
-      // number may by then belong to another descriptor.
-      const ended = (): void => {
-        socketOpen = false;
-        stop("lifetime-closed");
-      };
+      const ended = (): void => stop("lifetime-closed");
       socket.on("end", ended);
       socket.on("close", ended);
       socket.on("error", ended);
@@ -168,10 +176,6 @@ export function createCredentialLifetime(options: CredentialLifetimeOptions = {}
 
   const probe = (): void => {
     if (cause !== undefined) return;
-    if (socketOpen && options.lifetimeFd !== undefined && lifetimePipeEnded(options.lifetimeFd)) {
-      stop("lifetime-closed");
-      return;
-    }
     if (options.parentAlive && !options.parentAlive()) stop("parent-gone");
   };
 
@@ -201,7 +205,6 @@ export function createCredentialLifetime(options: CredentialLifetimeOptions = {}
           controller.abort(new CredentialCancellationError(cause));
         }
         while (owned.size > 0) await Promise.allSettled([...owned]);
-        socketOpen = false;
         socket?.destroy();
         for (const [name, listener] of onSignal) process.off(name, listener);
         onSignal.clear();
