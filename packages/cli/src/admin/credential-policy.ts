@@ -87,9 +87,11 @@ import {
   ChildSignaledError,
   CredentialCancellationError,
   type CredentialLifetime,
+  type CredentialStopCause,
   createCredentialLifetime,
   hasControllingTerminal,
   settleHostSignals,
+  spawnParentAlive,
 } from "./credential-cancellation.ts";
 import { type CredentialReadInput } from "./credential-source-reader.ts";
 import {
@@ -284,27 +286,22 @@ function tokenSyncWatchSleepMs(intervalMs: number): number {
   return intervalMs;
 }
 
-// Parent liveness: the primary signal is an inherited lifetime pipe — the
-// parent holds the write end and never writes; its end of file means the
-// parent is gone. PIDs are recycled, so the `process.kill(pid, 0)` probe alone
-// could keep a watcher (and its 1Password access) alive under an unrelated
-// process that landed on the parent's PID; it remains only as a secondary
-// signal. Both, and SIGINT/SIGTERM/SIGHUP, stop the watch's lifetime, which
-// every read and every effect of a pass checks (credential-cancellation.ts).
+// Parent liveness: the synchronous proof is `getppid`. Every read and every
+// effect of a pass checks that this process's parent is still the session PID
+// the spawn passed; a `spawnSync` blocks the event loop, so this check needs
+// no event-loop turn. `process.kill(pid, 0)` is not used: a process that later
+// gets the session's PID would keep a watcher (and its 1Password access)
+// alive. The asynchronous wake-up, for a watch that awaits, is a 1 s poll of
+// the same check plus SIGINT/SIGTERM/SIGHUP. Under Node the inherited
+// lifetime pipe's end of file also stops it at once (the parent holds the
+// write end and never writes); under Bun that socket sees no end of file
+// (credential-cancellation.ts).
 function parentLifetimePipeFd(): number | undefined {
   return inheritedFdFromEnv(childEnv().RUNFREE_TOKEN_SYNC_LIFETIME_FD);
 }
 
 function tokenSyncWatchParentPidAlive(): boolean {
-  const value = childEnv().RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID;
-  if (!value) return true;
-  if (!/^[1-9][0-9]{0,9}$/.test(value)) return false;
-  try {
-    process.kill(Number(value), 0);
-    return true;
-  } catch {
-    return false;
-  }
+  return spawnParentAlive(childEnv().RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID);
 }
 
 function lifetimeActive(lifetime: CredentialLifetime): boolean {
@@ -515,15 +512,25 @@ async function syncTokensWatch(options: { cacheSourceSecrets?: boolean; delayFir
     // hand at one keeps its providers able to prompt there.
     providerGroup: lifetimeFd === undefined && hasControllingTerminal() ? "terminal" : "own",
   });
+  // A session's watcher logs only problems, so a watcher that never ran a
+  // pass would leave its log empty. One line at each end shows it ran.
+  if (options.quiet) console.error(`credential sync watch started (pid ${process.pid}, parent ${process.ppid})`);
+  let failed = false;
+  // Before `close()`, which stops an active lifetime with a cause of its own.
+  let cause: CredentialStopCause | undefined;
   try {
     await watchCredentialSources(options, lifetime);
   } catch (error) {
-    if (!(error instanceof CredentialCancellationError)) throw error;
+    if (!(error instanceof CredentialCancellationError)) {
+      failed = true;
+      throw error;
+    }
   } finally {
+    cause = lifetime.stopCause();
     // Joins every provider the watch started before the process may exit.
     await lifetime.close();
+    if (options.quiet) console.error(`credential sync watch stopped: ${cause ?? (failed ? "failed" : "finished")}`);
   }
-  const cause = lifetime.stopCause();
   if (cause === "SIGINT" || cause === "SIGTERM" || cause === "SIGHUP") process.exitCode = WATCH_SIGNAL_EXIT_CODES[cause];
 }
 

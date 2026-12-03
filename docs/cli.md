@@ -941,7 +941,9 @@ Useful options:
 For a `jwt` or `google-service-account` source, `held value: expired at
 <time>` follows when the last signed value is past its TTL.
 `credential sync --watch` logs a refusal once when its reason changes and once
-when it clears, not on every retry.
+when it clears, not on every retry. The watcher that a session starts also
+logs one line when it starts and one when it stops, with the reason it
+stopped. Apart from those two lines, it logs only problems.
 
 The CLI selects a destination by host and header only. When a credential
 already has a destination on that host and header with a different scope
