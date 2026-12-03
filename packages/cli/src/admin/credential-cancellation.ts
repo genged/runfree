@@ -186,6 +186,11 @@ export function createCredentialLifetime(options: CredentialLifetimeOptions = {}
     process.on(name, listener);
   }
 
+  // Only a parent exit is seen synchronously. A deliberate stop from a live
+  // parent (pipe close + SIGTERM to the watcher alone) is seen at the next
+  // event-loop turn; until then a synchronous pass may finish effects whose
+  // reads completed. That is safe: the stop never signals a provider (each
+  // leads a group the watch owns), so no read it interrupted is judged here.
   const probe = (): void => {
     if (cause !== undefined) return;
     if (options.parentAlive && !options.parentAlive()) stop("parent-gone");

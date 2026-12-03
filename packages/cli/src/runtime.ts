@@ -320,7 +320,8 @@ function closeTokenAutoRefreshLifetimePipe(child: childProcess.ChildProcess, pla
   try {
     child.stdio[plan.lifetimeFd]?.destroy();
   } catch {
-    // The watcher's PID probe remains as the secondary liveness signal.
+    // The SIGTERM below still stops the watcher, and its parent check sees
+    // the session's exit.
   }
 }
 
