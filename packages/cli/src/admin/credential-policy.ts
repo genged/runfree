@@ -87,6 +87,7 @@ import {
   ChildSignaledError,
   CredentialCancellationError,
   type CredentialLifetime,
+  type CredentialStopCause,
   createCredentialLifetime,
   hasControllingTerminal,
   settleHostSignals,
@@ -511,15 +512,25 @@ async function syncTokensWatch(options: { cacheSourceSecrets?: boolean; delayFir
     // hand at one keeps its providers able to prompt there.
     providerGroup: lifetimeFd === undefined && hasControllingTerminal() ? "terminal" : "own",
   });
+  // A session's watcher logs only problems, so a watcher that never ran a
+  // pass would leave its log empty. One line at each end shows it ran.
+  if (options.quiet) console.error(`credential sync watch started (pid ${process.pid}, parent ${process.ppid})`);
+  let failed = false;
+  // Before `close()`, which stops an active lifetime with a cause of its own.
+  let cause: CredentialStopCause | undefined;
   try {
     await watchCredentialSources(options, lifetime);
   } catch (error) {
-    if (!(error instanceof CredentialCancellationError)) throw error;
+    if (!(error instanceof CredentialCancellationError)) {
+      failed = true;
+      throw error;
+    }
   } finally {
+    cause = lifetime.stopCause();
     // Joins every provider the watch started before the process may exit.
     await lifetime.close();
+    if (options.quiet) console.error(`credential sync watch stopped: ${cause ?? (failed ? "failed" : "finished")}`);
   }
-  const cause = lifetime.stopCause();
   if (cause === "SIGINT" || cause === "SIGTERM" || cause === "SIGHUP") process.exitCode = WATCH_SIGNAL_EXIT_CODES[cause];
 }
 

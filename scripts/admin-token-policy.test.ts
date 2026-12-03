@@ -6567,10 +6567,39 @@ describe("credential watcher cancellation (F08)", () => {
       wrote,
       watcherAlive: !processGone(parent.watcherPid),
       finished: fs.existsSync(`${parent.configPath}.done`),
-    }).toEqual({ wrote: true, watcherAlive: true, finished: false });
+      log: watcherLogLines(),
+    }).toEqual({ wrote: true, watcherAlive: true, finished: false, log: [`credential sync watch started (pid ${parent.watcherPid}, parent ${parent.child.pid})`] });
     parent.send("stop");
     expect(await settleAfterCancellation(parent.watcherPid, [])).toEqual({ watcherGone: true, providersRunning: [] });
   }, 60_000);
+
+  // The session's watcher writes its stderr here (`--quiet`).
+  function watcherLogLines(): string[] {
+    const logPath = path.join(adminProjectInfoForTokenSync().paths.stateDir, "token-auto-refresh.log");
+    return fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8").split("\n").filter(Boolean) : [];
+  }
+
+  // A watcher that never ran a pass left an empty log. A quiet watch logs
+  // only problems, plus one line when it starts and one when it stops.
+  for (const runtime of WATCH_RUNTIMES) {
+    test(`a quiet ${runtime} watcher logs only its start and its stop around a successful pass`, async () => {
+      const { fakeDocker, op } = await oneTokenFixture();
+      await seed(fakeDocker, [op.bin]);
+      const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
+      const writesBefore = tokenWriteCount(fakeDocker.dockerLog, "github");
+
+      const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]), runtime);
+      expect(await waitUntil(() => fs.existsSync(`${parent.configPath}.done`), 30_000)).toBe(true);
+      const parentPid = parent.child.pid;
+      parent.send("stop");
+
+      expect(tokenWriteCount(fakeDocker.dockerLog, "github")).toBeGreaterThan(writesBefore);
+      expect(watcherLogLines()).toEqual([
+        `credential sync watch started (pid ${parent.watcherPid}, parent ${parentPid})`,
+        "credential sync watch stopped: finished",
+      ]);
+    }, 60_000);
+  }
 
   // The session exits while its watcher sleeps: a clean exit and a crash, under
   // both runtimes. Under Node the pipe's end of file wakes the watcher; under
@@ -6598,6 +6627,9 @@ describe("credential watcher cancellation (F08)", () => {
           reads: op.events().filter((event) => event.kind === "start" && event.ppid === parent.watcherPid).length,
           writes: tokenWriteCount(fakeDocker.dockerLog, "github") - writesBefore,
         }).toEqual({ gone: true, reads: readsAtEnd, writes: 1 });
+        // Under Bun the pipe wakes nothing, so only the parent check can stop it.
+        const stopCauses = runtime === "bun" ? ["parent-gone"] : ["parent-gone", "lifetime-closed"];
+        expect(stopCauses.map((cause) => `credential sync watch stopped: ${cause}`)).toContain(watcherLogLines().at(-1));
       }, 60_000);
     }
   }
