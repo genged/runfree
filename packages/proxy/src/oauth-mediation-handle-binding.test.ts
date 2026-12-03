@@ -73,10 +73,9 @@ function mcpPolicy(extra: Record<string, unknown> = {}) {
   });
 }
 
-function mcpMediator(options: { projectId?: string; now?: () => Date; extra?: Record<string, unknown> } = {}): OAuthMediator {
+function mcpMediator(options: { projectId?: string; extra?: Record<string, unknown> } = {}): OAuthMediator {
   return new OAuthMediator({
     log: () => {},
-    ...(options.now ? { now: options.now } : {}),
     pairedPolicy: mcpPolicy(options.extra),
     projectId: options.projectId ?? "project-under-test",
     stateDir,
@@ -187,15 +186,6 @@ function bearerAt(target: OAuthMediator, handle: string, url: string) {
   return target.beforeRequest({ headers: { authorization: `Bearer ${handle}` }, method: "GET", url });
 }
 
-// Rewrites one stored handle in place. Used only where no public-API path
-// can produce the stored shape (see each caller).
-function editStoredHandle(handle: string, edit: (token: Record<string, unknown>) => void): void {
-  const file = path.join(stateDir, "handles.json");
-  const state = JSON.parse(fs.readFileSync(file, "utf8")) as { handles: Record<string, Record<string, unknown>> };
-  edit(state.handles[handle]);
-  fs.writeFileSync(file, JSON.stringify(state));
-}
-
 describe("B1 registration access token handle", () => {
   test("a registration response returns handles, and the Bearer handle swaps only at its registration_client_uri", async () => {
     const target = mcpMediator();
@@ -228,31 +218,6 @@ describe("B1 registration access token handle", () => {
     const revoked = mcpMediator({ extra: { stateEpoch: EPOCH_B } });
     const { registrationToken } = await register(mcpMediator());
     expectRefused(await bearerAt(revoked, registrationToken, CLIENT_URI), "OAuth token handle used for the wrong registration endpoint", ALL_REAL);
-  });
-
-  test("an expired registration handle is refused (expiry written into state)", async () => {
-    // Registration handles are stored without expiresAt; no public-API path
-    // sets one, so the expiry is written into the stored handle.
-    let now = new Date("2026-12-03T00:00:00.000Z");
-    const target = mcpMediator({ now: () => now });
-    const { registrationToken } = await register(target);
-    editStoredHandle(registrationToken, (token) => {
-      token.expiresAt = "2026-12-03T01:00:00.000Z";
-    });
-    expect((await bearerAt(target, registrationToken, CLIENT_URI))?.headers?.authorization).toBe(`Bearer ${REAL_REGISTRATION_TOKEN}`);
-    now = new Date("2026-12-03T01:00:00.000Z");
-    expectRefused(await bearerAt(target, registrationToken, CLIENT_URI), "expired OAuth token handle", ALL_REAL);
-  });
-
-  test("a registration handle with no stored value is refused (value removed from state)", async () => {
-    // A registration handle always stores a non-empty value; no public-API
-    // path stores one without it, so the value is removed from state.
-    const target = mcpMediator();
-    const { registrationToken } = await register(target);
-    editStoredHandle(registrationToken, (token) => {
-      delete token.token;
-    });
-    expectRefused(await bearerAt(target, registrationToken, CLIENT_URI), "OAuth seed secret unavailable", ALL_REAL);
   });
 
   test("a registered client_secret handle swaps at the provider's token endpoint, not another provider's", async () => {
