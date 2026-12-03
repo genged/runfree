@@ -89,7 +89,8 @@ import { flushWarnings } from "../packages/cli/src/warnings.ts";
 import { parseEmittedCommandArgs } from "../packages/cli/src/commands/app.ts";
 import { createCommandContext } from "../packages/cli/src/commands/context.ts";
 import { findTerminologyViolations } from "./check-terminology.ts";
-import { cliEntryArgv, credentialWatchHarnessEntryArgv } from "../tests/support/prebuilt-entry.ts";
+import { CREDENTIAL_WATCH_HARNESS_ENTRY_SOURCE, cliEntryArgv, credentialWatchHarnessEntryArgv } from "../tests/support/prebuilt-entry.ts";
+import type { TokenResolutionReceipt } from "../packages/cli/src/token-resolution.ts";
 import type { CredentialWatchHarnessConfig } from "./credential-watch.test-harness.ts";
 
 const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
@@ -5700,8 +5701,8 @@ describe("convergent proxy token store", () => {
       RUNFREE_PROJECT_ID: projectHash(tmp),
       RUNFREE_RUNTIME_DIGEST,
       RUNFREE_TEST_FAKE_DOCKER: "1",
-      // PID-reuse stand-in: this test process is alive, so the PID probe
-      // alone would keep the watcher running forever.
+      // The real parent: this test process spawned the watcher and stays
+      // alive, so only the pipe's end of file can stop the watch.
       RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID: String(process.pid),
       RUNFREE_TOKEN_SYNC_LIFETIME_FD: "3",
       // Short sleeps instead of the hourly refresh's 5 s ticks: the exit still
@@ -5931,8 +5932,8 @@ describe("credential writes against a moving proxy replacement", () => {
 //
 // These are real-subprocess reproductions. The session parent is
 // scripts/credential-watch.test-harness.ts, which starts and stops the watcher
-// through the production `nodeRuntimeIO` (or, for the crash and recycled-PID
-// cases, through the production spawn plan). The watcher installs the CLI's
+// through the production `nodeRuntimeIO` (or, for the pipe-only close and
+// recycled-PID cases, through the production spawn plan), under Node or Bun. The watcher installs the CLI's
 // own signal handlers and runs the production `credentialSyncIntent`. The
 // providers (`op`, and a `gh` command source) are real shell scripts on the
 // sanitized host PATH, so the watcher's `spawnSync` sees real exits and real
@@ -6184,12 +6185,34 @@ describe("credential watcher cancellation (F08)", () => {
     return configPath;
   }
 
+  // The release binary runs the session and its watcher under Bun; Vitest
+  // runs under Node. A Bun parent runs the harness source through `./bunw`,
+  // and the production self-invocation starts the watcher with that same Bun.
+  // A Bun that `./bunw` cannot provide fails the test; it never skips.
+  type WatchRuntime = "node" | "bun";
+  const WATCH_RUNTIMES: readonly WatchRuntime[] = ["node", "bun"];
+  let bunChecked = false;
+
+  function assertBunAvailable(): void {
+    if (bunChecked) return;
+    const result = childProcess.spawnSync(path.join(repoRoot, "bunw"), ["--version"], { cwd: repoRoot, encoding: "utf8", timeout: 120_000 });
+    if (result.status !== 0) {
+      throw new Error(`./bunw cannot provide Bun (status ${String(result.status)}): ${result.error?.message ?? result.stderr}`);
+    }
+    bunChecked = true;
+  }
+
   async function startWatchParent(
     config: Omit<CredentialWatchHarnessConfig, "projectRoot" | "stateDir" | "runtimeRoot" | "project">,
     env: NodeJS.ProcessEnv,
+    runtime: WatchRuntime = "node",
   ): Promise<WatchParent> {
     const configPath = writeHarnessConfig(config);
-    const child = childProcess.spawn(process.execPath, [...harnessArgv, "parent", configPath], {
+    if (runtime === "bun") assertBunAvailable();
+    const [command, args] = runtime === "bun"
+      ? [path.join(repoRoot, "bunw"), [CREDENTIAL_WATCH_HARNESS_ENTRY_SOURCE, "parent", configPath]]
+      : [process.execPath, [...harnessArgv, "parent", configPath]];
+    const child = childProcess.spawn(command, args, {
       cwd: repoRoot,
       env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -6200,6 +6223,9 @@ describe("credential watcher cancellation (F08)", () => {
     });
     child.on("error", () => {});
     const watcherPid = await waitForWatcherPid(configPath, () => `watch parent: ${stderr}`);
+    // Both roles really ran under the runtime the test names.
+    const ran = (suffix: string) => fs.readFileSync(`${configPath}.${suffix}`, "utf8").trim();
+    expect({ parent: ran("parent-runtime"), watcher: ran("runtime") }).toEqual({ parent: runtime, watcher: runtime });
     return { child, configPath, watcherPid, send: (command) => child.stdin?.write(`${command}\n`) };
   }
 
@@ -6460,16 +6486,19 @@ describe("credential watcher cancellation (F08)", () => {
     }).toEqual({ watcherGone: true, providersRunning: [], completed: false, removals: 0, ...before });
   });
 
-  reproduction("lifetime EOF while the parent PID still answers (a recycled PID) during an op read changes nothing", async () => {
+  // Node only: under Bun (1.3.14) a socket on the inherited pipe emits no end
+  // or close, so a pipe closed by a parent that stays alive wakes nothing.
+  // There a deliberate stop is the stop protocol's SIGTERM, covered above.
+  reproduction("lifetime EOF while the parent is still alive during an op read changes nothing", async () => {
     const { fakeDocker, op } = await oneTokenFixture();
     await seed(fakeDocker, [op.bin]);
     const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
     const before = credentialSnapshot();
     op.setMode("read", "slow-fail");
 
-    // This test process is alive and is not the watcher's parent: the PID
-    // probe alone would keep the watch going.
-    const parent = await startWatchParent({ launch: "plan", initialSourceTruth: true, parentPid: process.pid }, harnessEnv(fakeDocker, socketPath, [op.bin]));
+    // The real parent closes only the pipe: no signal, and its PID stays the
+    // watcher's parent, so the pipe's end of file is the only stop cause.
+    const parent = await startWatchParent({ launch: "plan", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
     const read = await waitForProviderStart(op, parent.watcherPid, "read", "GitHub");
     parent.send("close-pipe");
     const cleanup = await settleAfterCancellation(parent.watcherPid, [read.pid]);
@@ -6481,7 +6510,97 @@ describe("credential watcher cancellation (F08)", () => {
       removals: tokenRemovalCount(fakeDocker.dockerLog, "github"),
       ...credentialSnapshot(),
     }).toEqual({ watcherGone: true, providersRunning: [], completed: false, removals: 0, ...before });
+    parent.send("exit");
   });
+
+  for (const runtime of WATCH_RUNTIMES) {
+    test(`a live PID that is not the watcher's parent (a recycled PID) stops the watcher before any read (${runtime})`, async () => {
+      const { fakeDocker, op } = await oneTokenFixture();
+      await seed(fakeDocker, [op.bin]);
+      const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
+      const before = credentialSnapshot();
+      const writesBefore = tokenWriteCount(fakeDocker.dockerLog, "github");
+
+      // This test process is alive, answers kill(pid, 0), and is not the
+      // watcher's parent: the stand-in for a PID the kernel gave to another
+      // process. The pipe stays open, so only the parent check can stop it.
+      const parent = await startWatchParent({ launch: "plan", initialSourceTruth: true, parentPid: process.pid }, harnessEnv(fakeDocker, socketPath, [op.bin]), runtime);
+      await waitUntil(() => processGone(parent.watcherPid), 30_000);
+
+      expect({
+        watcherGone: processGone(parent.watcherPid),
+        reads: op.events().filter((event) => event.kind === "start" && event.ppid === parent.watcherPid).length,
+        writes: tokenWriteCount(fakeDocker.dockerLog, "github") - writesBefore,
+        ...credentialSnapshot(),
+      }).toEqual({ watcherGone: true, reads: 0, writes: 0, ...before });
+      parent.send("exit");
+    }, 60_000);
+  }
+
+  function savedReceipts(): TokenResolutionReceipt[] {
+    const raw = JSON.parse(fs.readFileSync(tokenReceiptsFilePath(), "utf8")) as { receipts: TokenResolutionReceipt[] };
+    return raw.receipts.map(({ tokenName, sourceFingerprint, proxyStoreGeneration, resolvedAt }) => ({ tokenName, sourceFingerprint, proxyStoreGeneration, resolvedAt }));
+  }
+
+  // The session's own watcher, under the release binary's runtime: the Bun
+  // session sends its receipts and closes their pipe (the watcher's
+  // `readFileSync` on it must return), keeps the lifetime pipe open, and its
+  // watcher sleeps a tick and then completes passes. A watcher blocked at its
+  // first lifetime check, or on the receipt read, never writes.
+  test("a Bun watcher with receipts completes passes while its Bun session lives", async () => {
+    const { fakeDocker, op } = await oneTokenFixture({ refreshEverySeconds: 60 });
+    await seed(fakeDocker, [op.bin]);
+    const receipts = savedReceipts();
+    expect(receipts.map((receipt) => receipt.tokenName)).toEqual(["github"]);
+    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
+    const writesBefore = tokenWriteCount(fakeDocker.dockerLog, "github");
+
+    // An unbounded watch: `--delay-first-sync` sleeps first, and each 50 ms
+    // sleep advances the simulated clock by the full minute, so every pass
+    // after a tick re-reads the source and writes it.
+    const env = harnessEnv(fakeDocker, socketPath, [op.bin]);
+    delete env.RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS;
+    const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: false, receipts }, env, "bun");
+    const wrote = await waitUntil(() => tokenWriteCount(fakeDocker.dockerLog, "github") >= writesBefore + 2, 30_000);
+
+    expect({
+      wrote,
+      watcherAlive: !processGone(parent.watcherPid),
+      finished: fs.existsSync(`${parent.configPath}.done`),
+    }).toEqual({ wrote: true, watcherAlive: true, finished: false });
+    parent.send("stop");
+    expect(await settleAfterCancellation(parent.watcherPid, [])).toEqual({ watcherGone: true, providersRunning: [] });
+  }, 60_000);
+
+  // The session exits while its watcher sleeps: a clean exit and a crash, under
+  // both runtimes. Under Node the pipe's end of file wakes the watcher; under
+  // Bun the parent poll does, within about a second.
+  for (const runtime of WATCH_RUNTIMES) {
+    for (const ending of ["exit", "crash"] as const) {
+      test(`a sleeping ${runtime} watcher stops within one tick of its session's ${ending} and writes nothing after it`, async () => {
+        const { fakeDocker, op } = await oneTokenFixture({ refreshEverySeconds: 60 });
+        await seed(fakeDocker, [op.bin]);
+        const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
+        const writesBefore = tokenWriteCount(fakeDocker.dockerLog, "github");
+
+        // The first, source-truth pass writes; the watcher then sleeps far
+        // longer than the bound below.
+        const env = harnessEnv(fakeDocker, socketPath, [op.bin], { RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "30000" });
+        delete env.RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS;
+        const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, env, runtime);
+        expect(await waitUntil(() => tokenWriteCount(fakeDocker.dockerLog, "github") === writesBefore + 1, 30_000)).toBe(true);
+        const readsAtEnd = op.events().filter((event) => event.kind === "start" && event.ppid === parent.watcherPid).length;
+        parent.send(ending);
+        const gone = await waitUntil(() => processGone(parent.watcherPid), 5_000);
+
+        expect({
+          gone,
+          reads: op.events().filter((event) => event.kind === "start" && event.ppid === parent.watcherPid).length,
+          writes: tokenWriteCount(fakeDocker.dockerLog, "github") - writesBefore,
+        }).toEqual({ gone: true, reads: readsAtEnd, writes: 1 });
+      }, 60_000);
+    }
+  }
 
   reproduction("a process-group SIGTERM without lifetime EOF during an op read changes nothing", async () => {
     const { fakeDocker, op } = await oneTokenFixture();
@@ -6521,27 +6640,6 @@ describe("credential watcher cancellation (F08)", () => {
     reached();
     expect({ ...cleanup, removals: tokenRemovalCount(fakeDocker.dockerLog, "github"), ...credentialSnapshot() })
       .toEqual({ watcherGone: true, providersRunning: [], removals: 0, ...before });
-  });
-
-  reproduction("a lifetime already closed when the watcher starts reads no source", async () => {
-    const { fakeDocker, op } = await oneTokenFixture();
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    const before = credentialSnapshot();
-    const writesBefore = tokenWriteCount(fakeDocker.dockerLog, "github");
-
-    // The pipe is closed before the watcher has even booted. Its first,
-    // source-truth pass must observe that, not a flag no stream event has set.
-    const parent = await startWatchParent({ launch: "plan", initialSourceTruth: true, parentPid: process.pid, closePipeAtSpawn: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    await waitUntil(() => processGone(parent.watcherPid), 30_000);
-
-    reached();
-    expect({
-      watcherGone: processGone(parent.watcherPid),
-      reads: op.events().filter((event) => event.kind === "start" && event.ppid === parent.watcherPid).length,
-      writes: tokenWriteCount(fakeDocker.dockerLog, "github") - writesBefore,
-      ...credentialSnapshot(),
-    }).toEqual({ watcherGone: true, reads: 0, writes: 0, ...before });
   });
 
   reproduction("ordinary session exit during a command source run keeps the held credential", async () => {

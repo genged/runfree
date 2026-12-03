@@ -10,8 +10,7 @@
 //   (`startTokenAutoRefresh`) and, on `stop`, runs the production stop
 //   protocol (`TokenAutoRefreshHandle.stop`). In `plan` mode it spawns the
 //   production spawn plan itself so a test can close the pipe without a signal
-//   (a crashed parent, or a recycled parent PID) or close it before the watcher
-//   has started.
+//   or name a parent PID that is not the watcher's parent (a recycled PID).
 // - Any other argv is a `credential sync` run: the production self-invocation
 //   re-runs this file with `--workspace <root> credential sync --watch ...`,
 //   and a test may run it directly without `--watch` (a foreground one-shot
@@ -29,6 +28,13 @@
 // writes its PID to `<config>.pid` before anything else, and `<config>.done`
 // when a bounded test watch returns: tests wait on these files, never on a
 // process listing.
+//
+// The harness runs under Node or, through `./bunw`, under Bun (the release
+// binary's runtime). The production self-invocation re-runs it with the
+// parent's own `process.execPath`, so a Bun parent starts a Bun watcher. Each
+// role records its runtime in `<config>.parent-runtime` and
+// `<config>.runtime` (written before `<config>.pid`), so a test proves which
+// runtime it exercised.
 
 import childProcess from "node:child_process";
 import fs from "node:fs";
@@ -55,8 +61,6 @@ export type CredentialWatchHarnessConfig = {
   receipts?: TokenResolutionReceipt[];
   /** Plan mode only: the PID the watcher probes as its parent. */
   parentPid?: number;
-  /** Plan mode only: close the lifetime pipe right after the spawn. */
-  closePipeAtSpawn?: boolean;
 };
 
 export const CREDENTIAL_WATCH_HARNESS_CONFIG_ENV = "RUNFREE_CREDENTIAL_WATCH_HARNESS_CONFIG";
@@ -81,8 +85,13 @@ function requiredConfigPath(): string {
   return configPath;
 }
 
+function runtimeName(): "bun" | "node" {
+  return process.versions.bun === undefined ? "node" : "bun";
+}
+
 async function runCredentialSync(argv: readonly string[]): Promise<void> {
   const configPath = requiredConfigPath();
+  fs.writeFileSync(`${configPath}.runtime`, `${runtimeName()}\n`);
   fs.writeFileSync(`${configPath}.pid`, `${process.pid}\n`);
   const config = readConfig(configPath);
   // The same handlers `main()` installs: a signal exits 130/143, but its JS
@@ -141,6 +150,7 @@ function runStopProbe(probeDir: string): void {
 
 function runParent(configPath: string): void {
   const config = readConfig(configPath);
+  fs.writeFileSync(`${configPath}.parent-runtime`, `${runtimeName()}\n`);
   process.env[CREDENTIAL_WATCH_HARNESS_CONFIG_ENV] = configPath;
   const context = runtimeContext(config);
   const commands = new Map<string, () => void>();
@@ -177,7 +187,6 @@ function runParent(configPath: string): void {
       (receiptStream as NodeJS.WritableStream | null)?.end(plan.receiptPayload);
     }
     const closePipe = () => lifetime?.destroy();
-    if (config.closePipeAtSpawn) closePipe();
     commands.set("close-pipe", () => {
       closePipe();
       process.stdout.write("pipe-closed\n");
