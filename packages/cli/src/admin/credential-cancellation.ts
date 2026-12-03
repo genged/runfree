@@ -88,16 +88,19 @@ export type CredentialLifetime = Readonly<{
 export type CredentialLifetimeOptions = Readonly<{
   /**
    * The inherited read end of the session's lifetime pipe; the parent never
-   * writes. Its end of file is the asynchronous wake-up: it stops the
-   * lifetime at the next event-loop turn, so a sleeping watch stops at once.
+   * writes. Under Node its end of file stops the lifetime at the next
+   * event-loop turn. Under Bun (1.3.14) a socket on an inherited pipe emits
+   * no end, close or error, so there the parent poll below is the wake-up.
    * It is never read synchronously: under Bun the descriptor stays blocking,
    * and a read would wait for the end of file.
    */
   lifetimeFd?: number;
   /**
-   * The synchronous proof, run by every `assertActive()`: whether the parent
-   * still lives. `spawnParentAlive` answers it without an event-loop turn,
-   * which a check between `spawnSync` calls needs.
+   * Whether the parent still lives. The synchronous proof, run by every
+   * `assertActive()`: `spawnParentAlive` answers it without an event-loop
+   * turn, which a check between `spawnSync` calls needs. Also polled every
+   * `PARENT_POLL_MS` while the lifetime is active, so a watch that awaits
+   * async work stops soon after its parent exits under any runtime.
    */
   parentAlive?: () => boolean;
   /** Process signals that stop the lifetime. */
@@ -117,6 +120,8 @@ export function hasControllingTerminal(): boolean {
 
 const LIFETIME_STOP_SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
 
+const PARENT_POLL_MS = 1_000;
+
 /**
  * Whether the process that spawned this one, whose PID the spawner passed as
  * `value`, is still its parent. When a parent exits, the kernel gives the
@@ -135,16 +140,23 @@ export function spawnParentAlive(value: string | undefined): boolean {
 /**
  * One lifetime per watch process. Transitions `active -> stopping` on the first
  * stop cause and `stopping -> joined` in `close()`. Stop causes: the parent
- * probe failing, seen synchronously by `assertActive()`; and lifetime pipe
- * EOF/close/error or a stop signal, seen at the next event-loop turn.
+ * probe failing, seen synchronously by `assertActive()` and by a poll within
+ * `PARENT_POLL_MS` while the watch awaits; a stop signal, seen at the next
+ * event-loop turn; and, under Node only, lifetime pipe EOF/close/error.
  */
 export function createCredentialLifetime(options: CredentialLifetimeOptions = {}): CredentialLifetime {
   const controller = new AbortController();
   let cause: CredentialStopCause | undefined;
   const owned = new Set<Promise<unknown>>();
+  let parentPoll: ReturnType<typeof setInterval> | undefined;
+  const stopParentPoll = (): void => {
+    if (parentPoll !== undefined) clearInterval(parentPoll);
+    parentPoll = undefined;
+  };
   const stop = (next: CredentialStopCause): void => {
     if (cause !== undefined) return;
     cause = next;
+    stopParentPoll();
     controller.abort(new CredentialCancellationError(next));
   };
 
@@ -179,6 +191,13 @@ export function createCredentialLifetime(options: CredentialLifetimeOptions = {}
     if (options.parentAlive && !options.parentAlive()) stop("parent-gone");
   };
 
+  // The portable wake-up for a parent exit while the watch awaits (a provider
+  // read, a sleep). Unref'd: it never keeps the process alive.
+  if (options.parentAlive && cause === undefined) {
+    parentPoll = setInterval(probe, PARENT_POLL_MS);
+    parentPoll.unref();
+  }
+
   let closing: Promise<void> | undefined;
   return Object.freeze({
     signal: controller.signal,
@@ -204,6 +223,7 @@ export function createCredentialLifetime(options: CredentialLifetimeOptions = {}
           cause = "lifetime-closed";
           controller.abort(new CredentialCancellationError(cause));
         }
+        stopParentPoll();
         while (owned.size > 0) await Promise.allSettled([...owned]);
         socket?.destroy();
         for (const [name, listener] of onSignal) process.off(name, listener);

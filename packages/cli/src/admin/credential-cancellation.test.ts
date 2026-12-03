@@ -107,6 +107,77 @@ function raceHung<T>(work: Promise<T>, ms: number): Promise<T | "hung"> {
   return Promise.race([work, new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), ms))]);
 }
 
+// An intermediate parent of the same runtime spawns the probe the way a
+// session spawns its watcher (detached, lifetime pipe at fd 3, its own PID in
+// the environment), waits for the probe's "open" line, then exits. The pipe
+// is the test's own, passed through the parent, so it stays open after the
+// parent exits: only the parent check can see the exit, under either runtime
+// (under Node, a pipe the parent owned would also stop the lifetime). The probe
+// body runs with `lifetime` already created; it reports to a file, which
+// outlives the parent.
+async function runOrphanedProbe(runtime: Runtime, body: string): Promise<{
+  lines: () => Record<string, unknown>[];
+  open: () => Record<string, unknown> | undefined;
+  parentExitedAt: number;
+  kill: () => void;
+}> {
+  const reportFile = path.join(tmp, "report.jsonl");
+  const probeFile = writeProbe("probe.mts", `
+const lifetime = createCredentialLifetime({
+  lifetimeFd: 3,
+  signals: [],
+  parentAlive: () => spawnParentAlive(process.env.RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID),
+});
+${body}
+`);
+  const probeArgs = runtime === "node" ? ["--import", "tsx", probeFile] : [probeFile];
+  const parentFile = path.join(tmp, "parent.mts");
+  fs.writeFileSync(parentFile, `
+import childProcess from "node:child_process";
+import fs from "node:fs";
+const reportFile = ${JSON.stringify(reportFile)};
+const child = childProcess.spawn(process.execPath, ${JSON.stringify(probeArgs)}, {
+  cwd: ${JSON.stringify(repoRoot)},
+  detached: true,
+  env: { ...process.env, PROBE_REPORT: reportFile, RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID: String(process.pid) },
+  stdio: ["ignore", "ignore", "inherit", 3],
+});
+child.unref();
+const deadline = Date.now() + 30_000;
+while (Date.now() < deadline) {
+  if (fs.existsSync(reportFile) && fs.readFileSync(reportFile, "utf8").includes('"open"')) process.exit(0);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+process.exit(1);
+`);
+  const { command, args } = probeCommand(runtime, parentFile);
+  const parent = childProcess.spawn(command, args, { cwd: repoRoot, stdio: ["ignore", "ignore", "pipe", "pipe"] });
+  parent.stdio[3]?.on("error", () => {});
+  let parentErr = "";
+  parent.stderr?.on("data", (chunk) => {
+    parentErr += String(chunk);
+  });
+  const parentCode = await new Promise<number | null>((resolve) => parent.on("exit", (code) => resolve(code)));
+  const parentExitedAt = Date.now();
+  const lines = (): Record<string, unknown>[] => (fs.existsSync(reportFile) ? parseLines(fs.readFileSync(reportFile, "utf8")) : []);
+  const open = (): Record<string, unknown> | undefined => lines().find((line) => line.step === "open");
+  const kill = (): void => {
+    parent.stdio[3]?.destroy();
+    const pid = open()?.pid;
+    if (typeof pid !== "number") return;
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Already exited.
+    }
+  };
+  if (parentCode !== 0) {
+    kill();
+    throw new Error(`intermediate parent exited ${String(parentCode)}: ${parentErr}`);
+  }
+  return { lines, open, parentExitedAt, kill };
+}
+
 describe("spawnParentAlive", () => {
   test("a watch run by hand (no parent PID) counts as alive", () => {
     expect(spawnParentAlive(undefined)).toBe(true);
@@ -151,17 +222,8 @@ await lifetime.close();
   }, 60_000);
 
   test("a parent exit is seen by a synchronous check, with no event-loop turn", async () => {
-    // An intermediate parent of the same runtime spawns the probe the way a
-    // session spawns its watcher (detached, lifetime pipe at fd 3, its own PID
-    // in the environment), then exits. The probe never yields, so only the
-    // synchronous parent check can see the exit.
-    const reportFile = path.join(tmp, "report.jsonl");
-    const probeFile = writeProbe("probe.mts", `
-const lifetime = createCredentialLifetime({
-  lifetimeFd: 3,
-  signals: [],
-  parentAlive: () => spawnParentAlive(process.env.RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID),
-});
+    // The probe never yields, so only the synchronous parent check can see the exit.
+    const run = await runOrphanedProbe(runtime, `
 lifetime.assertActive();
 report({ step: "open", pid: process.pid, ppid: process.ppid, parentPid: Number(process.env.RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID) });
 let cause: unknown;
@@ -176,52 +238,59 @@ for (let waited = 0; waited < 20_000 && cause === undefined; waited += 20) {
 report({ step: "stopped", cause, aborted: lifetime.signal.aborted });
 await lifetime.close();
 `);
-    const probeArgs = runtime === "node" ? ["--import", "tsx", probeFile] : [probeFile];
-    const parentFile = path.join(tmp, "parent.mts");
-    fs.writeFileSync(parentFile, `
-import childProcess from "node:child_process";
-import fs from "node:fs";
-const reportFile = ${JSON.stringify(reportFile)};
-const child = childProcess.spawn(process.execPath, ${JSON.stringify(probeArgs)}, {
-  cwd: ${JSON.stringify(repoRoot)},
-  detached: true,
-  env: { ...process.env, PROBE_REPORT: reportFile, RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID: String(process.pid) },
-  stdio: ["ignore", "ignore", "inherit", "pipe"],
-});
-child.unref();
-const deadline = Date.now() + 30_000;
-while (Date.now() < deadline) {
-  if (fs.existsSync(reportFile) && fs.readFileSync(reportFile, "utf8").includes('"open"')) process.exit(0);
-  await new Promise((resolve) => setTimeout(resolve, 20));
-}
-process.exit(1);
-`);
-    const { command, args } = probeCommand(runtime, parentFile);
-    const parent = childProcess.spawn(command, args, { cwd: repoRoot, stdio: ["ignore", "ignore", "pipe"] });
-    let parentErr = "";
-    parent.stderr?.on("data", (chunk) => {
-      parentErr += String(chunk);
-    });
-    const parentCode = await new Promise<number | null>((resolve) => parent.on("exit", (code) => resolve(code)));
-    expect(parentCode, parentErr).toBe(0);
-    const lines = (): Record<string, unknown>[] => (fs.existsSync(reportFile) ? parseLines(fs.readFileSync(reportFile, "utf8")) : []);
-    const open = lines().find((line) => line.step === "open");
     try {
-      expect(open?.ppid).toBe(open?.parentPid);
-      expect(await waitFor(() => lines().some((line) => line.step === "stopped"))).toBe(true);
-      expect(lines()).toContainEqual({ step: "stopped", cause: "parent-gone", aborted: true });
+      expect(run.open()?.ppid).toBe(run.open()?.parentPid);
+      expect(await waitFor(() => run.lines().some((line) => line.step === "stopped"))).toBe(true);
+      expect(run.lines()).toContainEqual({ step: "stopped", cause: "parent-gone", aborted: true });
     } finally {
-      if (typeof open?.pid === "number") {
-        try {
-          process.kill(open.pid, "SIGKILL");
-        } catch {
-          // Already exited.
-        }
-      }
+      run.kill();
     }
   }, 60_000);
 
-  test("a closed lifetime pipe stops the lifetime at the next event-loop turn", async () => {
+  test("a parent exit stops a lifetime that awaits, within the parent poll", async () => {
+    // The probe only awaits the abort: no assertActive call runs. Under Bun the
+    // lifetime pipe sees no end of file, so only the parent poll can stop it.
+    const run = await runOrphanedProbe(runtime, `
+report({ step: "open", pid: process.pid, ppid: process.ppid, parentPid: Number(process.env.RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID) });
+const keepAlive = setInterval(() => {}, 1_000);
+const cause = await new Promise<unknown>((resolve) => {
+  lifetime.signal.addEventListener("abort", () => resolve(lifetime.stopCause()));
+  setTimeout(() => resolve("timeout"), 20_000);
+});
+report({ step: "stopped", cause, at: Date.now() });
+clearInterval(keepAlive);
+await lifetime.close();
+`);
+    try {
+      expect(run.open()?.ppid).toBe(run.open()?.parentPid);
+      expect(await waitFor(() => run.lines().some((line) => line.step === "stopped"))).toBe(true);
+      const stopped = run.lines().find((line) => line.step === "stopped");
+      expect(stopped?.cause).toBe("parent-gone");
+      expect(Number(stopped?.at) - run.parentExitedAt).toBeLessThan(3_000);
+    } finally {
+      run.kill();
+    }
+  }, 60_000);
+
+  test("an active lifetime with a parent poll does not keep the process alive", async () => {
+    const probe = startProbe(runtime, `
+const lifetime = createCredentialLifetime({
+  signals: [],
+  parentAlive: () => spawnParentAlive(process.env.RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID),
+});
+lifetime.assertActive();
+report({ cause: lifetime.stopCause() ?? null });
+`);
+    const code = await raceHung(probe.exited, 15_000);
+    if (code === "hung") probe.child.kill("SIGKILL");
+    expect(code, probe.stderr()).toBe(0);
+    expect(probe.lines()).toEqual([{ cause: null }]);
+  }, 60_000);
+
+  // Node only: Bun 1.3.14's net.Socket on an inherited pipe emits no end,
+  // close or error when the parent closes its end, so getppid plus the parent
+  // poll is the portable path (the tests above).
+  test.runIf(runtime === "node")("a closed lifetime pipe stops the lifetime at the next event-loop turn", async () => {
     const probe = startProbe(runtime, `
 const lifetime = createCredentialLifetime({ lifetimeFd: 3, signals: [] });
 lifetime.assertActive();
