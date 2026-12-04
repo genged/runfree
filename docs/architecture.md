@@ -357,6 +357,12 @@ networks are gone and no session state remains, it also forgets the runtime
 selection so the next start begins fresh; otherwise it keeps the selection and
 warns.
 
+A start does the same when it finds the proxy stopped, both selected networks
+deleted (a Docker reset or a prune), and no session state. It removes the
+stopped containers, discards a proxy replacement that never created its
+candidate, forgets the selection, and starts fresh. If any part of that proof
+is missing, the start changes nothing and the proxy replacement decides.
+
 `runfree destroy` removes the whole project runtime under the lifecycle lock.
 Without `--force` it refuses live sessions and unclaimed containers carrying
 this project's label. It tears down in the same safe order as rebuild, and

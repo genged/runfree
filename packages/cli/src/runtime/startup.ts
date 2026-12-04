@@ -8,6 +8,7 @@ import { containExactOwnedProxy, observeExactProxy } from "./proxy-containment.t
 import { withRebindBudgetIO } from "./control-plane-rebind-budget.ts";
 import { RuntimeObservationError, type RuntimeFailureKind } from "./observation-failure.ts";
 import { inspectRebindCreation, rebindParticipantIsAbsent } from "./control-plane-rebind-docker.ts";
+import { reclaimDeadControlPlaneTopology, type DeadTopologyReclaimOutcome } from "./dead-topology-reclaim.ts";
 
 import { projectHash } from "../project-identity.ts";
 import { runfreeLog, warn } from "../warnings.ts";
@@ -1554,7 +1555,19 @@ export async function startRuntime(
     }
     const pendingPreparedRebind = readControlPlaneRebindTransaction(preparedPlan.paths.stateDir,
       { projectId: preparedPlan.projectId, composeProject: preparedPlan.composeProjectName });
-    if (pendingPreparedRebind) activePlan = materializeRetainedRebindRuntimePlan(activePlan, pendingPreparedRebind.candidateMaterialization, adapters.docker);
+    // Kept for a start that discards the parked journal under the lock below.
+    const freshActivePlan = activePlan;
+    // A missing or changed candidate image is the reclaim's to outlive: the
+    // same Docker reset that deleted the networks deletes the image. The
+    // refusal is raised under the lock unless the reclaim retired the journal.
+    let retainedPlanFailure: unknown;
+    if (pendingPreparedRebind) {
+      try {
+        activePlan = materializeRetainedRebindRuntimePlan(activePlan, pendingPreparedRebind.candidateMaterialization, adapters.docker);
+      } catch (error) {
+        retainedPlanFailure = error;
+      }
+    }
     // Launch plan D4: a warm launch re-reads only the sources whose held value
     // is not provably current (receipt, live store generation, held file,
     // warm age bound); `up`, a cold start, and a proxy change read them all.
@@ -1657,6 +1670,60 @@ export async function startRuntime(
       if (reclaim.kind === "reclaimed") {
         runfreeLog(`finished the interrupted teardown of session ${reclaim.sessionIds.join(", ")}`);
       }
+    }
+    if (!removeExisting) {
+      // A selection whose proxy is not running and whose networks Docker
+      // proves deleted can only make the plan below choose a proxy
+      // replacement that refuses. With no lifecycle record to protect, it is
+      // retired here, with its parked `prepared` journal, and this start
+      // continues as a fresh one (`dead-topology-reclaim.ts`). Only a start
+      // whose unlocked plan chose a proxy replacement asks, so a healthy
+      // start pays no Docker call for it.
+      let deadTopology: DeadTopologyReclaimOutcome = { kind: "none" };
+      let deadTopologyTornDown = false;
+      if (upgradePlan.action === "proxy-restart") try {
+        deadTopology = timings.time("startup:reclaim-dead-topology", () => reclaimDeadControlPlaneTopology(
+          preparedPlan.paths.stateDir,
+          { projectId: preparedPlan.projectId, composeProject: preparedPlan.composeProjectName },
+          {
+            docker: createDockerClient(io, { ...dockerClientEnvOptions(preparedContext), timeout: 10_000, maxBuffer: 64 * 1024 }),
+            teardown: () => {
+              deadTopologyTornDown = true;
+              return createRuntimeAdapters(existingContext, io).docker.composeDown(preparedPlan.composeProjectName);
+            },
+            assertAuthority: () => heldLifecycleLock.assertHeld(),
+          },
+        ));
+      } catch (error) {
+        // A lost lock ends the start. Unreadable state is the strict plan's to
+        // refuse, with its own remedy.
+        heldLifecycleLock.assertHeld();
+        const reason = error instanceof Error ? error.message : String(error);
+        if (deadTopologyTornDown) {
+          // Past the teardown the state is half retired; the next start's
+          // proof accepts it again, so stop here instead of planning on it.
+          warn(`the runtime did not start: the stopped runtime was removed but its state could not be retired (${reason})`);
+          warn(`retry with: ${remedy.up()}`);
+          return result(1, false, existingContext);
+        }
+        deadTopology = { kind: "kept", reason };
+      }
+      if (deadTopology.kind === "teardown-failed") {
+        warn(`the runtime did not start: its Docker networks are gone and the stopped containers that used them could not be removed (docker compose exited ${deadTopology.status})`);
+        warn(`recreate this project's runtime with: ${remedy.rebuild()}`);
+        return result(1, false, existingContext);
+      }
+      if (deadTopology.kind === "kept") reportRuntimeVerbose(verbose, `control-plane selection kept: ${deadTopology.reason}`);
+      if (deadTopology.kind === "reclaimed") {
+        runfreeLog(deadTopology.discardedJournal
+          ? "the Docker networks of the stopped runtime no longer exist; discarded its pending proxy replacement and starting fresh"
+          : "the Docker networks of the stopped runtime no longer exist; starting fresh");
+        activePlan = freshActivePlan;
+      } else if (retainedPlanFailure !== undefined) {
+        throw retainedPlanFailure;
+      }
+    } else if (retainedPlanFailure !== undefined) {
+      throw retainedPlanFailure;
     }
     if (!removeExisting) {
       // Re-planned under the lock and before the desired session agent is
