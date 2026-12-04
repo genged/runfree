@@ -1560,11 +1560,14 @@ export async function startRuntime(
     // A missing or changed candidate image is the reclaim's to outlive: the
     // same Docker reset that deleted the networks deletes the image. The
     // refusal is raised under the lock unless the reclaim retired the journal.
+    // Only a start that planned a proxy replacement runs the reclaim; any
+    // other start refuses here, before it reads credentials or takes the lock.
     let retainedPlanFailure: unknown;
     if (pendingPreparedRebind) {
       try {
         activePlan = materializeRetainedRebindRuntimePlan(activePlan, pendingPreparedRebind.candidateMaterialization, adapters.docker);
       } catch (error) {
+        if (removeExisting || upgradePlan.action !== "proxy-restart") throw error;
         retainedPlanFailure = error;
       }
     }

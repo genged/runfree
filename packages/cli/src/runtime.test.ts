@@ -114,6 +114,27 @@ vi.mock("./runtime/session-container-proof.ts", async (importOriginal) => {
     },
   };
 });
+// Lets a test park a proxy replacement journal whose retained plan cannot be
+// rebuilt (its candidate image is gone). Unset by default: both are real.
+const retainedRebindSeam = vi.hoisted(() => ({ journal: undefined as unknown, failure: undefined as Error | undefined }));
+vi.mock("./runtime/control-plane-rebind.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./runtime/control-plane-rebind.ts")>();
+  return {
+    ...actual,
+    readControlPlaneRebindTransaction: (...args: Parameters<typeof actual.readControlPlaneRebindTransaction>) =>
+      (retainedRebindSeam.journal ?? actual.readControlPlaneRebindTransaction(...args)) as ReturnType<typeof actual.readControlPlaneRebindTransaction>,
+  };
+});
+vi.mock("./runtime/images.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./runtime/images.ts")>();
+  return {
+    ...actual,
+    materializeRetainedRebindRuntimePlan: (...args: Parameters<typeof actual.materializeRetainedRebindRuntimePlan>) => {
+      if (retainedRebindSeam.failure) throw retainedRebindSeam.failure;
+      return actual.materializeRetainedRebindRuntimePlan(...args);
+    },
+  };
+});
 vi.mock("./runtime/sessions.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./runtime/sessions.ts")>();
   return {
@@ -6636,6 +6657,57 @@ describe("runtime command flow", () => {
       const after = readHostServicePortRegistry(context.env);
       if (!after.ok) throw new Error(after.reason);
       expect(after.owners.get(10882)?.[0]?.projectId).toBe(projectId);
+    });
+  });
+
+  describe("a parked proxy replacement whose retained plan cannot be rebuilt", () => {
+    afterEach(() => {
+      retainedRebindSeam.journal = undefined;
+      retainedRebindSeam.failure = undefined;
+    });
+
+    const IMAGE_GONE = "pending replacement image is missing or changed; restore its exact immutable image before recovery";
+    const lockIsFree = (context: RuntimeContext): boolean => {
+      const lock = tryAcquireProjectLifecycleLock(context);
+      lock?.release();
+      return lock !== undefined;
+    };
+    /** A started project, then a parked journal whose candidate image is gone. */
+    async function parked(): Promise<{ context: RuntimeContext; io: ReturnType<typeof createRuntimeIO>; prepares: unknown[] }> {
+      const projectRoot = path.join(tmp, "project");
+      const context: RuntimeContext = {
+        projectRoot,
+        project: prepareProject(projectRoot),
+        runtimeRoot: path.join(tmp, "runtime"),
+        env: { PATH: "/fake-bin" },
+        network: fixedNetwork,
+      };
+      const io = createRuntimeIO();
+      expect((await startRuntime(context, io, false, { launch: true })).status).toBe(0);
+      const prepares: unknown[] = [];
+      io.prepareTokenSources = async (_context, options) => { prepares.push(options); };
+      retainedRebindSeam.journal = { candidateMaterialization: {} };
+      retainedRebindSeam.failure = new Error(IMAGE_GONE);
+      return { context, io, prepares };
+    }
+
+    // A parked journal plans a proxy replacement, so the start keeps the
+    // failure for the dead-topology reclaim. A running proxy fails its proof,
+    // so the start raises the kept failure under the lock and releases it.
+    test("a start whose reclaim keeps the state raises the retained failure after the lock", async () => {
+      const { context, io, prepares } = await parked();
+      await expect(startRuntime(context, io, false, { launch: true })).rejects.toThrow(IMAGE_GONE);
+      expect(prepares).toEqual([undefined]);
+      expect(lockIsFree(context)).toBe(true);
+    });
+
+    // A rebuild never runs the reclaim, so nothing can outlive the failure:
+    // it refuses before it reads a credential source or takes the lock.
+    test("a rebuild refuses before credentials and the lock", async () => {
+      const { context, io, prepares } = await parked();
+      await expect(startRuntime(context, io, true, { assumeYes: true })).rejects.toThrow(IMAGE_GONE);
+      expect(prepares).toEqual([]);
+      expect(lockIsFree(context)).toBe(true);
     });
   });
 
