@@ -93,7 +93,6 @@ describe("a start reclaims a selection whose Docker networks are gone", () => {
     expect(projectNetworkIds(project)).toEqual([]);
   }
 
-  /** The start succeeded on a new proxy and new networks, with no journal left. */
   function expectFreshRuntime(before: Readonly<{ proxyId: string; networks: readonly string[] }>): void {
     const proxyId = composeServiceContainerId(project, "proxy");
     expect(proxyId).not.toBe(before.proxyId);
@@ -102,7 +101,6 @@ describe("a start reclaims a selection whose Docker networks are gone", () => {
     expect(networks).toHaveLength(2);
     for (const id of networks) expect(before.networks).not.toContain(id);
     expect(rebindPhase(fixture)).toBe("none");
-    // The reclaimed runtime is an ordinary one: the next start is a no-op.
     const again = fixture.runfree(["up"]);
     expect(again.status, describeOutput(again.output)).toBe(0);
     expect(composeServiceContainerId(project, "proxy")).toBe(proxyId);
@@ -146,7 +144,6 @@ describe("a start reclaims a selection whose Docker networks are gone", () => {
     dockerOrThrow("remove the egress network", ["network", "rm", ...egress]);
     const stillRefused = fixture.runfree(["up"]);
     expect(stillRefused.status, describeOutput(stillRefused.output)).not.toBe(0);
-    // The refusal now names the failed query and carries Docker's own answer.
     expect(stillRefused.output).toMatch(/proxy creation inventory is unavailable: retained network inspect exited 1: .*(not found|No such network)/iu);
     expect(rebindPhase(fixture)).toBe("prepared");
     expect(docker(["container", "inspect", proxyId]).status, "a refused start removed the predecessor proxy").toBe(0);

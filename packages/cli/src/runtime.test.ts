@@ -115,7 +115,7 @@ vi.mock("./runtime/session-container-proof.ts", async (importOriginal) => {
   };
 });
 // Lets a test park a proxy replacement journal whose retained plan cannot be
-// rebuilt (its candidate image is gone). Unset by default: both are real.
+// rebuilt (its candidate image is gone).
 const retainedRebindSeam = vi.hoisted(() => ({ journal: undefined as unknown, failure: undefined as Error | undefined }));
 vi.mock("./runtime/control-plane-rebind.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./runtime/control-plane-rebind.ts")>();
@@ -6752,7 +6752,6 @@ describe("runtime command flow", () => {
       lock?.release();
       return lock !== undefined;
     };
-    /** A started project, then a parked journal whose candidate image is gone. */
     async function parked(): Promise<{ context: RuntimeContext; io: ReturnType<typeof createRuntimeIO>; prepares: unknown[] }> {
       const projectRoot = path.join(tmp, "project");
       const context: RuntimeContext = {

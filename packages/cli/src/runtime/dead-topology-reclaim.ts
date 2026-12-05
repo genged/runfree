@@ -6,11 +6,9 @@ import type { DockerClient } from "./docker-client.ts";
 import { listQuarantinedSessionContainerRecordNamesV2, peekSessionContainerRecordsV2, type SessionContainerProjectIdentity } from "./session-containers.ts";
 import type { CaptureResult } from "./types.ts";
 
-/** What every caller supplies: the Docker reads, the teardown, and the lock. */
 export type DeadTopologyReclaimHost = Readonly<{
   /** One bounded Docker client; any failure or stderr is doubt. */
   docker: Pick<DockerClient, "listContainers" | "listObjects">;
-  /** `compose down` for this project; returns its exit status. */
   teardown: () => number;
   assertAuthority: () => void;
 }>;

@@ -17,8 +17,6 @@ const SELECTION = {
   networkIds: { agentInternal: INTERNAL_ID, proxyEgress: EGRESS_ID },
 } as unknown as ControlPlaneEffectiveSelectionV2;
 
-// The capshelf shape: parked at `prepared`, no candidate recorded, naming the
-// selection's own proxy and networks.
 const PARKED = {
   ...PROJECT,
   phase: "prepared",
@@ -27,7 +25,6 @@ const PARKED = {
 
 const clean: CaptureResult = { status: 0, stdout: "", stderr: "" };
 
-/** `events` is every Docker read and every effect, in the order it happened. */
 function harness(overrides: Partial<DeadTopologyReclaimDeps> = {}, answers: Record<number, CaptureResult> = {}) {
   const events: unknown[][] = [];
   let reads = 0;
