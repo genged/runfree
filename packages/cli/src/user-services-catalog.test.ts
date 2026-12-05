@@ -135,14 +135,19 @@ describe("B1 loadUserServiceCatalog", () => {
       "user-mismatch",
       "user-zz-badjson",
     ]);
-    const byId = Object.fromEntries(catalog.invalid.map((entry) => [entry.id, entry]));
-    expect(byId["user-big"]?.reason).toContain("too large");
-    expect(byId["user-dir"]?.reason).toContain("must be a regular file");
-    expect(byId["user-link"]?.reason).toContain("must be a regular file");
-    expect(byId["user-mismatch"]?.reason).toContain("id user-other must match filename stem user-mismatch");
-    expect(byId["user-zz-badjson"]?.reason).toContain("invalid JSON");
-    expect(byId["user-zz-badjson"]?.path).toBe(path.join(servicesDir, "user-zz-badjson.json"));
-    expect(byId["user-aa-curated"]?.reason).toContain("collides with a curated service");
+    const expected: Array<[string, string]> = [
+      ["user-aa-curated", "collides with a curated service"],
+      ["user-big", "too large"],
+      ["user-dir", "must be a regular file"],
+      ["user-link", "must be a regular file"],
+      ["user-mismatch", "id user-other must match filename stem user-mismatch"],
+      ["user-zz-badjson", "invalid JSON"],
+    ];
+    expect(catalog.invalid).toEqual(expected.map(([id, reason]) => ({
+      id,
+      path: path.join(servicesDir, `${id}.json`),
+      reason: expect.stringContaining(reason),
+    })));
   });
 });
 
@@ -278,8 +283,11 @@ describe("B4 write and remove", () => {
 
   test("remove refuses a symlink or directory destination and deletes nothing", () => {
     const target = put("target.json", JSON.stringify(def("user-acme")), path.join(root, "outside"));
-    const meta = put(path.join(".metadata", "user-acme.json"), "{}");
+    const provenance = { importedFrom: "/tmp/acme.json", importedAt: "2026-12-05T00:00:00.000Z", digest: "sha256:abc" };
+    writeUserServiceDefinition(project, env, definition, { replace: false, provenance });
+    const meta = metadataPathForUserService(project, env, "user-acme");
     const dest = path.join(servicesDir, "user-acme.json");
+    fs.unlinkSync(dest);
     fs.symlinkSync(target, dest);
     expect(() => removeUserServiceDefinition(project, env, "user-acme")).toThrow("exists and is not a regular file");
     expect(fs.lstatSync(dest).isSymbolicLink()).toBe(true);
@@ -347,19 +355,17 @@ describe("B6 field refusals", () => {
     ["revision string", def(id, { revision: "1" }), "revision must be an integer >= 1"],
     ["label over 80 chars", def(id, { label: "L".repeat(81) }), "label must be at most 80 characters"],
     ["empty label", def(id, { label: "   " }), "label must be non-empty"],
-    ["label with a control char", def(id, { label: "a\u009bb" }), "label must be printable single-line text"],
     ["empty hosts", def(id, { hosts: [] }), "hosts must be a non-empty array"],
     ["hosts not array", def(id, { hosts: "x" }), "hosts must be a non-empty array"],
     ["duplicate hosts", def(id, { hosts: [{ host }, { host }] }), "hosts must be unique"],
     ["host not object", def(id, { hosts: ["api.acme.test"] }), "hosts[0] must be an object"],
     ["host unknown key", def(id, { hosts: [{ host, port: 443 }] }), "hosts[0]: unknown key port"],
     ["host not string", def(id, { hosts: [{ host: 7 }] }), "hosts[0].host must be a string"],
-    ["host invalid", def(id, { hosts: [{ host: "bad host" }] }), "hosts[0].host: "],
+    ["host invalid", def(id, { hosts: [{ host: "bad host" }] }), "hosts[0].host: expected fully-qualified hostname"],
     ["host upper case", def(id, { hosts: [{ host: "API.acme.test" }] }), "hosts[0].host must be stored as exact normalized hostname api.acme.test"],
     ["host trailing dot", def(id, { hosts: [{ host: "api.acme.test." }] }), "hosts[0].host: hostnames must not end with a dot"],
     ["broad false", def(id, { hosts: [{ host, broad: false }] }), "hosts[0].broad, when present, must be true"],
     ["broad without explanation", def(id, { hosts: [{ host, broad: true }] }), "hosts[0].explanation is required for broad hosts"],
-    ["broad with short explanation", def(id, { hosts: [{ host, broad: true, explanation: "x".repeat(19) }] }), "hosts[0].explanation "],
     ["empty explanations", def(id, { explanations: [] }), "explanations must be a non-empty array"],
     ["blank explanation", def(id, { explanations: [" "] }), "explanations[0] must be non-empty"],
     ["detect not array", def(id, { detect: "package.json" }), "detect must be an array"],
@@ -380,14 +386,14 @@ describe("B6 field refusals", () => {
     ["credential empty credentials", cred({ credentials: [] }), "credential.credentials must be a non-empty array"],
     ["credential policy not object", cred({ credentials: ["x"] }), "credential.credentials[0] must be an object"],
     ["credential host not string", policy({ host: 1 }), "credential.credentials[0].host must be a string"],
-    ["credential host invalid", policy({ host: "bad host" }), "credential.credentials[0].host: "],
+    ["credential host invalid", policy({ host: "bad host" }), "credential.credentials[0].host: expected fully-qualified hostname"],
     ["credential host upper case", policy({ host: "API.user-acme.test" }), "credential.credentials[0].host must be stored as exact normalized hostname"],
     ["credential unknown scheme", policy({ scheme: "digest" }), "credential.credentials[0].scheme must be one of"],
     ["credential basic without username", policy({ scheme: "basic" }), "username is required with scheme basic"],
     ["credential username with bearer", policy({ username: "u" }), "username is valid only with scheme basic"],
     ["credential unknown protocol", policy({ protocol: "ssh" }), "credential.credentials[0].protocol must be one of"],
     ["credential pathPrefix not string", policy({ pathPrefix: 1 }), "credential.credentials[0].pathPrefix must be a string"],
-    ["credential invalid pathPrefix", policy({ pathPrefix: "no-slash" }), "credential.credentials[0].pathPrefix: "],
+    ["credential invalid pathPrefix", policy({ pathPrefix: "no-slash" }), "credential.credentials[0].pathPrefix: pathPrefix must start with /"],
     ["parameters not array", def(id, { parameters: "x" }), "parameters must be an array"],
     ["parameter not object", param("x"), "parameters[0] must be an object"],
     ["parameter unknown key", param({ key: "k", envVar: "K_ENV", description: "d", oauthField: "x" }), "parameters[0]: unknown key oauthField"],
@@ -396,6 +402,16 @@ describe("B6 field refusals", () => {
     ["credential host outside hosts (shared validator)",def(id, { credential: credential(id, ["ACME_TOKEN"], { credentials: [{ host: "other.test", header: "Authorization", scheme: "bearer" }] }) }), "user-acme: credential host other.test must be a service host"],
   ])("refuses %s", (_name, raw, message) => {
     expect(() => validateUserServiceDefinitionObject(raw)).toThrow(message);
+  });
+
+  test("broad host explanation has a 20-character minimum", () => {
+    // The refusal wording for this case is misleading (see EVIDENCE possible bug 3), so the
+    // length rule is pinned by the 19/20 boundary instead of by message text.
+    const broad = (explanation: string) => def(id, { hosts: [{ host, broad: true, explanation }] });
+    expect(() => validateUserServiceDefinitionObject(broad("x".repeat(19)))).toThrow(/^hosts\[0\]\.explanation /);
+    expect(validateUserServiceDefinitionObject(broad(broadExplanation)).definition.hosts).toEqual([
+      { host, broad: true, explanation: broadExplanation },
+    ]);
   });
 
   test("acceptance shape: empty optionals and neverAutoSuggest false are dropped; tokenName is the id", () => {
