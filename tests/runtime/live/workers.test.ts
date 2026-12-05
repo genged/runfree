@@ -1,0 +1,58 @@
+import { describe, expect, test } from "vitest";
+
+import { describeMemoryLimit, liveRuntimeWorkers } from "./workers.ts";
+
+const GIB = 1024 ** 3;
+
+function workersFor(memoryGiB: number | undefined, tierDefault = 4, configured?: string) {
+  let asked = 0;
+  const result = liveRuntimeWorkers({
+    configured,
+    tierDefault,
+    dockerMemoryBytes: () => {
+      asked += 1;
+      return memoryGiB === undefined ? undefined : Math.round(memoryGiB * GIB);
+    },
+  });
+  return { ...result, asked };
+}
+
+describe("live runtime workers", () => {
+  test.each([
+    [3.8, 4, 1],
+    [5.5, 4, 3],
+    [7.7, 4, 4],
+    [32, 4, 4],
+    [3.8, 2, 1],
+    [7.7, 2, 2],
+    [0.5, 4, 1],
+  ])("%s GiB of Docker memory with tier default %s runs %s file(s) at a time", (memory, tierDefault, workers) => {
+    expect(workersFor(memory, tierDefault).workers).toBe(workers);
+  });
+
+  test("unknown Docker memory runs one file at a time and says why", () => {
+    const result = workersFor(undefined);
+    expect(result.workers).toBe(1);
+    expect(describeMemoryLimit(result)).toBe(
+      "runtime-live: 1 file(s) at a time instead of 4 (Docker memory is unknown); set TEST_RUNTIME_WORKERS to override",
+    );
+  });
+
+  test("a memory cap is reported; the tier default is not", () => {
+    expect(describeMemoryLimit(workersFor(3.8))).toBe(
+      "runtime-live: 1 file(s) at a time instead of 4 (Docker has 3.8 GiB); set TEST_RUNTIME_WORKERS to override",
+    );
+    expect(describeMemoryLimit(workersFor(32))).toBeUndefined();
+  });
+
+  test("an explicit setting wins without asking Docker", () => {
+    const result = workersFor(3.8, 4, "6");
+    expect(result.workers).toBe(6);
+    expect(result.asked).toBe(0);
+    expect(describeMemoryLimit(result)).toBeUndefined();
+  });
+
+  test.each(["0", "one", "-1", "1.5", " 2"])("refuses the malformed setting %j", (configured) => {
+    expect(() => workersFor(32, 4, configured)).toThrow(/TEST_RUNTIME_WORKERS must be a positive integer/u);
+  });
+});
