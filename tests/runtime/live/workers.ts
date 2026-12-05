@@ -61,3 +61,40 @@ export function describeMemoryLimit(result: LiveRuntimeWorkers): string | undefi
   const memory = dockerMemoryBytes === undefined ? "Docker memory is unknown" : `Docker has ${(dockerMemoryBytes / GIB).toFixed(1)} GiB`;
   return `runtime-live: ${result.workers} file(s) at a time instead of ${tierDefault} (${memory}); set ${LIVE_RUNTIME_WORKERS_ENV} to override`;
 }
+
+export const LAUNCH_PEER_STRESS_ENV = "LAUNCH_PEER_STRESS";
+export const DEFAULT_LAUNCH_PEER_STRESS = 24;
+// Each held peer is a session container, its host-side runfree process, and
+// a Docker client: ~155 MiB at the 2026-12-05 memory kill on a 3.8 GiB VM,
+// which happened with ~21 peers held. The reserve covers the proxy, the
+// daemon, and the test process itself.
+export const LAUNCH_PEER_MEMORY_BYTES = 200 * 1024 ** 2;
+export const LAUNCH_PEER_RESERVE_BYTES = 1.5 * GIB;
+
+/**
+ * How many peers the peer-scaling stress step holds. An explicit setting
+ * wins; otherwise the default is capped by the Docker daemon's memory, since
+ * one case holding more peers than memory allows kills unrelated processes
+ * on the host. Unknown memory keeps the default: a failed read here is not
+ * the memory pressure this guards against.
+ */
+export function launchPeerStress(input: Readonly<{
+  configured: string | undefined;
+  dockerMemoryBytes: () => number | undefined;
+}>): Readonly<{ stress: number; note?: string }> {
+  const { configured } = input;
+  if (configured !== undefined && configured !== "") {
+    if (!/^(0|[1-9][0-9]*)$/u.test(configured)) {
+      throw new Error(`${LAUNCH_PEER_STRESS_ENV} must be a non-negative integer, got ${JSON.stringify(configured)}`);
+    }
+    return { stress: Number(configured) };
+  }
+  const memory = input.dockerMemoryBytes();
+  if (memory === undefined) return { stress: DEFAULT_LAUNCH_PEER_STRESS };
+  const fit = Math.max(0, Math.floor((memory - LAUNCH_PEER_RESERVE_BYTES) / LAUNCH_PEER_MEMORY_BYTES));
+  if (fit >= DEFAULT_LAUNCH_PEER_STRESS) return { stress: DEFAULT_LAUNCH_PEER_STRESS };
+  return {
+    stress: fit,
+    note: `launch-latency: peer stress holds ${fit} peers instead of ${DEFAULT_LAUNCH_PEER_STRESS} (Docker has ${(memory / GIB).toFixed(1)} GiB); set ${LAUNCH_PEER_STRESS_ENV} to override`,
+  };
+}

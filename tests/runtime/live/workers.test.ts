@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { describeMemoryLimit, liveRuntimeWorkers } from "./workers.ts";
+import { describeMemoryLimit, launchPeerStress, liveRuntimeWorkers } from "./workers.ts";
 
 const GIB = 1024 ** 3;
 
@@ -54,5 +54,49 @@ describe("live runtime workers", () => {
 
   test.each(["0", "one", "-1", "1.5", " 2"])("refuses the malformed setting %j", (configured) => {
     expect(() => workersFor(32, 4, configured)).toThrow(/TEST_RUNTIME_WORKERS must be a positive integer/u);
+  });
+});
+
+describe("launch peer stress", () => {
+  const stressFor = (memoryGiB: number | undefined, configured?: string) => {
+    let asked = 0;
+    const result = launchPeerStress({
+      configured,
+      dockerMemoryBytes: () => {
+        asked += 1;
+        return memoryGiB === undefined ? undefined : Math.round(memoryGiB * GIB);
+      },
+    });
+    return { ...result, asked };
+  };
+
+  test.each([
+    [3.8, 11],
+    [2, 2],
+    [1, 0],
+    [7.7, 24],
+    [64, 24],
+  ])("%s GiB of Docker memory holds %s peers", (memory, stress) => {
+    expect(stressFor(memory).stress).toBe(stress);
+  });
+
+  test("a memory cap is reported; the default is not", () => {
+    expect(stressFor(3.8).note).toBe(
+      "launch-latency: peer stress holds 11 peers instead of 24 (Docker has 3.8 GiB); set LAUNCH_PEER_STRESS to override",
+    );
+    expect(stressFor(64).note).toBeUndefined();
+  });
+
+  test("unknown Docker memory keeps the default", () => {
+    expect(stressFor(undefined)).toEqual({ stress: 24, asked: 1 });
+  });
+
+  test("an explicit setting wins without asking Docker, and zero is allowed", () => {
+    expect(stressFor(3.8, "40")).toEqual({ stress: 40, asked: 0 });
+    expect(stressFor(3.8, "0")).toEqual({ stress: 0, asked: 0 });
+  });
+
+  test.each(["-1", "ten", "1.5", "01"])("refuses the malformed setting %j", (configured) => {
+    expect(() => stressFor(32, configured)).toThrow(/LAUNCH_PEER_STRESS must be a non-negative integer/u);
   });
 });

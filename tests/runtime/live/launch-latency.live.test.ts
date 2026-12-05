@@ -88,6 +88,7 @@ import {
   type HeldLaunches,
   type HeldPeer,
 } from "./warm-peer-support.ts";
+import { LAUNCH_PEER_STRESS_ENV, launchPeerStress, readDockerMemoryBytes } from "./workers.ts";
 
 // The fast paths are part of the trust boundary's proof (a warm launch must
 // never skip what a changed runtime needs), so those cases are core; the
@@ -526,8 +527,12 @@ describe("launch latency: sub-second launch plan Phase B", () => {
   }, TEST_TIMEOUT_MS);
 
   extendedTest("peer scaling: warm launches beside 0, 1 and 10 held peers, and a stress count with churn", async () => {
-    const counts = (process.env.LAUNCH_PEER_COUNTS ?? "0,1,10").split(",").map(Number).sort((left, right) => left - right);
-    const stress = Number(process.env.LAUNCH_PEER_STRESS ?? "24");
+    const { stress, note } = launchPeerStress({ configured: process.env[LAUNCH_PEER_STRESS_ENV], dockerMemoryBytes: readDockerMemoryBytes });
+    // Written directly, like the suite's timing lines: console output from a live case is not shown.
+    if (note) process.stderr.write(`${note}\n`);
+    // A step larger than the stress count would hold more peers than memory allows.
+    const counts = (process.env.LAUNCH_PEER_COUNTS ?? "0,1,10").split(",").map(Number)
+      .filter((count) => count <= stress).sort((left, right) => left - right);
     const runsPerCount = Number(process.env.LAUNCH_PEER_RUNS ?? "3");
     for (const value of [...counts, stress, runsPerCount]) expect(Number.isSafeInteger(value) && value >= 0).toBe(true);
     const samples: Array<Record<string, number | string | boolean | undefined>> = [];
