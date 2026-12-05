@@ -137,6 +137,12 @@ Common cases:
   prove the stopped runtime's proxy and networks are gone, so its
   control-plane selection was kept` and the next start refuses, run
   `runfree destroy`.
+- **The start refuses with `proxy creation inventory is unavailable`.** The
+  message names the Docker query that failed, its exit status, and Docker's
+  first error line. Retry once Docker answers. When both project networks
+  were deleted and no session remains, the next start discards the pending
+  proxy replacement and starts fresh by itself. If one network still exists,
+  or a session record remains, run `runfree destroy`.
 
 ## Leftover helpers could not be confirmed removed
 
