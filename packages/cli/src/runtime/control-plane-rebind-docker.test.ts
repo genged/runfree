@@ -108,3 +108,21 @@ test("a timed-out departure inventory never judges a participant absent; a retry
   reply = { status: 0, stdout: "", stderr: "" };
   expect(rebindParticipantIsAbsent(input)).toBe(true);
 });
+
+test.each([
+  ["the container list", "ps", { status: 1, stdout: "", stderr: "Cannot connect to the Docker daemon\nsecond line" },
+    "proxy creation inventory is unavailable: proxy container list exited 1: Cannot connect to the Docker daemon; no container was replaced"],
+  ["the network inspect", "network", { status: 1, stdout: "[]", stderr: "Error response from daemon: network 1111 not found" },
+    "proxy creation inventory is unavailable: retained network inspect exited 1: Error response from daemon: network 1111 not found; no container was replaced"],
+  ["a silent timeout", "network", timedOut,
+    "proxy creation inventory is unavailable: retained network inspect exited 124 with no stderr; no container was replaced"],
+  ["a stderr warning on a zero exit", "ps", { status: 0, stdout: "", stderr: "WARNING: \u001b[31mbusy" },
+    "proxy creation inventory is unavailable: proxy container list exited 0: WARNING: ?[31mbusy; no container was replaced"],
+])("a refused creation inventory names %s and carries Docker's status and first stderr line", (_label, failing, reply, observation) => {
+  const state = fixture();
+  const answer = state.capture.getMockImplementation() as NonNullable<ReturnType<typeof state.capture.getMockImplementation>>;
+  state.capture.mockImplementation((command, args) => args[0] === failing ? reply : answer(command, args));
+  let thrown: unknown;
+  try { inspectRebindCreation(state.input); } catch (error) { thrown = error; }
+  expect(thrown).toMatchObject({ evidence: { kind: "observation-unavailable", observation } });
+});

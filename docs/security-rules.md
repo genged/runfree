@@ -35,7 +35,7 @@ that the Enforced line names.
 | [MCP](#mcp) | `MCP-1` to `MCP-11` |
 | [Agent Container](#agent-container) | `AGENT-1` to `AGENT-5` |
 | [Host Files](#host-files) | `FILE-1` to `FILE-5` |
-| [Lifecycle](#lifecycle) | `LIFE-1` to `LIFE-12` |
+| [Lifecycle](#lifecycle) | `LIFE-1` to `LIFE-13` |
 | [Residual Risks](#residual-risks) | Known risks, by topic |
 
 ## Common rules
@@ -1452,6 +1452,25 @@ See [Ephemeral Helpers](architecture.md#ephemeral-helpers).
 
 Enforced: [ephemeral-helper.ts](../packages/cli/src/runtime/ephemeral-helper.ts) `runEphemeralHelper`  
 Tests: [ephemeral-helper.test.ts](../packages/cli/src/runtime/ephemeral-helper.test.ts)
+
+### LIFE-13. A start forgets a runtime selection only when Docker proves its networks are gone.
+
+- The proof: no lifecycle record exists, no proxy of this project runs, and
+  Docker lists neither selected network. A pending proxy replacement must
+  still be at `prepared`, with no candidate recorded, and must name the same
+  proxy and networks.
+- Only a clean, empty Docker listing proves absence. A failed, timed-out, or
+  noisy call keeps everything, and so does a network that still exists.
+- Then the start removes the stopped containers with `compose down`,
+  discards the pending replacement, forgets the selection, and starts fresh.
+- Otherwise the start continues unchanged and the proxy replacement decides.
+  `runfree destroy` reclaims what it refuses.
+
+Why: a replacement keeps the old networks for the sessions on them. With the
+networks deleted and no session, it can only refuse on every start.
+
+Enforced: [dead-topology-reclaim.ts](../packages/cli/src/runtime/dead-topology-reclaim.ts) `reclaimDeadControlPlaneTopology`  
+Tests: [dead-topology-reclaim.test.ts](../packages/cli/src/runtime/dead-topology-reclaim.test.ts), [dead-topology-reclaim.live.test.ts](../tests/runtime/live/dead-topology-reclaim.live.test.ts)
 
 ## Residual Risks
 

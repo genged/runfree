@@ -579,7 +579,7 @@ Limits:
   partial or conflicting labels is refused, and it can need manual action.
 
 The rules are in [Lifecycle rules](security-rules.md#lifecycle) (`LIFE-1` to
-`LIFE-12`).
+`LIFE-13`).
 
 ## What Runfree Does Not Prove
 

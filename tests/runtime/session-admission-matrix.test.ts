@@ -252,6 +252,36 @@ describe("internal session admission live matrix", () => {
       .toThrow("expected docker-desktop, detected docker-engine: Docker Engine - Community / Ubuntu 24.04 LTS");
   });
 
+  test("classifies a distribution Engine build with no platform name as docker-engine", () => {
+    const distroIO = backendIO({
+      [["version", "--format", "{{.Server.Platform.Name}}"].join("\0")]: "\n",
+      [["info", "--format", "{{.OperatingSystem}}"].join("\0")]: "Ubuntu 24.04.5 LTS",
+      [["version", "--format", "{{.Server.Arch}}"].join("\0")]: "amd64",
+      [["context", "show"].join("\0")]: "default",
+      [["version", "--format", "{{.Server.Version}}"].join("\0")]: "29.1.3",
+    });
+    expect(inspectSessionAdmissionMatrixBackend("docker-engine", distroIO)).toMatchObject({
+      detected: "docker-engine",
+      platformName: "",
+    });
+    expect(() => inspectSessionAdmissionMatrixBackend("docker-desktop", distroIO))
+      .toThrow("expected docker-desktop, detected docker-engine:  / Ubuntu 24.04.5 LTS");
+    // Desktop names itself in the OS field even if the platform name is empty.
+    const desktopIO = backendIO({
+      [["version", "--format", "{{.Server.Platform.Name}}"].join("\0")]: "",
+      [["info", "--format", "{{.OperatingSystem}}"].join("\0")]: "Docker Desktop",
+    });
+    expect(() => inspectSessionAdmissionMatrixBackend("docker-engine", desktopIO))
+      .toThrow("expected docker-engine, detected docker-desktop:  / Docker Desktop");
+    // Only the platform name may be empty.
+    const noOsIO = backendIO({
+      [["version", "--format", "{{.Server.Platform.Name}}"].join("\0")]: "",
+      [["info", "--format", "{{.OperatingSystem}}"].join("\0")]: "",
+    });
+    expect(() => inspectSessionAdmissionMatrixBackend("docker-engine", noOsIO))
+      .toThrow("Docker returned invalid operating system");
+  });
+
   test("classifies Docker Desktop named in the platform field alone as docker-desktop", () => {
     const desktopIO = backendIO({
       [["version", "--format", "{{.Server.Platform.Name}}"].join("\0")]: "Docker Desktop 4.50.0 (200000)",

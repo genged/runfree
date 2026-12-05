@@ -19,8 +19,8 @@ help:
 		'  make test-cli-e2e         Build dist/runfree and run packaged CLI scenarios' \
 		'  make test-cli-e2e-live    Build dist/runfree and run its real-Docker lifecycle scenario' \
 		'  make test-runtime         Release gate: the whole live suite, core and extended (TEST_RUNTIME_BACKEND, default docker-engine on Linux, else docker-desktop)' \
-		'                            Files run 4 at a time; TEST_RUNTIME_WORKERS=1 makes it serial on a memory-tight host' \
-		'  make test-runtime-core    Per-change live gate: trust-boundary proofs only (tests/runtime/live/tiers.ts), 2 files at a time' \
+		'                            Up to 4 files at a time, fewer when Docker has little memory; TEST_RUNTIME_WORKERS overrides' \
+		'  make test-runtime-core    Per-change live gate: trust-boundary proofs only (tests/runtime/live/tiers.ts), up to 2 files at a time' \
 		'  make test-runtime-extended  The rest of the live suite: recovery, upgrades, load, helper cleanup, audit mode' \
 		'  make test-runtime-smoke   One live tranche (runtime-topology: one fixture, one session, 24 read-only proofs) as a per-commit Docker check' \
 		'  make test-runtime-live    Run the migrated non-admission live tranches only (TEST_RUNTIME_BACKEND, default docker-engine on Linux, else docker-desktop)' \
@@ -163,9 +163,10 @@ test-cli-e2e-live: test-cli-e2e-build
 # `agent` service). Each describe block provisions and destroys its own runtime.
 # Use the narrower targets below to iterate on one tranche.
 #
-# Files run four at a time (`TEST_RUNTIME_WORKERS`, default 4 — see
-# vitest.config.ts). Four concurrent runtimes are four proxies and their
-# sessions: on a host short of memory, or one already swapping, run
+# Files run up to four at a time: four concurrent runtimes are four proxies
+# and their sessions, so the default drops to what the Docker daemon's memory
+# holds (tests/runtime/live/workers.ts). On a host loaded by other work, or one
+# already swapping, run
 # `make test-runtime TEST_RUNTIME_WORKERS=1` for the one-at-a-time behaviour
 # every live measurement before 2026-09-21 was taken under.
 test-runtime:
@@ -173,7 +174,7 @@ test-runtime:
 
 # The live suite in two tiers (tests/runtime/live/tiers.ts). Core proves the
 # trust boundary and runs for every runtime, proxy, firewall, network, or
-# credential change; it defaults to two files at a time. Extended proves
+# credential change; it defaults to up to two files at a time. Extended proves
 # availability, recovery, and optional features. `test-runtime` runs both and
 # is the release gate. A live file not listed as core is extended.
 test-runtime-core:

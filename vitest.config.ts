@@ -2,6 +2,12 @@ import { defineConfig, type TestProjectConfiguration } from "vitest/config";
 
 import { LIVE_RUNTIME_PROJECT, selectLiveProjects } from "./tests/runtime/live/backends.ts";
 import { CORE_LIVE_FILES, MIXED_LIVE_FILES, selectedLiveTier } from "./tests/runtime/live/tiers.ts";
+import {
+  describeMemoryLimit,
+  LIVE_RUNTIME_WORKERS_ENV,
+  liveRuntimeWorkers,
+  readDockerMemoryBytes,
+} from "./tests/runtime/live/workers.ts";
 
 // These files mutate shared repo state (dist/runtime/**, runtime-inputs.lock.json,
 // embedded-assets.generated.ts, packages/*/dist), so they must not run while any
@@ -43,15 +49,8 @@ const liveRuntimeTests = ["tests/runtime/**/*.live.test.ts"];
 const pinnedGitSetup = "tests/support/pinned-git.ts";
 const cliE2eTests = ["e2e/**/*.test.ts"];
 const cliE2eLiveTests = ["e2e/**/*.live.test.ts"];
-/**
- * How many live files run at once.
- *
- * Refused rather than defaulted when malformed: silently falling back to 3
- * because someone wrote `TEST_RUNTIME_WORKERS=one` would run a loaded host at
- * the setting they were trying to avoid, and the failure that follows is a
- * memory kill many minutes in.
- */
-const LIVE_RUNTIME_WORKERS_ENV = "TEST_RUNTIME_WORKERS";
+// How many live files run at once, before the Docker memory cap
+// (`tests/runtime/live/workers.ts`).
 const DEFAULT_LIVE_RUNTIME_WORKERS = 4;
 // The core tier is the per-change gate, run on whatever laptop is at hand;
 // two files at a time keeps Docker Desktop clear of the memory pressure that
@@ -67,17 +66,6 @@ const liveRuntimeInclude = liveRuntimeTier === "core"
   : liveRuntimeTests;
 const liveRuntimeTierExclude: string[] = liveRuntimeTier === "extended" ? [...CORE_LIVE_FILES] : [];
 
-function liveRuntimeWorkers(): number {
-  const configured = process.env[LIVE_RUNTIME_WORKERS_ENV];
-  if (configured === undefined || configured === "") {
-    return liveRuntimeTier === "core" ? DEFAULT_CORE_LIVE_RUNTIME_WORKERS : DEFAULT_LIVE_RUNTIME_WORKERS;
-  }
-  if (!/^[1-9][0-9]*$/u.test(configured)) {
-    throw new Error(`${LIVE_RUNTIME_WORKERS_ENV} must be a positive integer, got ${JSON.stringify(configured)}`);
-  }
-  return Number(configured);
-}
-
 // The live suite runs on Docker Desktop and on native Docker Engine on Linux;
 // `tests/runtime/live/backends.ts` holds the labels, the host default
 // (docker-engine on Linux, docker-desktop elsewhere), and which live projects
@@ -89,6 +77,22 @@ const {
   cliE2e: cliE2eEnabled,
   cliE2eLive: cliE2eLiveEnabled,
 } = selectLiveProjects(process.env, process.argv.slice(2), process.platform);
+
+// Only a run that registers the live project asks Docker for its memory.
+function selectedLiveRuntimeWorkers(): number {
+  if (!liveRuntimeEnabled) return 1;
+  const selected = liveRuntimeWorkers({
+    configured: process.env[LIVE_RUNTIME_WORKERS_ENV],
+    tierDefault: liveRuntimeTier === "core" ? DEFAULT_CORE_LIVE_RUNTIME_WORKERS : DEFAULT_LIVE_RUNTIME_WORKERS,
+    dockerMemoryBytes: readDockerMemoryBytes,
+  });
+  const note = describeMemoryLimit(selected);
+  if (note) console.warn(note);
+  // Every worker fork loads this config again; inheriting the count keeps
+  // them from each asking Docker and repeating the note.
+  process.env[LIVE_RUNTIME_WORKERS_ENV] = String(selected.workers);
+  return selected.workers;
+}
 
 const commonExclude = [
   ...liveRuntimeTests,
@@ -137,12 +141,11 @@ const liveRuntimeProject: TestProjectConfiguration = {
     //
     // The real limits are host memory (a 2026-09-06 run was killed by memory
     // pressure even at one worker) and the ~1-in-1000 chance that two generated
-    // project roots hash to the same MCP callback port. Drop to
-    // `TEST_RUNTIME_WORKERS=1` on a loaded host; that is the documented escape
-    // and the configuration every live run before 2026-09-21 was measured
-    // under.
+    // project roots hash to the same MCP callback port. The default is capped
+    // by the Docker daemon's memory; a host loaded by other work still needs
+    // `TEST_RUNTIME_WORKERS=1`, because the cap reads total memory, not free.
     pool: "forks",
-    maxWorkers: liveRuntimeWorkers(),
+    maxWorkers: selectedLiveRuntimeWorkers(),
     isolate: false,
     // A hang backstop far above any healthy tranche, not a budget. The tranches
     // bound their own live work; this only stops a run that has already lost
