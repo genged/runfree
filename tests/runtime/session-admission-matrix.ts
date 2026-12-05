@@ -238,15 +238,16 @@ export function parseSessionAdmissionMatrixArgs(
   });
 }
 
-function exactOutput(value: string, label: string): string {
+function exactOutput(value: string, label: string, allowEmpty = false): string {
   const trimmed = value.trim();
+  if (!trimmed && allowEmpty) return "";
   if (!trimmed || trimmed.length > 512 || /[\u0000-\u001f\u007f-\u009f]/u.test(trimmed)) {
     throw new Error(`Docker returned invalid ${label}`);
   }
   return trimmed;
 }
 
-function captureDockerValue(io: RuntimeIO, args: readonly string[], label: string): string {
+function captureDockerValue(io: RuntimeIO, args: readonly string[], label: string, allowEmpty = false): string {
   const result = io.capture("docker", [...args], {
     encoding: "utf8",
     maxBuffer: CAPTURE_MAX_BYTES,
@@ -255,7 +256,7 @@ function captureDockerValue(io: RuntimeIO, args: readonly string[], label: strin
     const detail = result.stderr.trim().slice(0, 512) || `exit ${result.status}`;
     throw new Error(`could not inspect Docker ${label}: ${detail}`);
   }
-  return exactOutput(result.stdout, label);
+  return exactOutput(result.stdout, label, allowEmpty);
 }
 
 /**
@@ -264,7 +265,8 @@ function captureDockerValue(io: RuntimeIO, args: readonly string[], label: strin
  * operating system (`docker info`). Either field containing "docker desktop"
  * is docker-desktop, and wins: Desktop's server also calls itself "Docker
  * Engine - Community". Otherwise a platform name containing "docker engine" is
- * docker-engine. Any other pair (e.g. OrbStack's) is unclassified, so no
+ * docker-engine, and so is an empty one: distribution builds such as Ubuntu's
+ * `docker.io` are native Engine but leave the platform name unset. Any other pair (e.g. OrbStack's) is unclassified, so no
  * claimed label is satisfied by it. Nothing here checks where the daemon runs.
  */
 function classifySessionAdmissionMatrixBackend(
@@ -274,7 +276,7 @@ function classifySessionAdmissionMatrixBackend(
   const platform = platformName.toLowerCase();
   const os = operatingSystem.toLowerCase();
   if (platform.includes("docker desktop") || os.includes("docker desktop")) return "docker-desktop";
-  if (platform.includes("docker engine")) return "docker-engine";
+  if (platform === "" || platform.includes("docker engine")) return "docker-engine";
   return undefined;
 }
 
@@ -282,7 +284,7 @@ export function inspectSessionAdmissionMatrixBackend(
   expected: SessionAdmissionMatrixBackend,
   io: RuntimeIO,
 ): SessionAdmissionMatrixBackendDetails {
-  const platformName = captureDockerValue(io, ["version", "--format", "{{.Server.Platform.Name}}"], "platform name");
+  const platformName = captureDockerValue(io, ["version", "--format", "{{.Server.Platform.Name}}"], "platform name", true);
   const operatingSystem = captureDockerValue(io, ["info", "--format", "{{.OperatingSystem}}"], "operating system");
   const detected = classifySessionAdmissionMatrixBackend(platformName, operatingSystem);
   if (detected !== expected) {
