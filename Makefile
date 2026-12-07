@@ -91,6 +91,12 @@ test-static:
 	@# Architecture-level gate: architecture.md explains ideas; source paths,
 	@# code names, environment variables, and exact limits belong elsewhere.
 	pnpm exec tsx scripts/check-architecture-doc.ts
+	@# Security-rules gate: every Enforced: line names code that exists, and a
+	@# new rule cannot ship without one.
+	pnpm exec tsx scripts/check-security-rules.ts
+	@# Agent-instruction gate: AGENTS.md and skills point only at tracked paths,
+	@# real make targets and pnpm scripts; Claude sees every shared skill.
+	pnpm exec tsx scripts/check-agent-pointers.ts
 	@# Published release notes are fixed. No-ops in a checkout without release
 	@# tags, and says so rather than reporting a pass.
 	pnpm exec tsx scripts/check-release-notes-frozen.ts
