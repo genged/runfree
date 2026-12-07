@@ -30,6 +30,7 @@ import { createAdminState } from "./context.ts";
 import { domainList, reloadProxy, runAdminAction, takeLastTokenSyncReceipts, credentialSyncIntent } from "./options.ts";
 import { ensureClaudeMcpConfigFile, mcpOAuthCallbackPort } from "../runtime/mcp.ts";
 import { projectHash } from "../project-identity.ts";
+import { commandExistsTarget } from "../command-exists.ts";
 
 let consoleLogSpy: ReturnType<typeof vi.spyOn> | undefined;
 let consoleErrorSpy: ReturnType<typeof vi.spyOn> | undefined;
@@ -1282,7 +1283,7 @@ function validationTargetFixture(options: { tokenConfig?: string; selectGenerati
     } });
   const disruptions = () => calls.filter((call) => call.command === "docker"
     && (call.args.includes("restart") || call.args.includes("start") || call.args[0] === "exec"));
-  const sourceReads = () => calls.filter((call) => call.command !== "docker" && call.command !== "command");
+  const sourceReads = () => calls.filter((call) => call.command !== "docker" && commandExistsTarget(call.command, call.args) === undefined);
   return { root, projectRoot, stateDir, state, expected, disruptions, sourceReads };
 }
 
