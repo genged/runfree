@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { describe, expect, test } from "vitest";
 
 import {
@@ -281,12 +283,18 @@ describe("B9 normalized output", () => {
     expect(base.policyPath).toBe("<inline MCP operation policy>");
   });
 
-  test("generation is defined for servers that share an id", () => {
+  test("generation keeps input order for servers that share an id", () => {
     const loaded = validateMcpOperationPolicy(policyWith(server()));
-    const twin: LoadedMcpOperationServer = { ...loaded.servers[0], name: "other" };
-    expect(mcpOperationPolicyGeneration([loaded.servers[0], twin]))
-      .toBe(mcpOperationPolicyGeneration([loaded.servers[0], twin]));
-    expect(mcpOperationPolicyGeneration([loaded.servers[0], twin])).toMatch(/^sha256:[a-f0-9]{64}$/);
+    const first = loaded.servers[0];
+    const twin: LoadedMcpOperationServer = { ...first, name: "other" };
+    const entry = (name: string) => ({
+      id: "a", agent: "claude", name, source: "user", host: "h.example.com", path: "/mcp",
+    });
+    const expected = (names: string[]) => `sha256:${createHash("sha256")
+      .update(JSON.stringify({ schemaVersion: 1, servers: names.map(entry) }))
+      .digest("hex")}`;
+    expect(mcpOperationPolicyGeneration([first, twin])).toBe(expected(["n", "other"]));
+    expect(mcpOperationPolicyGeneration([twin, first])).toBe(expected(["other", "n"]));
   });
 
   test("sorts overlaps by host then path and sorts serverIds", () => {
@@ -296,9 +304,11 @@ describe("B9 normalized output", () => {
       server({ id: "b", host: "z.example.com" }),
       server({ id: "e", host: "y.example.com", path: "/x" }),
       server({ id: "d", host: "y.example.com", path: "/x" }),
+      server({ id: "g", host: "y.example.com", path: "/a" }),
       server({ id: "f", host: "y.example.com", path: "/a" }),
     ));
     expect(loaded.overlaps).toEqual([
+      { host: "y.example.com", path: "/a", serverIds: ["f", "g"] },
       { host: "y.example.com", path: "/x", serverIds: ["d", "e"] },
       { host: "z.example.com", path: "/mcp", serverIds: ["a", "b", "c"] },
     ]);
