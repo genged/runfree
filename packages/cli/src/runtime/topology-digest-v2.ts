@@ -56,6 +56,8 @@ export const RUNTIME_COMPOSE_INTERPOLATION_PROJECTIONS_V2 = Object.freeze({
   RUNFREE_AGENT_ENV_FILE: "informational",
   RUNFREE_AGENT_IMAGE: "agent-image-input",
   RUNFREE_AGENT_IMAGE_INPUT_DIGEST: "agent-image-input",
+  RUNFREE_AGENT_STATE_ANTIGRAVITY_CONFIG_DIR: "session-template-input",
+  RUNFREE_AGENT_STATE_ANTIGRAVITY_GEMINI_DIR: "session-template-input",
   RUNFREE_AGENT_STATE_CLAUDE_CONFIG_DIR: "session-template-input",
   RUNFREE_AGENT_STATE_CLAUDE_CONFIG_JSON: "session-template-input",
   RUNFREE_AGENT_STATE_CODEX_HOME: "session-template-input",

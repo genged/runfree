@@ -1146,6 +1146,17 @@ function writeRuntimeInputLock(runtimeRoot: string): void {
           sha256: "cc21469d749a88fdd53f9242dc3005bd4f8fe4dcd2a2d2a9adf1681c97827ef8",
         },
       },
+      antigravityCli: {
+        version: "1.5.27",
+        linuxAmd64Tarball: {
+          url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.27-6126849739325440/linux-x64/cli_linux_x64.tar.gz",
+          sha512: "10e4b681c388e020d56f25e07c1838d5dee2a23a57b2cd36bc354c02a58d212b6cbc3b0b7e713c8acd697ac1e74317abbd60aeebb6351ae21c3a158c7ecef8be",
+        },
+        linuxArm64Tarball: {
+          url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.27-6126849739325440/linux-arm/cli_linux_arm64.tar.gz",
+          sha512: "a3fd0c0844122e9c49471dca97064a34767291243466465be87ade0a258c2f3f36b206b3d0b3c4d281464a8541f56f8675c179952bb258b75d018b95e4d2bf23",
+        },
+      },
     },
     npm: {
       agentToolsPackageLock: "agent/agent-tools/package-lock.json",
@@ -9699,6 +9710,27 @@ describe("runtime command flow", () => {
         lock.releaseArtifacts.githubCli.linuxAmd64Deb.url = "https://user:pass@github.com/cli/cli/releases/download/v2.83.1/gh_2.83.1_linux_amd64.deb";
       },
       expected: "runtime input releaseArtifacts.githubCli.linuxAmd64Deb.url must not include username, password, or port",
+    },
+    {
+      name: "Antigravity CLI tarball on another host",
+      mutate: (lock: Record<string, any>) => {
+        lock.releaseArtifacts.antigravityCli.linuxAmd64Tarball.url = "https://example.com/antigravity-public/antigravity-cli/1.5.27-6126849739325440/linux-x64/cli_linux_x64.tar.gz";
+      },
+      expected: "runtime input releaseArtifacts.antigravityCli.linuxAmd64Tarball.url must point at storage.googleapis.com/antigravity-public/antigravity-cli/1.5.27-<build>/linux-x64/cli_linux_x64.tar.gz",
+    },
+    {
+      name: "Antigravity CLI tarball of another version",
+      mutate: (lock: Record<string, any>) => {
+        lock.releaseArtifacts.antigravityCli.linuxArm64Tarball.url = "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.26-6126849739325440/linux-arm/cli_linux_arm64.tar.gz";
+      },
+      expected: "runtime input releaseArtifacts.antigravityCli.linuxArm64Tarball.url must point at storage.googleapis.com/antigravity-public/antigravity-cli/1.5.27-<build>/linux-arm/cli_linux_arm64.tar.gz",
+    },
+    {
+      name: "Antigravity CLI tarball with a sha256 instead of a sha512",
+      mutate: (lock: Record<string, any>) => {
+        lock.releaseArtifacts.antigravityCli.linuxAmd64Tarball.sha512 = "835afbb0404889c5595929117eccb2681547c387f6a711b50b08288436de7b22";
+      },
+      expected: "runtime input releaseArtifacts.antigravityCli.linuxAmd64Tarball.sha512 must be a 128-character sha512",
     },
     {
       name: "unlocked pnpm package",

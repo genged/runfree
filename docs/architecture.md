@@ -1204,7 +1204,7 @@ and names the cause and the fix.
 
 ## Services
 
-Services are named host bundles. Curated services ship with Runfree, and `runfree service explain <id>` describes one; user-defined services use `user-*` ids and are stored under the Runfree XDG config root. Credentialless operational services cover native subscription/login traffic for Claude and Codex, and model-catalog reads for Pi. Pi's model-provider access remains a separate choice. These services are distinct from credential-bearing API-key services.
+Services are named host bundles. Curated services ship with Runfree, and `runfree service explain <id>` describes one; user-defined services use `user-*` ids and are stored under the Runfree XDG config root. Credentialless operational services cover native subscription/login traffic for Claude, Codex, and the Antigravity CLI, and model-catalog reads for Pi. Pi's model-provider access remains a separate choice. These services are distinct from credential-bearing API-key services.
 
 A service may declare `parameters`: non-secret inputs it needs beside its
 secrets (such as an OAuth client id), which `service enable` resolves and

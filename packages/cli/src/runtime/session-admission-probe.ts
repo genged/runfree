@@ -2,7 +2,7 @@ import { remedy } from "../remedies.ts";
 import { SessionFileTeardownBlockedError } from "./session-file-teardown.ts";
 import { warn } from "../warnings.ts";
 
-export const BUILTIN_SESSION_ADMISSION_PROBE_AGENTS = ["claude", "codex", "pi"] as const;
+export const BUILTIN_SESSION_ADMISSION_PROBE_AGENTS = ["claude", "codex", "pi", "antigravity"] as const;
 
 export type SessionAdmissionProbeAgent = typeof BUILTIN_SESSION_ADMISSION_PROBE_AGENTS[number];
 
@@ -150,7 +150,7 @@ export class SessionLaunchCancelledError extends Error {
  * granted authority must give it back whether the agent exited cleanly,
  * crashed, or its session file could not be renewed.
  *
- * Reached by every public launch: `runfree claude|codex|pi`, `runfree shell`,
+ * Reached by every public launch: `runfree claude|codex|pi|antigravity`, `runfree shell`,
  * `runfree resume`, and `runfree mcp auth` all route here through
  * `session-public-launch.ts`. Source-IP attribution and session-keyed grants
  * must therefore hold together — several containers sharing one approval

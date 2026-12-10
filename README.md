@@ -29,9 +29,9 @@ real service credentials itself. The agent never holds them.
   approved. The agent can edit the policy file; editing it grants nothing.
 - **API tokens stay out of reach.** A service token comes from
   `gh auth token`, 1Password, or an environment variable on your host. The
-  agent's environment gets a placeholder. The agent's own Claude or Codex
-  login is the exception: it lives in the project's agent state, where the
-  agent can read it.
+  agent's environment gets a placeholder. The agent's own Claude, Codex, or
+  Antigravity login is the exception: it lives in the project's agent state,
+  where every agent and shell session in that project can read it.
 
 ```bash
 brew install genged/tap/runfree
@@ -220,6 +220,7 @@ runfree          # the configured default agent
 runfree claude
 runfree codex
 runfree pi
+runfree antigravity
 ```
 
 The first start asks you to review the policy before anything runs. How the
@@ -230,6 +231,11 @@ agent then logs in depends on the agent:
   includes the hosts that login and the model API need, so there is nothing
   to configure. The login is stored in that project's agent state, inside
   the agent's reach, not behind the proxy.
+- **Antigravity CLI** (`agy`) logs in with your Google account the same way:
+  it prints a link, you sign in in your own browser, and you paste the code
+  back. The login is kept in a file in that project's agent state, because the
+  container has no OS keyring. It carries Google's `cloud-platform` scope, so
+  read `runfree service explain agent-antigravity` first.
 - **Pi** first start reviews only the `agent-pi` service, which allows Pi's
   read-only model catalog. A model provider needs its API-key service, for
   example
@@ -328,9 +334,10 @@ Worth reading before you rely on it. The full threat model is
 
 - **Your working tree is writable**, including `.git`. Runfree bounds the
   network, not the repository.
-- **Native Claude and Codex logins are not proxy-held.** They live in
-  per-project agent state, inside the agent's reach. Only proxy-managed service
-  credentials get that boundary.
+- **Native Claude, Codex, and Antigravity logins are not proxy-held.** They
+  live in per-project agent state, inside the reach of every session in that
+  project. The Antigravity login carries Google's `cloud-platform` scope.
+  Only proxy-managed service credentials get that boundary.
 - **An allowed host stays allowed.** Policy controls destination and request
   shape, not the content of what an agent sends to a destination you approved.
   A broad multi-tenant host is a broad allowance.

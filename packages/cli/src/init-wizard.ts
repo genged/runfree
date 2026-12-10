@@ -145,6 +145,7 @@ const AGENT_PROVIDER_SERVICE: Record<string, string | undefined> = {
   claude: "anthropic",
   codex: "openai",
   pi: undefined,
+  antigravity: undefined,
 };
 
 function servicePlanLabel(svc: Service): string {
@@ -507,7 +508,7 @@ export async function runInitWizard(deps: InitWizardDeps): Promise<InitWizardOut
   const readBindings = deps.readCredentialBindings ?? readCredentialBindings;
   const nothing: InitWizardOutcome = { applied: 0, failed: 0 };
 
-  // Agent choice (claude / codex / pi), defaulting to current behavior.
+  // Agent choice (claude / codex / pi / antigravity), defaulting to current behavior.
   const agentNames = builtinAgentNames();
   const agentAnswer = await ui.chooseAgent(agentNames, deps.defaultAgent);
   if (agentAnswer === undefined) {

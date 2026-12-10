@@ -3,7 +3,7 @@
 Runfree commands are host-side controls for a per-project sandboxed agent runtime.
 
 ```bash
-runfree [--workspace <project-dir>] [claude|codex|pi]
+runfree [--workspace <project-dir>] [claude|codex|pi|antigravity]
 runfree [--workspace <project-dir>] <command> [args...]
 ```
 
@@ -89,6 +89,7 @@ Created project files include:
 | `runfree claude` | Run Claude Code in the sandbox. |
 | `runfree codex` | Run Codex in the sandbox. |
 | `runfree pi` | Run Pi in the sandbox. |
+| `runfree antigravity` | Run the Antigravity CLI (`agy`) in the sandbox. It has no headless `runfree run` support yet. `runfree resume` continues the latest Antigravity conversation in the workspace, not necessarily the interrupted one, and prints a warning saying so before `agy` starts; use `/resume` inside `agy` to pick another. |
 | `runfree shell` | Open a zsh shell in the agent container. |
 | `runfree run <agent> --prompt-file <file>` | Run one agent turn without a terminal, for a scheduler or a script. See [Headless runs](#headless-runs). |
 | `runfree up` | Start or reuse the Docker Compose runtime without attaching an agent. |
@@ -96,7 +97,7 @@ Created project files include:
 | `runfree stop [--force]` | Stop this project's services. Requires `--force` while live or unprovable session owners remain, while a control-plane rebind is pending, or while any session is mid-teardown. |
 | `runfree destroy [--force]` | Destroy the whole project runtime: session containers, volumes, local images, and orphans (see [Lifecycle](architecture.md#runtime-lifecycle)). Without `--force` it refuses on live sessions, running project containers no record or Compose claims, quarantined unreadable lifecycle records, an unreadable control-plane rebind journal, or a registry that cannot be enumerated. |
 | `runfree sessions` | List active sessions plus interrupted or unverified recovery evidence for this project. The CONTAINER TTY column reports each session's heartbeat: `attached, served until <aliveUntil>`, or `attached, NOT served since <lastHeartbeatAt> (heartbeat retrying)`. It also compares the proxy's session files with this project's records, without changing either: a session whose owning host process can be proved neither alive nor dead is named, with `runfree destroy --force` as the remedy, and session files no record claims are named with `runfree up` as the remedy. |
-| `runfree resume` | Pick and resume interrupted Claude, Codex, or Pi work for the current project. |
+| `runfree resume` | Pick and resume interrupted Claude, Codex, Pi, or Antigravity CLI work for the current project. |
 | `runfree resume --list` / `--json` | Inspect the current project's bounded recovery inventory offline without contacting Docker. |
 | `runfree resume --all` | Include interrupted work from every Runfree project; composes with `--list` or `--json`. |
 | `runfree resume --agent <agent>` | Include only one agent ID such as `claude`, `codex`, or `pi`; repeat the option to select a union. |
@@ -144,7 +145,7 @@ saves a conversation only after the first message, and `/clear` or `/resume`
 moves the tab to another conversation. A Claude row whose conversation Claude
 never saved is listed only by `--list`, and resuming it by ID is refused.
 
-`runfree claude`, `runfree codex`, and `runfree pi` always start a fresh
+`runfree claude`, `runfree codex`, `runfree pi`, and `runfree antigravity` always start a fresh
 session; resuming happens only through `runfree resume`. See [Interrupted
 Session Recovery](architecture.md#interrupted-session-recovery).
 
@@ -962,8 +963,8 @@ providers. An entry records its definition digest, revision, selection, and
 resolved hosts/request/token/OAuth semantics in `.runfree/network-policy.json`;
 network authority is not stored in `runfree.json`. Built-in agent launches
 review their required credentialless operational service before starting:
-`agent-claude` and `agent-codex` cover native login/model traffic; `agent-pi`
-covers read-only model-catalog access. These are separate from credential-bearing
+`agent-claude`, `agent-codex`, and `agent-antigravity` cover native
+login/model traffic; `agent-pi` covers read-only model-catalog access. These are separate from credential-bearing
 API-key services. Pi model-provider access remains explicit. Non-interactive
 launches refuse a missing operational service and name the
 `runfree service enable <id>` command to run first.
@@ -980,6 +981,7 @@ runfree service enable apple-ads --from-source apple-ads-jwt --param client-id=S
 runfree service explain agent-codex
 runfree service explain agent-claude
 runfree service explain agent-pi
+runfree service explain agent-antigravity
 runfree service disable github
 runfree service explain github
 runfree service diff
