@@ -87,7 +87,7 @@ describe("B2 legacy domains", () => {
   });
 
   test("refuses a blank group name", () => {
-    expect(issuesOf({ domains: { "  ": ["a.com"] } })).toContain("legacy domain group names must be non-empty");
+    expect(issuesOf({ domains: { "  ": ["a.com"] } })).toEqual(["legacy domain group names must be non-empty"]);
   });
 
   test("reports the hostname helper's issue for a wildcard array entry", () => {
