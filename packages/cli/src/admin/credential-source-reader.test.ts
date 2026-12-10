@@ -403,17 +403,23 @@ describe("providers of a watch run at a terminal", () => {
   });
 
   // A provider that prompts (`op` asking on /dev/tty) needs the controlling
-  // terminal, which a provider in a new session does not have. Needs a pty:
-  // util-linux `script`, as on the Linux CI host.
-  const utilLinuxScript = /util-linux/.test(childProcess.spawnSync("script", ["--version"], { encoding: "utf8" }).stdout ?? "");
-  test.skipIf(!utilLinuxScript)("can open the controlling terminal only when the watch keeps them in its group", () => {
+  // terminal, which a provider in a new session does not have; 1Password also
+  // ties an app approval to it. Needs a pty: util-linux `script` (Linux) or
+  // BSD `script` (macOS).
+  const scriptKind = ((): "util-linux" | "bsd" | undefined => {
+    if (process.platform === "darwin") return fs.existsSync("/usr/bin/script") ? "bsd" : undefined;
+    return /util-linux/.test(childProcess.spawnSync("script", ["--version"], { encoding: "utf8" }).stdout ?? "") ? "util-linux" : undefined;
+  })();
+  test.skipIf(scriptKind === undefined)("can open the controlling terminal only when the watch keeps them in its group", () => {
     const readerUrl = new URL("./credential-source-reader.ts", import.meta.url).href;
     const cancellationUrl = new URL("./credential-cancellation.ts", import.meta.url).href;
+    const connectionUrl = new URL("./onepassword-connection.ts", import.meta.url).href;
     const provider = script("tty-probe", "if (exec 3</dev/tty) 2>/dev/null; then echo tty-ok; else echo no-tty; fi");
     const probe = path.join(tmp, "probe.mts");
     fs.writeFileSync(probe, `
-import { runOwnedProvider } from ${JSON.stringify(readerUrl)};
+import { readCredentialSource, runOwnedProvider } from ${JSON.stringify(readerUrl)};
 import { createCredentialLifetime, hasControllingTerminal } from ${JSON.stringify(cancellationUrl)};
+import { APP_LOGIN } from ${JSON.stringify(connectionUrl)};
 const result: Record<string, unknown> = { watchHasTerminal: hasControllingTerminal() };
 for (const providerGroup of ["terminal", "own"] as const) {
   const lifetime = createCredentialLifetime({ signals: [], providerGroup });
@@ -421,14 +427,36 @@ for (const providerGroup of ["terminal", "own"] as const) {
   result[providerGroup] = run.kind === "exited" ? run.stdout.trim() : run.kind;
   await lifetime.close();
 }
+// A session's watcher: real reads through the source reader.
+const env = { PATH: process.env.PATH ?? "/usr/bin:/bin" };
+const reads = {
+  sessionAppRead: { kind: "1password", read: { executable: ${JSON.stringify(provider)}, ref: "op://A/b/c", env, cwd: ${JSON.stringify(tmp)}, timeoutMs: 10_000, quiet: true, login: APP_LOGIN } },
+  sessionCommandSource: { kind: "command", invocation: { executable: ${JSON.stringify(provider)}, args: [], cwd: ${JSON.stringify(tmp)}, env, timeoutMs: 10_000, commandName: "tty-probe" } },
+} as const;
+for (const [name, plan] of Object.entries(reads)) {
+  const lifetime = createCredentialLifetime({ signals: [], providerGroup: "1password-app" });
+  const read = await readCredentialSource({ tokenName: "probe", fingerprint: "f".repeat(64), plan } as never, lifetime);
+  result[name] = read.kind === "success" ? read.value : read.kind;
+  await lifetime.close();
+}
 console.log("RESULT " + JSON.stringify(result));
 `);
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
     const command = [process.execPath, "--import", "tsx", probe].map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(" ");
-    const run = childProcess.spawnSync("script", ["-qec", command, "/dev/null"], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
-    const line = run.stdout.split(/\r?\n/).find((entry) => entry.startsWith("RESULT "));
-    expect(line, `${run.stdout}${run.stderr}`).toBeDefined();
-    expect(JSON.parse((line as string).slice("RESULT ".length))).toEqual({ watchHasTerminal: true, terminal: "tty-ok", own: "no-tty" });
+    const args = scriptKind === "bsd" ? ["-q", "/dev/null", "/bin/sh", "-c", command] : ["-qec", command, "/dev/null"];
+    const run = childProcess.spawnSync("script", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+    // BSD `script` may echo `^D` before the line.
+    const result = /RESULT (\{.*\})/.exec(run.stdout)?.[1];
+    expect(result, `${run.stdout}${run.stderr}`).toBeDefined();
+    // A session's watcher keeps the terminal for 1Password app reads only, so
+    // no other provider can read the terminal an attached agent session owns.
+    expect(JSON.parse(result as string)).toEqual({
+      watchHasTerminal: true,
+      terminal: "tty-ok",
+      own: "no-tty",
+      sessionAppRead: "tty-ok",
+      sessionCommandSource: "no-tty",
+    });
   }, 60_000);
 });
 

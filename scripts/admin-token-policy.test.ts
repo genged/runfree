@@ -6683,8 +6683,11 @@ describe("credential watcher cancellation (F08)", () => {
     const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
     const read = await waitForProviderStart(op, parent.watcherPid, "read", "GitHub");
     // The parent stays alive and keeps the pipe open (a host shutdown or a
-    // user signalling the group).
-    process.kill(-parent.watcherPid, "SIGTERM");
+    // user signalling the session's group). The watcher shares its parent's
+    // group, so the signal reaches the provider and the watcher together; the
+    // provider gets it first, the harder order.
+    process.kill(read.pid, "SIGTERM");
+    process.kill(parent.watcherPid, "SIGTERM");
     const cleanup = await settleAfterCancellation(parent.watcherPid, [read.pid]);
     parent.send("exit");
 

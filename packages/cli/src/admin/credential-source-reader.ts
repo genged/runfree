@@ -55,6 +55,8 @@ export type OwnedProviderBounds = Readonly<{ graceMs: number; joinMs: number }>;
 export const OWNED_PROVIDER_BOUNDS: OwnedProviderBounds = Object.freeze({ graceMs: 2_000, joinMs: 1_000 });
 
 export type OwnedProviderOptions = Readonly<{
+  /** A 1Password desktop-app read: under `1password-app` it keeps the terminal. */
+  onePasswordApp?: boolean;
   cwd?: string;
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
@@ -72,9 +74,9 @@ export type OwnedProviderRun =
  * owns: the group is what a cancellation, a timeout or an overflow ends, so a
  * descendant holding the output pipe cannot outlive the bound. A run ended by
  * the host never reports the provider's own result, even one that arrived
- * between the stop and the kill. A watch at a terminal keeps the provider in
- * its own foreground group instead (`CredentialLifetime.providerGroup`), and
- * then ends only the provider process.
+ * between the stop and the kill. A provider that keeps the watch's terminal
+ * (`CredentialLifetime.providerGroup`) stays in the watch's group instead, and
+ * then only the provider process is ended.
  */
 export function runOwnedProvider(
   command: string,
@@ -83,6 +85,8 @@ export function runOwnedProvider(
   lifetime: CredentialLifetime,
   bounds: OwnedProviderBounds = OWNED_PROVIDER_BOUNDS,
 ): Promise<OwnedProviderRun> {
+  const keepsTerminal = lifetime.providerGroup === "terminal"
+    || (lifetime.providerGroup === "1password-app" && options.onePasswordApp === true);
   return lifetime.own(new Promise<OwnedProviderRun>((resolve) => {
     if (lifetime.signal.aborted) {
       resolve({ kind: "cancelled" });
@@ -93,7 +97,7 @@ export function runOwnedProvider(
       child = childProcess.spawn(command, [...args], {
         cwd: options.cwd,
         env: options.env,
-        detached: process.platform !== "win32" && lifetime.providerGroup === "own",
+        detached: process.platform !== "win32" && !keepsTerminal,
         shell: false,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
@@ -127,7 +131,7 @@ export function runOwnedProvider(
     const signalGroup = (signal: NodeJS.Signals): void => {
       if (child.pid === undefined) return;
       try {
-        process.kill(process.platform === "win32" || lifetime.providerGroup === "terminal" ? child.pid : -child.pid, signal);
+        process.kill(process.platform === "win32" || keepsTerminal ? child.pid : -child.pid, signal);
       } catch {
         // The group is already gone.
       }
@@ -237,7 +241,13 @@ async function readOnePasswordOwned(read: OnePasswordRead, lifetime: CredentialL
     token = keychainReadStep(read.login.sourceName, keychainExit);
     lifetime.assertActive();
   }
-  const options: OwnedProviderOptions = { cwd: read.cwd, env: opExecutionEnv(read, token), timeoutMs: read.timeoutMs, maxBytes: PROVIDER_OUTPUT_MAX_BYTES };
+  const options: OwnedProviderOptions = {
+    onePasswordApp: read.login.kind === "app",
+    cwd: read.cwd,
+    env: opExecutionEnv(read, token),
+    timeoutMs: read.timeoutMs,
+    maxBytes: PROVIDER_OUTPUT_MAX_BYTES,
+  };
   const readExit = scrubOnePasswordExit(await ownedProviderExit(read.executable, onePasswordReadArgs(read), options, lifetime), token);
   const step = onePasswordReadStep(read, readExit);
   if (step.kind === "value") return step.value;

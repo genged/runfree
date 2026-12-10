@@ -3853,6 +3853,52 @@ describe("runtime recovery", () => {
 });
 
 describe("token auto refresh invocation", () => {
+  // 1Password ties an app approval to the terminal session. A watcher started
+  // in a new session has no controlling terminal, so each of its `op` reads
+  // asks again. Needs a pty: util-linux `script` (Linux) or BSD `script` (macOS).
+  const scriptKind = ((): "util-linux" | "bsd" | undefined => {
+    if (process.platform === "darwin") return fs.existsSync("/usr/bin/script") ? "bsd" : undefined;
+    return /util-linux/.test(childProcess.spawnSync("script", ["--version"], { encoding: "utf8" }).stdout ?? "") ? "util-linux" : undefined;
+  })();
+  test.skipIf(scriptKind === undefined)("starts an interactive watcher with the session's controlling terminal, a headless one without", () => {
+    const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-watch-tty-"));
+    try {
+      const runtimeUrl = new URL("./runtime.ts", import.meta.url).href;
+      const probe = path.join(probeDir, "probe.mts");
+      fs.writeFileSync(probe, `
+import childProcess from "node:child_process";
+import { buildTokenAutoRefreshSpawnPlan } from ${JSON.stringify(runtimeUrl)};
+const planFor = (unattended: boolean) => buildTokenAutoRefreshSpawnPlan({
+  base: { command: "/bin/sh", args: [] },
+  context: { projectRoot: ${JSON.stringify(probeDir)}, env: {} } as never,
+  parentPid: process.pid,
+  unattended,
+});
+const ttyProbe = "if (exec 3</dev/tty) 2>/dev/null; then echo tty-ok; else echo no-tty; fi";
+const run = (unattended: boolean) => new Promise<string>((resolve) => {
+  const child = childProcess.spawn("/bin/sh", ["-c", ttyProbe], { ...planFor(unattended).options, stdio: ["ignore", "pipe", "ignore"] });
+  let out = "";
+  child.stdout?.on("data", (chunk) => { out += String(chunk); });
+  child.on("close", () => resolve(out.trim()));
+});
+console.log("RESULT " + JSON.stringify({ interactive: await run(false), unattended: await run(true) }));
+`);
+      const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "..", "..");
+      const quote = (part: string): string => `'${part.replaceAll("'", "'\\''")}'`;
+      const command = [process.execPath, "--import", "tsx", probe].map(quote).join(" ");
+      const args = scriptKind === "bsd" ? ["-q", "/dev/null", "/bin/sh", "-c", command] : ["-qec", command, "/dev/null"];
+      const run = childProcess.spawnSync("script", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+      // BSD `script` may echo `^D` before the line.
+      const result = /RESULT (\{.*\})/.exec(run.stdout)?.[1];
+      expect(result, `${run.stdout}${run.stderr}`).toBeDefined();
+      // A headless run survives its terminal's SIGHUP, so its watcher runs in a
+      // new session; this also shows the probe can tell the two apart.
+      expect(JSON.parse(result as string)).toEqual({ interactive: "tty-ok", unattended: "no-tty" });
+    } finally {
+      fs.rmSync(probeDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   test("uses the current source script when running through node or tsx", () => {
     const invocation = resolveRunfreeSelfInvocation({
       argv: ["/usr/bin/node", "/repo/packages/cli/src/cli.ts", "claude"],
@@ -3898,7 +3944,7 @@ describe("token auto refresh invocation", () => {
     });
   });
 
-  test("detaches from terminal and delays the first automatic refresh", () => {
+  test("delays the first automatic refresh", () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
 
@@ -3923,7 +3969,6 @@ describe("token auto refresh invocation", () => {
       "--quiet",
       "--delay-first-sync",
     ]);
-    expect(plan.options.detached).toBe(process.platform !== "win32");
     expect(plan.options.stdio).toEqual(["ignore", "ignore", "ignore", "pipe"]);
     expect(plan.options.env).toMatchObject({
       OP_SERVICE_ACCOUNT_TOKEN: "op-token",

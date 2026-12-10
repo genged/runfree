@@ -92,6 +92,7 @@ import {
   hasControllingTerminal,
   settleHostSignals,
   spawnParentAlive,
+  watchProviderGroup,
 } from "./credential-cancellation.ts";
 import { type CredentialReadInput } from "./credential-source-reader.ts";
 import {
@@ -509,9 +510,7 @@ async function syncTokensWatch(options: { cacheSourceSecrets?: boolean; delayFir
   const lifetime = createCredentialLifetime({
     lifetimeFd,
     parentAlive: tokenSyncWatchParentPidAlive,
-    // A session's watcher is detached and has no terminal; a watch run by
-    // hand at one keeps its providers able to prompt there.
-    providerGroup: lifetimeFd === undefined && hasControllingTerminal() ? "terminal" : "own",
+    providerGroup: watchProviderGroup({ hasTerminal: hasControllingTerminal(), sessionWatcher: lifetimeFd !== undefined }),
   });
   // A session's watcher logs only problems, so a watcher that never ran a
   // pass would leave its log empty. One line at each end shows it ran.
@@ -556,7 +555,7 @@ async function watchCredentialSources(
     // The launch reused saved credentials without re-reading their sources
     // (launch plan D4), so the watcher owes one source-truth pass now — before
     // the "no refresh intervals" exit below, which would otherwise skip it for
-    // manual sources forever. It runs detached and cannot prompt, so every
+    // manual sources forever. Nobody may be at the terminal to answer, so every
     // resolution failure keeps the held value (bounded), and only config-level
     // changes delete.
     let firstPass: TokenSyncRuntimeSnapshot | undefined;

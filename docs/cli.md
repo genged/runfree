@@ -961,6 +961,13 @@ when it clears, not on every retry. The watcher that a session starts also
 logs one line when it starts and one when it stops, with the reason it
 stopped. Apart from those two lines, it logs only problems.
 
+The watcher that an interactive session starts reads 1Password through the
+desktop app in the session's terminal. 1Password ties an app approval to the
+terminal, so these reads use the approval you gave at launch. 1Password asks
+again only after its own limits: 10 minutes without a read, or 12 hours. The
+watcher starts every other source without the terminal, so no source can
+prompt in the agent's screen.
+
 The CLI selects a destination by host and header only. When a credential
 already has a destination on that host and header with a different scope
 (path prefix or protocol), `credential add` and `credential link` refuse
