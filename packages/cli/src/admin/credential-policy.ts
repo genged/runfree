@@ -73,7 +73,7 @@ import {
   type WatchTokenPreparation,
   withTokenStoreLock,
 } from "./admin-core.ts";
-import { runfreeError } from "../warnings.ts";
+import { runfreeError, timestampsEnabled } from "../warnings.ts";
 import { remedy } from "../remedies.ts";
 import { TokenResolutionError } from "../token-resolution.ts";
 import { assertKeychainPlatform, ConnectionSetupError, KEYCHAIN_LOCKED, KEYCHAIN_UNLOCK_FIX } from "./keychain-login.ts";
@@ -491,6 +491,7 @@ async function runUnrefusedWatchPass(options: WatchPassOptions, lifetime: Creden
   const second = await lockedWatchPass(options, lifetime, followUp.reads, undefined);
   return {
     ...second,
+    failedMessages: { ...sync.failedMessages, ...second.failedMessages },
     failed: [...new Set([...sync.failed, ...second.failed])],
     stale: [...new Set([...sync.stale, ...second.stale])],
   };
@@ -514,7 +515,7 @@ async function syncTokensWatch(options: { cacheSourceSecrets?: boolean; delayFir
   });
   // A session's watcher logs only problems, so a watcher that never ran a
   // pass would leave its log empty. One line at each end shows it ran.
-  if (options.quiet) console.error(`credential sync watch started (pid ${process.pid}, parent ${process.ppid})`);
+  if (options.quiet) watchLog(`credential sync watch started (pid ${process.pid}, parent ${process.ppid})`);
   let failed = false;
   // Before `close()`, which stops an active lifetime with a cause of its own.
   let cause: CredentialStopCause | undefined;
@@ -529,7 +530,7 @@ async function syncTokensWatch(options: { cacheSourceSecrets?: boolean; delayFir
     cause = lifetime.stopCause();
     // Joins every provider the watch started before the process may exit.
     await lifetime.close();
-    if (options.quiet) console.error(`credential sync watch stopped: ${cause ?? (failed ? "failed" : "finished")}`);
+    if (options.quiet) watchLog(`credential sync watch stopped: ${cause ?? (failed ? "failed" : "finished")}`);
   }
   if (cause === "SIGINT" || cause === "SIGTERM" || cause === "SIGHUP") process.exitCode = WATCH_SIGNAL_EXIT_CODES[cause];
 }
@@ -563,12 +564,11 @@ async function watchCredentialSources(
       const sync = await runWatchPass({ ...passOptions, mode: "source-truth", keepLastGoodOnAnyResolutionFailure: true }, lifetime);
       refusals.passed();
       firstPass = { runtimeState: sync.runtimeState, storeGeneration: sync.storeGeneration };
-      const problems = [...sync.failed, ...sync.stale];
-      if (options.quiet && problems.length > 0) console.error(`credential sync watch failed for: ${problems.join(", ")}`);
+      if (options.quiet) logWatchPassProblems(sync);
     } catch (error) {
       if (error instanceof CredentialCancellationError) throw error;
       if (error instanceof WatchPassRefusedError) refusals.refused(error.refusal);
-      else console.error(`credential sync watch first source-truth pass failed: ${error instanceof Error ? error.message : String(error)}`);
+      else watchLog(`credential sync watch first source-truth pass failed: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (!(await sleepUntilNextTokenSync({ ...options, resolutionLedger }, lifetime, firstPass))) return;
   } else if (options.delayFirstSync && !(await sleepUntilNextTokenSync({ ...options, resolutionLedger }, lifetime))) return;
@@ -582,8 +582,7 @@ async function watchCredentialSources(
       const sync = await runWatchPass(passOptions, lifetime, snapshot);
       refusals.passed();
       snapshot = { runtimeState: sync.runtimeState, storeGeneration: sync.storeGeneration };
-      const problems = [...sync.failed, ...sync.stale];
-      if (options.quiet && problems.length > 0) console.error(`credential sync watch failed for: ${problems.join(", ")}`);
+      if (options.quiet) logWatchPassProblems(sync);
     } catch (error) {
       if (error instanceof CredentialCancellationError) throw error;
       // The watcher is the session's only token reconciler: a thrown sync —
@@ -594,7 +593,7 @@ async function watchCredentialSources(
       // A refusal repeats every retry until its cause is fixed: it is logged
       // once per reason, not once per retry. The retry cadence is unchanged.
       if (error instanceof WatchPassRefusedError) refusals.refused(error.refusal);
-      else console.error(`credential sync watch iteration failed: ${error instanceof Error ? error.message : String(error)}`);
+      else watchLog(`credential sync watch iteration failed: ${error instanceof Error ? error.message : String(error)}`);
     }
     iterations += 1;
     if (maxIterations !== undefined && iterations >= maxIterations) return;
@@ -606,16 +605,36 @@ async function watchCredentialSources(
   }
 }
 
+/**
+ * One watcher log line. A session's watcher writes to a log file, so its
+ * lines carry the time under the shared timestamp policy (on when stderr is
+ * not a terminal).
+ */
+function watchLog(line: string): void {
+  console.error(timestampsEnabled({ env: childEnv() }) ? `${new Date().toISOString()} ${line}` : line);
+}
+
+/**
+ * One line per failed or stale credential, with the reason `credential status`
+ * also shows, so the log tells which failure repeats and how often.
+ */
+function logWatchPassProblems(sync: Pick<TokenSyncResult, "failed" | "stale" | "failedMessages">): void {
+  for (const tokenName of [...new Set([...sync.failed, ...sync.stale])]) {
+    const message = sync.failedMessages[tokenName]?.replace(/\s*\n\s*/g, " ");
+    watchLog(`credential sync watch failed for ${tokenName}${message ? `: ${message}` : ""}`);
+  }
+}
+
 /** Logs a refusal once per change of reason, and once when a pass works again. */
 function watchRefusalReporter(): Readonly<{ refused: (refusal: string) => void; passed: () => void }> {
   let current: string | undefined;
   return {
     refused: (refusal) => {
-      if (refusal !== current) console.error(`credential sync watch refused: ${refusal}`);
+      if (refusal !== current) watchLog(`credential sync watch refused: ${refusal}`);
       current = refusal;
     },
     passed: () => {
-      if (current !== undefined) console.error("credential sync watch resumed: the runtime validates again");
+      if (current !== undefined) watchLog("credential sync watch resumed: the runtime validates again");
       current = undefined;
     },
   };

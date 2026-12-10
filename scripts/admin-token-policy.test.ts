@@ -325,6 +325,13 @@ function readSourceRegistry(): unknown {
 
 type TokenStatusRecordForTest = { message: string; ok: boolean; source?: string; state?: string; heldValueResolvedAt?: string; cause?: string; expiresAt?: string; syncedAt?: string };
 
+// A watcher log line starts with its ISO time when stderr is not a terminal.
+const WATCH_LOG_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z /;
+
+function unstampWatchLine(line: string): string {
+  return line.replace(WATCH_LOG_STAMP, "");
+}
+
 function readTokenStatus(): Record<string, TokenStatusRecordForTest> {
   return JSON.parse(fs.readFileSync(path.join(home, ".local/state/runfree/token-sync-status.json"), "utf8")) as Record<string, TokenStatusRecordForTest>;
 }
@@ -4014,8 +4021,8 @@ describe("convergent proxy token store", () => {
       };
       return { fakeDocker, heldAt, opLogPath, watch };
     }
-    const refusalLines = (stderr: string) => stderr.split("\n").filter((line) => line.startsWith("credential sync watch refused: "));
-    const recoveryLines = (stderr: string) => stderr.split("\n").filter((line) => line.startsWith("credential sync watch resumed"));
+    const refusalLines = (stderr: string) => stderr.split("\n").map(unstampWatchLine).filter((line) => line.startsWith("credential sync watch refused: "));
+    const recoveryLines = (stderr: string) => stderr.split("\n").map(unstampWatchLine).filter((line) => line.startsWith("credential sync watch resumed"));
 
     test("a refused watcher pass logs its cause once, marks due tokens stale, and logs its recovery once", async () => {
       const fixture = await refusedWatchFixture({ due: true });
@@ -5656,6 +5663,31 @@ describe("convergent proxy token store", () => {
     }
   });
 
+  test("a quiet watch logs each failed credential with its time and reason", async () => {
+    writeGithubOnePasswordFixture();
+    writeTokenConfig({ github: { source: "env", env: "GITHUB_TOKEN", refreshEverySeconds: 60 } });
+    const fakeDocker = installTokenSyncDockerFake();
+
+    const env: Record<string, string | undefined> = {
+      FAKE_DOCKER_LOG: fakeDocker.dockerLog,
+      GITHUB_TOKEN: undefined,
+      PATH: `${fakeDocker.fakeBin}${path.delimiter}${process.env.PATH ?? ""}`,
+      RUNFREE_LOG_TIMESTAMPS: "1",
+      RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "1",
+      RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "0",
+    };
+    const watch = await runAdmin(() => credentialSyncIntent({ verbose: false, watch: true, quiet: true, delayFirstSync: false, cacheSourceSecrets: true }), env);
+
+    expect(watch.status, watch.stderr).toBe(0);
+    const failures = watch.stderr.split("\n").filter((line) => line.includes("credential sync watch failed for"));
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatch(WATCH_LOG_STAMP);
+    // The same reason `credential status` records for the token.
+    const reason = readTokenStatus().github?.message;
+    expect(reason).toBeTruthy();
+    expect(unstampWatchLine(failures[0] ?? "")).toBe(`credential sync watch failed for github: ${reason}`);
+  });
+
   test("a transient store-generation read failure keeps the watch scheduled instead of stopping it", async () => {
     writeGithubOnePasswordFixture();
     writeTokenConfig({ github: { source: "env", env: "GITHUB_TOKEN" } });
@@ -6574,9 +6606,14 @@ describe("credential watcher cancellation (F08)", () => {
   }, 60_000);
 
   // The session's watcher writes its stderr here (`--quiet`).
-  function watcherLogLines(): string[] {
+  function rawWatcherLogLines(): string[] {
     const logPath = path.join(adminProjectInfoForTokenSync().paths.stateDir, "token-auto-refresh.log");
     return fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8").split("\n").filter(Boolean) : [];
+  }
+
+  // The log lines without their timestamps.
+  function watcherLogLines(): string[] {
+    return rawWatcherLogLines().map(unstampWatchLine);
   }
 
   // A watcher that never ran a pass left an empty log. A quiet watch logs
@@ -6598,6 +6635,8 @@ describe("credential watcher cancellation (F08)", () => {
         `credential sync watch started (pid ${parent.watcherPid}, parent ${parentPid})`,
         "credential sync watch stopped: finished",
       ]);
+      // The log file is not a terminal, so every line carries its time.
+      for (const line of rawWatcherLogLines()) expect(line).toMatch(WATCH_LOG_STAMP);
     }, 60_000);
   }
 
