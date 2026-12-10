@@ -6,6 +6,7 @@
 
 import type { ArgumentsCamelCase, Argv } from "yargs";
 
+import { BUILTIN_AGENT_DESCRIPTORS } from "../agents.ts";
 import { resolveDefaultAgentName } from "../config.ts";
 import { CliError } from "../errors.ts";
 import { nodeRuntimeIO, runAgentCommand } from "../runtime.ts";
@@ -200,9 +201,7 @@ function registerDefaultCommand(
 // the task-oriented help handled before yargs.
 export const EMITTED_COMMAND_ROOTS: readonly string[] = [
   ...COMMAND_MODULES.map((module) => module.name),
-  "claude",
-  "codex",
-  "pi",
+  ...BUILTIN_AGENT_DESCRIPTORS.map((descriptor) => descriptor.id),
   "help",
 ];
 
@@ -216,7 +215,7 @@ export async function parseEmittedCommandArgs(context: RunfreeCommandContext, ar
   const root = args[0];
   if (root === undefined) throw new CliError("emitted command has no command word");
   if (root === "help") return;
-  if (root === "claude" || root === "codex" || root === "pi") return;
+  if (BUILTIN_AGENT_DESCRIPTORS.some((descriptor) => descriptor.id === root)) return;
   if (!COMMAND_MODULES.some((module) => module.name === root)) {
     throw new CliError(`unknown command: ${root}`);
   }

@@ -58,6 +58,7 @@ Start or attach:
   runfree claude [--quiet]
   runfree codex [--quiet]
   runfree pi [--quiet]
+  runfree antigravity [--quiet]
   runfree shell
   runfree up [--verbose]
 
@@ -279,7 +280,7 @@ export function printFullReference(): void {
   console.log(`runfree - installable sandboxed agent workspace CLI
 
 Usage:
-  runfree [--workspace <project-dir>] [claude|codex|pi]
+  runfree [--workspace <project-dir>] [claude|codex|pi|antigravity]
   runfree [--workspace <project-dir>] <command> [args...]
 
 Global options:
@@ -306,6 +307,7 @@ Agent runtime:
   runfree claude [--quiet]        Start/reuse the sandbox and run the configured Claude agent
   runfree codex [--quiet]         Start/reuse the sandbox and run the configured Codex agent
   runfree pi [--quiet]            Start/reuse the sandbox and run the configured Pi agent
+  runfree antigravity [--quiet]   Start/reuse the sandbox and run the configured Antigravity CLI agent
                                   --quiet suppresses the session-end blocked-host summary
   runfree shell                   Start/reuse the sandbox and open zsh
   runfree run <agent> --prompt-file <file> [--timeout <duration>] [--accept-denied-writes]

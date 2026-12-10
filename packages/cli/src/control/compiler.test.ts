@@ -193,6 +193,25 @@ describe("desired policy compiler: service hostRules overlay", () => {
     expect(compiled.provenance.requests["api.example.com"]).toBe("service:api");
   });
 
+  test("agent-antigravity and google-ads cannot compile together: both claim oauth2.googleapis.com", () => {
+    // google-ads mediates POST /token there; agy's own login refresh must not
+    // be swapped for a handle. Service mutation compiles before it writes,
+    // so this refusal lands before any policy file changes.
+    const antigravity = registryService("agent-antigravity");
+    const googleAds = registryService("google-ads");
+    if (!antigravity || !googleAds) throw new Error("curated service missing");
+    const project: DesiredNetworkPolicyJson = {
+      version: 3,
+      hosts: [],
+      services: {
+        "agent-antigravity": desiredServiceEntry(antigravity),
+        "google-ads": desiredServiceEntry(googleAds),
+      },
+    };
+    expect(() => compileDesiredPolicies({ project, local: { version: 2, hosts: [] } }))
+      .toThrow(/request rule oauth2\.googleapis\.com conflicts between service:(agent-antigravity|google-ads) and service:(agent-antigravity|google-ads)/);
+  });
+
   test("a second service's setting on a host the first service rules is an ownership conflict", () => {
     const first: DesiredServiceEntry = {
       revision: 1,

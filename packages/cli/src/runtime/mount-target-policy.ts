@@ -16,6 +16,8 @@ export const AGENT_HOME_TARGETS = {
   claudeJson: "/home/agent/.claude.json",
   codexHome: "/home/agent/.codex",
   piAgentDir: "/home/agent/.pi/agent",
+  antigravityGeminiDir: "/home/agent/.gemini",
+  antigravityConfigDir: "/home/agent/.config/antigravity",
   gitConfig: "/home/agent/.gitconfig",
 } as const;
 

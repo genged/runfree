@@ -10,6 +10,9 @@
     },
     "pi": {
       "command": "pi"
+    },
+    "antigravity": {
+      "command": "agy --dangerously-skip-permissions"
     }
   },
   "runtime": {

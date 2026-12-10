@@ -237,7 +237,7 @@ describe("public launch through session admission", () => {
       preparedRuntime: preparedRuntime(),
       io,
       agentName: "aider",
-    })).rejects.toThrow(/built-in agents \(claude, codex, pi\), not aider.*runfree shell/su);
+    })).rejects.toThrow(/built-in agents \(claude, codex, pi, antigravity\), not aider.*runfree shell/su);
 
     expect(mocks.createDriver).not.toHaveBeenCalled();
     // The refusal happened before lock acquisition, so the lock is untouched.
