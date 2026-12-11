@@ -476,7 +476,7 @@ describe("admin MCP runtime preparation", () => {
       },
     });
     expect((await runAdmin(() =>
-      mcpRulesIntent({ agent: parseMcpAgent("claude"), server: "posthog", source: parseMcpSource("user"), write: "ask" }))).status).toBe(0);
+      mcpRulesIntent({ agent: parseMcpAgent("claude"), server: "posthog", source: parseMcpSource("user"), write: "allow" }))).status).toBe(0);
 
     const list = await runAdmin(() => mcpListIntent({ json: false }));
     const explain = await runAdmin(() => mcpExplainIntent({
@@ -488,12 +488,12 @@ describe("admin MCP runtime preparation", () => {
 
     expect(list.status, list.stderr).toBe(0);
     expect(list.stdout).toContain("MCP POLICY");
-    expect(list.stdout).toContain("tools=ask");
+    expect(list.stdout).toContain("tools=allow");
     expect(explain.status, explain.stderr).toBe(0);
     expect(explain.stdout).toContain("endpoint: mcp.posthog.com/mcp");
     expect(explain.stdout).toContain("server id: claude:user:posthog");
-    expect(explain.stdout).toContain("MCP tool default: ask");
-    expect(explain.stdout).toContain("change: runfree mcp rules claude posthog --source user --write ask");
+    expect(explain.stdout).toContain("MCP tool default: allow");
+    expect(explain.stdout).toContain("change: runfree mcp rules claude posthog --source user --write allow");
   });
 
   test("changed project MCP approval is not reused", async () => {

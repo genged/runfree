@@ -709,9 +709,15 @@ describe("fenced project destroy", () => {
   });
 
   test("--force ends live sessions through the same fenced sequence", () => {
-    const { input, stateDir } = harness({ force: true, nowEpochMs: DURING_LEASE_MS });
-    writeRecord(stateDir, attachedRecord());
+    const { input, stateDir, calls, composeDownCalls } = harness({ force: true, nowEpochMs: DURING_LEASE_MS });
+    // This process owns the record inside its lease, so the session is live:
+    // the same record refuses plain destroy (see "refuses to end a live
+    // session without --force"). Destroy removes the session's container; it
+    // never signals the owning host process.
+    writeRecord(stateDir, attachedRecord({}, { hostPid: process.pid }));
     expect(runFencedProjectDestroy(input)).toBe(0);
+    expect(calls.some((call) => call[1] === "container" && call[2] === "rm" && call.at(-1) === SESSION_CONTAINER_ID)).toBe(true);
+    expect(composeDownCalls).toHaveLength(1);
     expect(enumerateSessionContainerRecordsV2(stateDir, SESSION_TEST_PROJECT).records).toEqual([]);
   });
 

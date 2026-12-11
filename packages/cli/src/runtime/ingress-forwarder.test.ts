@@ -91,6 +91,10 @@ describe("ingress forwarder run arguments", () => {
       "-e",
       "INGRESS_TARGET=runfree-x-agent-1",
     ]));
+    // Flag/value pairs: arrayContaining alone would accept the value detached
+    // from its flag.
+    expect(args[args.indexOf("--security-opt") + 1]).toBe("no-new-privileges:true");
+    expect(args[args.indexOf("--pids-limit") + 1]).toBe("64");
     // Loopback-only publication, never 0.0.0.0.
     expect(args.join(" ")).not.toContain("0.0.0.0:");
     // The socat shape is the last argument and binds the host-facing interface.

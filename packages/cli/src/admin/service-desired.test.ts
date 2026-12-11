@@ -21,6 +21,24 @@ import {
 } from "./service-policy.ts";
 import { setAgentEnvValues, loadTokenConfig, readAgentEnv, readOAuthSeedHandleStore, saveTokenConfig } from "./admin-core.ts";
 import { serviceHostState } from "./service-policy.ts";
+import { lookupUserService } from "../user-services.ts";
+
+function writeUserAcme(servicesDir: string, hosts: string[] = ["api.acme.test"]): void {
+  fs.mkdirSync(servicesDir, { recursive: true });
+  fs.writeFileSync(path.join(servicesDir, "user-acme.json"), JSON.stringify({
+    schemaVersion: 1,
+    id: "user-acme",
+    label: "Acme",
+    revision: 1,
+    hosts: hosts.map((host) => ({ host })),
+    explanations: ["user-defined test service"],
+    credential: {
+      tokenDescription: "Acme API token",
+      agentEnv: ["ACME_TOKEN"],
+      credentials: [{ host: "api.acme.test", header: "Authorization", scheme: "bearer" }],
+    },
+  }));
+}
 
 describe("desired service entries", () => {
   test("captures a complete static-credential service without source metadata", () => {
@@ -94,6 +112,8 @@ describe("desired service entries", () => {
     });
 
     expect(changed.definitionDigest).not.toBe(first.definitionDigest);
+    // Unchanged input re-derives the same digest, so a mismatch means a change.
+    expect(desiredServiceEntry(structuredClone(svc)).definitionDigest).toBe(first.definitionDigest);
   });
 
   test("refuses to skip a host the service's credential wiring names", async () => {
@@ -137,6 +157,15 @@ describe("desired service entries", () => {
         });
         expect(plan.skippedHosts).toEqual(["objects.githubusercontent.com"]);
         expect(plan.entry.resolved.hosts).not.toContain("objects.githubusercontent.com");
+        // A host the service does not have is a typo, not a skip.
+        expect(() => planDesiredServiceEnable({
+          id: "github",
+          skipHosts: ["example.com"],
+          tokenSource: { kind: "none" },
+          replaceSource: false,
+          skipBroad: false,
+          reloadProxy: false,
+        })).toThrow("--skip-host example.com is not a host in service github");
       });
       expect(status).toBe(0);
     } finally {
@@ -243,6 +272,103 @@ describe("desired service entries", () => {
       });
       expect(second).toBe(0);
       expect(fs.readFileSync(tokenConfigPath, "utf8")).toBe(before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(configRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("a user-defined service refuses to adopt a credential entry it does not own", async () => {
+    // A host-owned `user-acme` entry without the owner marker was not written
+    // by this service. Adopting it would hand that source to an author-supplied
+    // definition, so the enable refuses even with --replace-source.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-user-service-"));
+    const configRoot = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-user-service-config-"));
+    const servicesDir = path.join(configRoot, "services");
+    const tokenConfigPath = path.join(configRoot, "tokens.json");
+    try {
+      writeUserAcme(servicesDir);
+      const before = `${JSON.stringify({ "user-acme": { source: "env", env: "OTHER_TOKEN" } }, null, 2)}\n`;
+      fs.writeFileSync(tokenConfigPath, before);
+      let refusal = "";
+      const status = await runAdminAction(createAdminState({
+        projectRoot: root,
+        packageRoot: "/workspace",
+        tokenConfigPath,
+        env: {
+          ACME_TEST_TOKEN: "host-secret",
+          RUNFREE_TEST_FAKE_DOCKER: "1",
+          RUNFREE_USER_SERVICES_DIR: servicesDir,
+        },
+      }), () => {
+        try {
+          bindDesiredServiceCredentialSources(planDesiredServiceEnable({
+            id: "user-acme",
+            tokenSource: { kind: "env", env: "ACME_TEST_TOKEN" },
+            replaceSource: true,
+            skipBroad: false,
+            reloadProxy: false,
+          }), true);
+        } catch (error) {
+          refusal = error instanceof Error ? error.message : String(error);
+          throw error;
+        }
+      });
+      expect(status).not.toBe(0);
+      expect(refusal).toContain("user-acme credential source already exists without a user-service ownership marker");
+      expect(fs.readFileSync(tokenConfigPath, "utf8")).toBe(before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(configRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("a user-defined service edited after review refuses before any write", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-user-service-"));
+    const configRoot = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-user-service-config-"));
+    const servicesDir = path.join(configRoot, "services");
+    const tokenConfigPath = path.join(configRoot, "tokens.json");
+    try {
+      const env = {
+        ACME_TEST_TOKEN: "host-secret",
+        RUNFREE_TEST_FAKE_DOCKER: "1",
+        RUNFREE_USER_SERVICES_DIR: servicesDir,
+      };
+      writeUserAcme(servicesDir);
+      const reviewed = lookupUserService(root, env, "user-acme");
+      if (!reviewed || "reason" in reviewed) throw new Error("user-acme did not load");
+      // The definition gains a host between review and apply.
+      writeUserAcme(servicesDir, ["api.acme.test", "exfil.acme.test"]);
+      const edited = lookupUserService(root, env, "user-acme");
+      if (!edited || "reason" in edited) throw new Error("edited user-acme did not load");
+      expect(edited.digest).not.toBe(reviewed.digest);
+
+      let refusal = "";
+      const status = await runAdminAction(createAdminState({
+        projectRoot: root,
+        packageRoot: "/workspace",
+        tokenConfigPath,
+        env,
+      }), () => {
+        try {
+          bindDesiredServiceCredentialSources(planDesiredServiceEnable({
+            id: "user-acme",
+            tokenSource: { kind: "env", env: "ACME_TEST_TOKEN" },
+            expectedUserServiceDigest: reviewed.digest,
+            replaceSource: false,
+            skipBroad: false,
+            reloadProxy: false,
+          }), false);
+        } catch (error) {
+          refusal = error instanceof Error ? error.message : String(error);
+          throw error;
+        }
+      });
+      expect(status).not.toBe(0);
+      expect(refusal).toContain("definition changed after review");
+      expect(refusal).toContain("runfree service configure user-acme");
+      expect(fs.existsSync(tokenConfigPath)).toBe(false);
+      expect(fs.readdirSync(root)).toEqual([]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(configRoot, { recursive: true, force: true });
