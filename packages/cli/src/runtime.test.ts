@@ -8647,66 +8647,22 @@ describe("runtime command flow", () => {
   test("up validates the runtime topology before syncing proxy-managed tokens", async () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
-    const projectName = composeProjectName(projectRoot);
     const io = createRuntimeIO({
       admin: async (args) => args[0] === "token" ? 31 : 0,
       capture: (command, args) => {
-        if (command === "docker" && args[0] === "info") return captureResult(0);
-        if (command === "docker" && args[0] === "inspect" && args.includes(FAKE_PROXY_CONTAINER_ID) && !args.includes("--format")) {
-          return captureResult(0, JSON.stringify([
-            {
-              Id: FAKE_AGENT_CONTAINER_ID,
-              HostConfig: { CapAdd: null, CapDrop: ["NET_ADMIN", "NET_RAW"], NetworkMode: `${projectName}_agent_internal`, PortBindings: {} },
-              NetworkSettings: { Ports: {}, Networks: { [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.agentIp } } },
-            },
-            {
-              Id: FAKE_PROXY_CONTAINER_ID,
-              HostConfig: { NetworkMode: `${projectName}_agent_internal`, PortBindings: {} },
-              NetworkSettings: {
-                Ports: { "8080/tcp": null },
-                Networks: {
-                  [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.proxyIp },
-                  [`${projectName}_proxy_egress`]: { IPAddress: fixedNetwork.proxyEgressIp },
-                },
-              },
-            },
-          ]));
+        // The agent-position deny-probe batch: probe 0 (direct TCP egress)
+        // connects, every other probe is denied.
+        const text = args.join(" ");
+        if (command === "docker" && args[0] === "run" && args.includes("io.runfree.helper-purpose=deny-probe")
+          && text.includes("RUNFREE_DENY_PROBE")) {
+          const probes = [...text.matchAll(/runfree_pid_(\d+)=\$!/g)].length;
+          return captureResult(0, `${Array.from({ length: probes }, (_, index) => `RUNFREE_DENY_PROBE ${index} exit=${index === 0 ? 0 : 1}`).join("\n")}\n`);
         }
-        if (command === "docker" && args[0] === "network" && args[1] === "inspect") {
-          if (args.includes(`${projectName}_proxy_egress`)) {
-            return captureResult(0, JSON.stringify([{
-              Name: `${projectName}_proxy_egress`,
-              Internal: false,
-              EnableIPv6: false,
-              IPAM: { Config: [{ Subnet: fixedNetwork.proxyEgressSubnet, Gateway: fixedNetwork.proxyEgressGateway }] },
-              Containers: {
-                [FAKE_PROXY_CONTAINER_ID]: { Name: `${projectName}-proxy-1` },
-              },
-            }]));
-          }
-          return captureResult(0, JSON.stringify([{
-            Name: `${projectName}_agent_internal`,
-            Internal: true,
-            EnableIPv6: false,
-            Options: { "com.docker.network.bridge.inhibit_ipv4": "true" },
-            IPAM: { Config: [{ Subnet: fixedNetwork.subnet }] },
-            Containers: {
-              [FAKE_AGENT_CONTAINER_ID]: { Name: `${projectName}-agent-1` },
-              [FAKE_PROXY_CONTAINER_ID]: { Name: `${projectName}-proxy-1` },
-            },
-          }]));
-        }
-        if (command === "docker"
-          && args[0] === "exec"
-          && args.includes(FAKE_AGENT_CONTAINER_ID)
-          && args.join(" ").includes("/dev/tcp/1.1.1.1/443")) {
-          return captureResult(0, "direct TCP egress unexpectedly connected\n");
-        }
-        return captureResult(0);
+        return undefined;
       },
     });
 
-    const status = await up( {
+    const status = await up({
       projectRoot,
       project,
       runtimeRoot: path.join(tmp, "runtime"),
@@ -8716,7 +8672,10 @@ describe("runtime command flow", () => {
 
     expect(status).toBe(1);
     flushWarnings();
-    expect(vi.mocked(console.error).mock.calls.flat().join("\n")).toContain("runtime topology validation failed");
+    const warningText = vi.mocked(console.error).mock.calls.flat().join("\n");
+    expect(warningText).toContain("agent-position direct TCP egress unexpectedly succeeded");
+    // Refused for its own reason, not because the fixture could not be read.
+    expect(warningText).not.toContain("could not inspect runtime containers");
     expect(io.calls.some((call) => call.command === "docker" && call.args.includes("down"))).toBe(false);
     expect(io.calls.filter((call) => call.method === "admin").map((call) => call.args)).toEqual([["prepare"]]);
   });
@@ -9078,48 +9037,24 @@ describe("runtime command flow", () => {
   test("up rejects proxy NET_RAW capability before syncing tokens", async () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
-    const projectName = composeProjectName(projectRoot);
     const io = createRuntimeIO({
       admin: async (args) => args[0] === "token" ? 31 : 0,
-      capture: (command, args) => {
+      capture: (command, args, fallback) => {
         if (command === "docker" && args[0] === "inspect" && args.includes(FAKE_PROXY_CONTAINER_ID) && !args.includes("--format")) {
-          return captureResult(0, JSON.stringify([
-            {
-              Id: FAKE_AGENT_CONTAINER_ID,
-              Config: { User: "1000:1000" },
-              HostConfig: {
-                CapAdd: null,
-                CapDrop: ["NET_ADMIN", "NET_RAW"],
-                NetworkMode: `${projectName}_agent_internal`,
-                PortBindings: {},
-                SecurityOpt: ["no-new-privileges:true"],
-              },
-              NetworkSettings: { Ports: {}, Networks: { [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.agentIp } } },
-            },
-            {
-              Id: FAKE_PROXY_CONTAINER_ID,
-              HostConfig: {
-                CapAdd: ["NET_ADMIN", "NET_RAW"],
-                CapDrop: null,
-                NetworkMode: `${projectName}_agent_internal`,
-                PortBindings: {},
-                SecurityOpt: ["no-new-privileges:true"],
-              },
-              NetworkSettings: {
-                Ports: { "8080/tcp": null },
-                Networks: {
-                  [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.proxyIp },
-                  [`${projectName}_proxy_egress`]: { IPAddress: fixedNetwork.proxyEgressIp },
-                },
-              },
-            },
-          ]));
+          // Start from the default fake's current inspect, so only the one
+          // field under test differs from a valid runtime.
+          const containers = JSON.parse(fallback().stdout) as Array<{ Id: string; HostConfig: Record<string, unknown>; NetworkSettings: Record<string, unknown> }>;
+          const proxy = containers.find((container) => container.Id === FAKE_PROXY_CONTAINER_ID);
+          if (!proxy) throw new Error("default inspect fixture lost the proxy");
+          // Still drops NET_RAW, so only the added capability is wrong.
+          proxy.HostConfig.CapAdd = ["NET_ADMIN", "NET_RAW"];
+          return captureResult(0, JSON.stringify(containers));
         }
         return undefined;
       },
     });
 
-    const status = await up( {
+    const status = await up({
       projectRoot,
       project,
       runtimeRoot: path.join(tmp, "runtime"),
@@ -9128,6 +9063,11 @@ describe("runtime command flow", () => {
     }, io, false, {});
 
     expect(status).toBe(1);
+    flushWarnings();
+    const warningText = vi.mocked(console.error).mock.calls.flat().join("\n");
+    expect(warningText).toContain("proxy must not add NET_RAW");
+    // Refused for its own reason, not because the fixture could not be read.
+    expect(warningText).not.toContain("could not inspect runtime containers");
     expect(io.calls.some((call) => call.command === "docker" && call.args.includes("down"))).toBe(false);
     expect(io.calls.filter((call) => call.method === "admin").map((call) => call.args)).toEqual([["prepare"]]);
   });
@@ -9136,37 +9076,24 @@ describe("runtime command flow", () => {
   test("up rejects published runtime host ports before syncing proxy-managed tokens", async () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
-    const projectName = composeProjectName(projectRoot);
     const io = createRuntimeIO({
-      capture: (command, args) => {
+      admin: async (args) => args[0] === "token" ? 31 : 0,
+      capture: (command, args, fallback) => {
         if (command === "docker" && args[0] === "inspect" && args.includes(FAKE_PROXY_CONTAINER_ID) && !args.includes("--format")) {
-          return captureResult(0, JSON.stringify([
-            {
-              Id: FAKE_AGENT_CONTAINER_ID,
-              HostConfig: { CapAdd: null, CapDrop: ["NET_ADMIN", "NET_RAW"], NetworkMode: `${projectName}_agent_internal`, PortBindings: {} },
-              NetworkSettings: { Ports: {}, Networks: { [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.agentIp } } },
-            },
-            {
-              Id: FAKE_PROXY_CONTAINER_ID,
-              HostConfig: {
-                NetworkMode: `${projectName}_agent_internal`,
-                PortBindings: { "8080/tcp": [{ HostIp: "0.0.0.0", HostPort: "8080" }] },
-              },
-              NetworkSettings: {
-                Ports: { "8080/tcp": [{ HostIp: "0.0.0.0", HostPort: "8080" }] },
-                Networks: {
-                  [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.proxyIp },
-                  [`${projectName}_proxy_egress`]: { IPAddress: fixedNetwork.proxyEgressIp },
-                },
-              },
-            },
-          ]));
+          // Start from the default fake's current inspect, so only the one
+          // field under test differs from a valid runtime.
+          const containers = JSON.parse(fallback().stdout) as Array<{ Id: string; HostConfig: Record<string, unknown>; NetworkSettings: Record<string, unknown> }>;
+          const proxy = containers.find((container) => container.Id === FAKE_PROXY_CONTAINER_ID);
+          if (!proxy) throw new Error("default inspect fixture lost the proxy");
+          proxy.HostConfig.PortBindings = { "8080/tcp": [{ HostIp: "0.0.0.0", HostPort: "8080" }] };
+          proxy.NetworkSettings.Ports = { "8080/tcp": [{ HostIp: "0.0.0.0", HostPort: "8080" }] };
+          return captureResult(0, JSON.stringify(containers));
         }
-        return captureResult(0);
+        return undefined;
       },
     });
 
-    const status = await up( {
+    const status = await up({
       projectRoot,
       project,
       runtimeRoot: path.join(tmp, "runtime"),
@@ -9175,6 +9102,11 @@ describe("runtime command flow", () => {
     }, io, false, {});
 
     expect(status).toBe(1);
+    flushWarnings();
+    const warningText = vi.mocked(console.error).mock.calls.flat().join("\n");
+    expect(warningText).toContain("proxy must not publish host ports");
+    // Refused for its own reason, not because the fixture could not be read.
+    expect(warningText).not.toContain("could not inspect runtime containers");
     expect(io.calls.some((call) => call.command === "docker" && call.args.includes("down"))).toBe(false);
     expect(io.calls.filter((call) => call.method === "admin").map((call) => call.args)).toEqual([["prepare"]]);
   });
