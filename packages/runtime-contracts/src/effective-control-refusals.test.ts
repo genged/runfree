@@ -5,7 +5,6 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { validateNetworkPolicy } from "./network-policy.ts";
 import {
   EFFECTIVE_CONTROL_COMPILER_VERSION,
   effectiveProxyRootFromEnv,
@@ -16,6 +15,10 @@ const ONE_MIB = 1024 * 1024;
 const CONTROL_GENERATION = `sha256:${"a".repeat(64)}`;
 const HEX_A = "a".repeat(64);
 const HEX_B = "b".repeat(64);
+// Policy generation of { hosts: ["api.example.com"] }. Pinned so fixtures call no
+// production code beyond the two loaders under test; a load that succeeds
+// proves the loader still derives this same value.
+const FIXTURE_POLICY_GENERATION = "sha256:a43df5d8477a717aa32747510846b871b5a51376de77deecd03244b00ffdf934";
 
 function digest(source: string): string {
   return `sha256:${crypto.createHash("sha256").update(source).digest("hex")}`;
@@ -61,7 +64,7 @@ describe("effective proxy control refusals", () => {
       schemaVersion: 1,
       compilerVersion: EFFECTIVE_CONTROL_COMPILER_VERSION,
       controlGeneration: CONTROL_GENERATION,
-      policyGeneration: validateNetworkPolicy(JSON.parse(networkSource)).generation,
+      policyGeneration: FIXTURE_POLICY_GENERATION,
       files: {
         "network-policy.json": digest(networkSource),
         "oauth-mediation-policy.json": digest(oauthSource),
