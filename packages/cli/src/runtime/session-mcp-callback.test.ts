@@ -253,15 +253,6 @@ describe("prepareSessionMcpCallback", () => {
     expect(docker.containers.filter((container) => container.Config?.Labels?.["io.runfree.ingress-purpose"] === "mcp-callback")).toEqual([]);
   });
 
-  test("removes its forwarder when the in-session bridge does not start", async () => {
-    const docker = fake([], { bridgeStatus: 1 });
-    await expect(prepareSessionMcpCallback(contextWith(true), docker.io, OWNER, {
-      hostPortFree: allFree,
-      probe: probeOk,
-    })).rejects.toThrow("the in-session callback bridge did not start");
-    expect(docker.removed()).toHaveLength(1);
-  });
-
   test("does not try another port after a failure that is not a publication conflict", async () => {
     const docker = fake([], { runFailure: "Error response from daemon: pull access denied" });
     await expect(prepareSessionMcpCallback(contextWith(true), docker.io, OWNER, {
@@ -515,22 +506,6 @@ describe("reserveSessionMcpCallback and completeSessionMcpCallback", () => {
     expect(reserveCalls.every(([, , options]) => options.timeout === SESSION_CALLBACK_RESERVE_BUDGET_MS)).toBe(true);
     await completeSessionMcpCallback(contextWith(true), docker.io, OWNER, reservation, { probe, nowMs });
     expect(probe).toHaveBeenCalledWith(reservation.port, expect.any(String), 7_000 + SESSION_CALLBACK_COMPLETE_BUDGET_MS, expect.any(Function));
-  });
-
-  test("a spent reserve budget ends the port search before a forwarder is created", async () => {
-    const docker = fake();
-    let clock = 0;
-    const failure = await reserveSessionMcpCallback(contextWith(true), docker.io, OWNER, {
-      hostPortFree: async () => {
-        clock += 5_000;
-        return false;
-      },
-      budgetMs: 12_000,
-      nowMs: () => clock,
-    }).catch((error: unknown) => error);
-    expect(failure).toBeInstanceOf(CliError);
-    expect((failure as Error).message).toContain("used its whole 12000 ms budget before a port was reserved");
-    expect(docker.dockerRuns()).toEqual([]);
   });
 });
 

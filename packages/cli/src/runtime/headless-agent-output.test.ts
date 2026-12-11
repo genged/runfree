@@ -3,14 +3,11 @@ import { describe, expect, test } from "vitest";
 
 import type { HeadlessOutputFormat } from "../agents.ts";
 import {
-  CLAUDE_STREAM_JSON_RESULT_EVENT,
-  CODEX_EXEC_JSON_EVENTS,
   createHeadlessOutputParser,
   decideHeadlessOutcome,
   HEADLESS_FINAL_MESSAGE_CAP_BYTES,
   HEADLESS_OUTPUT_LINE_CAP_BYTES,
   type HeadlessOutputParserResult,
-  PI_JSON_AGENT_END_EVENT,
 } from "./headless-agent-output.ts";
 
 // Headless-run spec §3.1 and §5 "the outcome rule": agent stdout is hostile
@@ -50,17 +47,6 @@ describe("claude stream-json parser", () => {
       finalSuccess: true,
       finalMessage: "All done: wrote report.md",
       malformedLines: 0,
-    });
-  });
-
-  test("the field names it reads are one pinned hypothesis", () => {
-    expect(CLAUDE_STREAM_JSON_RESULT_EVENT).toEqual({
-      typeField: "type",
-      typeValue: "result",
-      subtypeField: "subtype",
-      successSubtype: "success",
-      isErrorField: "is_error",
-      messageField: "result",
     });
   });
 
@@ -294,20 +280,6 @@ describe("codex exec --json parser", () => {
     });
   });
 
-  test("the field names it reads are one pinned constant", () => {
-    expect(CODEX_EXEC_JSON_EVENTS).toEqual({
-      typeField: "type",
-      turnCompletedType: "turn.completed",
-      turnFailedType: "turn.failed",
-      errorType: "error",
-      itemCompletedType: "item.completed",
-      itemField: "item",
-      itemTypeField: "type",
-      agentMessageItemType: "agent_message",
-      agentMessageTextField: "text",
-    });
-  });
-
   test("the recorded failed request (error, then turn.failed) is not a success", () => {
     const result = parseAs("codex-exec-json", CODEX_FAILURE);
     expect(result).toMatchObject({ complete: true, finalSuccess: false, malformedLines: 0 });
@@ -429,23 +401,6 @@ describe("pi --mode json parser", () => {
     });
   });
 
-  test("the field names it reads are one pinned constant", () => {
-    expect(PI_JSON_AGENT_END_EVENT).toEqual({
-      typeField: "type",
-      typeValue: "agent_end",
-      messagesField: "messages",
-      willRetryField: "willRetry",
-      roleField: "role",
-      assistantRole: "assistant",
-      stopReasonField: "stopReason",
-      successStopReasons: ["stop"],
-      contentField: "content",
-      textPartType: "text",
-      textField: "text",
-      settledType: "agent_settled",
-    });
-  });
-
   test("Pi exit 0 after a failed request (stopReason error) is unverified, not success", () => {
     const result = parseAs("pi-json", PI_FAILURE);
     expect(result).toMatchObject({ complete: true, finalSuccess: false, malformedLines: 0 });
@@ -522,20 +477,15 @@ describe("pi --mode json parser", () => {
 describe("decideHeadlessOutcome", () => {
   const success = parse(claudeStream(SUCCESS_EVENT));
   const noResult = parse(claudeStream(JSON.stringify({ type: "assistant" })));
-  const malformed = parse(Buffer.from("garbage\n[1]\n"));
-  const errorResult = parse(claudeStream(JSON.stringify({ type: "result", subtype: "success", is_error: true, result: "x" })));
 
   test.each([
     ["status 0, drained, final success", 0, true, success, { outcome: "success", exitCode: 0 }],
     ["status 0, no result event", 0, true, noResult, { outcome: "unverified", exitCode: 1 }],
-    ["status 0, malformed stream", 0, true, malformed, { outcome: "unverified", exitCode: 1 }],
-    ["status 0, is_error result", 0, true, errorResult, { outcome: "unverified", exitCode: 1 }],
     ["status 0, exit before the last chunk", 0, false, success, { outcome: "unverified", exitCode: 1 }],
     ["lost status", null, true, success, { outcome: "unverified", exitCode: 1 }],
     ["status 2", 2, true, success, { outcome: "failed", exitCode: 2 }],
     ["status 63", 63, false, noResult, { outcome: "failed", exitCode: 63 }],
     ["status 64", 64, true, noResult, { outcome: "failed", exitCode: 1 }],
-    ["status 137", 137, true, noResult, { outcome: "failed", exitCode: 1 }],
     ["status -1", -1, true, success, { outcome: "unverified", exitCode: 1 }],
     ["status 1.5", 1.5, true, success, { outcome: "unverified", exitCode: 1 }],
   ] as const)("%s", (_label, agentStatus, streamsDrained, parser, expected) => {

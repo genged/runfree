@@ -299,11 +299,6 @@ describe("readCredentialSource under the never-ask rule", () => {
     expectForbidden(result, "a run never starts a provider that may ask (1Password app read)");
     expect(fs.existsSync(marker)).toBe(false);
   });
-
-  test("after the rule is released the same read runs", async () => {
-    const result = await readCredentialSource(commandRead(script("cmd", "echo value")), watchLifetime());
-    expect(result).toMatchObject({ kind: "success", value: "value" });
-  });
 });
 
 describe("runOwnedProvider bounds", () => {

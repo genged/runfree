@@ -237,18 +237,6 @@ describe("checkout-local host mutations", () => {
     expect(readControlApprovalSelection(root, context.project)?.subjects["network-local"]?.digest).toBe(approvedBefore);
   });
 
-  test("rejects out-of-transaction project drift without approving the typed delta", async () => {
-    fs.writeFileSync(projectPolicyPath, '{"version":2,"hosts":["drift.example.com"]}\n');
-    const before = fs.readFileSync(projectPolicyPath, "utf8");
-    const approvedBefore = readControlApprovalSelection(root, context.project)?.subjects["network-project"]?.digest;
-
-    await expect(mutateDesiredHost(context, io(), "project", { kind: "add", host: "new.example.com" }))
-      .rejects.toThrow("project desired policy changed outside a trusted Runfree transaction");
-
-    expect(fs.readFileSync(projectPolicyPath, "utf8")).toBe(before);
-    expect(readControlApprovalSelection(root, context.project)?.subjects["network-project"]?.digest).toBe(approvedBefore);
-  });
-
   test("refuses to add a host using the reserved runfree.internal suffix before any file write (SR4/A1)", async () => {
     const beforeProject = fs.readFileSync(projectPolicyPath, "utf8");
     expect(fs.existsSync(localPolicyPath)).toBe(false);

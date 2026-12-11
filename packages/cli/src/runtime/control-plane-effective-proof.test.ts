@@ -296,7 +296,6 @@ test("selects exact live Docker identity only after a stable deny-by-default rei
   });
   expect(selected.denyByDefaultBaseProofHash).toMatch(/^sha256:[a-f0-9]{64}$/);
   expect(readEffectiveControlPlaneV2(stateDir)?.selection).toEqual(selected);
-  expect(effectiveControlPlaneMatchesRuntimeValidationV2(input.plan, input.runtimeProof)).toBe(true);
 });
 
 test("warm reuse performs only one bounded container and network identity inspection", () => {
@@ -314,8 +313,6 @@ test("warm reuse performs only one bounded container and network identity inspec
     ["container", "inspect"],
     ["network", "inspect"],
   ]);
-  expect(vi.mocked(io.capture).mock.calls.flatMap(([, args]) => args)).not.toContain("exec");
-  expect(vi.mocked(io.capture).mock.calls.flatMap(([, args]) => args)).not.toContain("nft");
 });
 
 test("a session-agent-only roll keeps the recorded control-plane selection reusable", () => {

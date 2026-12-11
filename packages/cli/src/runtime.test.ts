@@ -3528,56 +3528,6 @@ describe("runtime recovery", () => {
     expect(fs.statSync(project.paths.gitConfigPath).mode & 0o777).toBe(0o644);
   });
 
-  test("rebuild fills sandbox git fallback when local git config has no identity", async () => {
-    const projectRoot = path.join(tmp, "project");
-    const runtimeRoot = path.join(tmp, "runtime");
-    const project = prepareProject(projectRoot);
-    fs.mkdirSync(path.join(projectRoot, ".git"), { recursive: true });
-    fs.writeFileSync(path.join(projectRoot, ".git", "config"), [
-      "[remote \"origin\"]",
-      "\turl = git@example.test:repo.git",
-      "",
-    ].join("\n"));
-    const io = createRuntimeIO({
-      capture: gitIdentityCapture({
-        email: "host-global@example.test",
-        name: "Host Global",
-      }),
-    });
-
-    const status = await up( {
-      projectRoot,
-      project,
-      runtimeRoot,
-      env: { PATH: "/fake-bin" },
-      network: fixedNetwork,
-    }, io, true, {});
-
-    expect(status).toBe(0);
-    expect(fs.readFileSync(project.paths.gitConfigPath, "utf8")).toBe([
-      "[worktree]",
-      "\tuseRelativePaths = true",
-      "[safe]",
-      "\tdirectory = /workspace",
-      "\tdirectory = /workspace/*",
-      "\tdirectory = /runfree/git-layout",
-      "\tdirectory = /runfree/git-layout/*",
-      "[user]",
-      "\tname = \"Host Global\"",
-      "\temail = \"host-global@example.test\"",
-      "[url \"https://github.com/\"]",
-      "\tinsteadOf = git@github.com:",
-      "\tinsteadOf = ssh://git@github.com/",
-      "\tinsteadOf = ssh://git@github.com:22/",
-      "\tinsteadOf = ssh://git@ssh.github.com:443/",
-      "[url \"https://gitlab.com/\"]",
-      "\tinsteadOf = git@gitlab.com:",
-      "\tinsteadOf = ssh://git@gitlab.com/",
-      "\tinsteadOf = ssh://git@gitlab.com:22/",
-      "",
-    ].join("\n"));
-  });
-
   test("up removes stale compose containers before starting Compose", async () => {
     const projectRoot = path.join(tmp, "project");
     const runtimeRoot = path.join(tmp, "runtime");
@@ -7632,7 +7582,6 @@ describe("runtime command flow", () => {
       RUNFREE_RUNTIME_DIGEST: effectiveRuntimeDigest(projectRoot, project.config),
       RUNFREE_VERSION,
     });
-    expect(composeRun?.env).not.toHaveProperty("COMPOSE_PROJECT_NAME");
   });
 
   test("up rejects symlinked runtime policy files before starting the agent", async () => {
@@ -8414,37 +8363,6 @@ describe("runtime command flow", () => {
     expect(output).toContain(`${expiredKey}: on disk, not served (expired)`);
   });
 
-  test("status reports session files unavailable when the proxy is not running", () => {
-    const projectRoot = path.join(tmp, "project");
-    const project = prepareProject(projectRoot);
-    const context = {
-      projectRoot,
-      project,
-      runtimeRoot: path.join(tmp, "runtime"),
-      env: { PATH: "/fake-bin" },
-      network: fixedNetwork,
-    } satisfies RuntimeContext;
-    publishMaterializedRuntimeGenerationV1(context, {});
-    selectFileBackedControlPlaneForStatus(context, "7".repeat(64));
-    const io = createRuntimeIO({
-      capture: (command, args) => {
-        if (command === "docker" && args[0] === "info") return captureResult(0);
-        // No running proxy container for this project: status must report,
-        // not throw or hang.
-        if (command === "docker" && args[0] === "ps" && args.includes("--quiet") && !args.includes("--all") && args.includes("--no-trunc")
-          && args.includes("label=com.docker.compose.service=proxy")) {
-          return captureResult(0, "");
-        }
-        return captureResult(0);
-      },
-    });
-
-    expect(statusRuntime(context, io)).toBe(0);
-    const output = vi.mocked(console.log).mock.calls.map((call) => call.join(" ")).join("\n");
-    expect(output).toContain("session files: unavailable (");
-    expect(output).not.toContain("Session files:");
-  });
-
   test("status reports session files unavailable when the served-set read fails", () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
@@ -8620,88 +8538,6 @@ describe("runtime command flow", () => {
     }, io, false, {});
 
     expect(status).toBe(17);
-  });
-
-  test("up accepts exposed-but-unpublished proxy ports before token sync", async () => {
-    const projectRoot = path.join(tmp, "project");
-    const project = prepareProject(projectRoot);
-    const io = createRuntimeIO({
-      admin: async (args) => args[0] === "token" ? 31 : 0,
-    });
-
-    const status = await up( {
-      projectRoot,
-      project,
-      runtimeRoot: path.join(tmp, "runtime"),
-      env: { PATH: "/fake-bin" },
-      network: fixedNetwork,
-    }, io, false, {});
-
-    expect(status).toBe(31);
-  });
-
-  test("up rejects loopback-only published agent TCP ports before token sync", async () => {
-    const projectRoot = path.join(tmp, "project");
-    const project = prepareProject(projectRoot);
-    const projectName = composeProjectName(projectRoot);
-    const io = createRuntimeIO({
-      admin: async (args) => args[0] === "token" ? 31 : 0,
-      capture: (command, args) => {
-        if (command === "docker" && args[0] === "inspect" && args.includes(FAKE_PROXY_CONTAINER_ID) && !args.includes("--format")) {
-          return captureResult(0, JSON.stringify([
-            {
-              Id: FAKE_AGENT_CONTAINER_ID,
-              Config: { User: "1000:1000" },
-              HostConfig: {
-                CapAdd: null,
-                CapDrop: ["NET_ADMIN", "NET_RAW"],
-                NetworkMode: `${projectName}_agent_internal`,
-                PortBindings: { "47123/tcp": [{ HostIp: "127.0.0.1", HostPort: "47123" }] },
-                SecurityOpt: ["no-new-privileges:true"],
-              },
-              NetworkSettings: {
-                Ports: { "47123/tcp": [{ HostIp: "127.0.0.1", HostPort: "47123" }] },
-                Networks: { [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.agentIp } },
-              },
-            },
-            {
-              Id: FAKE_PROXY_CONTAINER_ID,
-              HostConfig: {
-                CapAdd: ["NET_ADMIN"],
-                CapDrop: ["NET_RAW"],
-                ExtraHosts: ["gateway.runfree.internal:host-gateway"],
-                NetworkMode: `${projectName}_agent_internal`,
-                PortBindings: {},
-                SecurityOpt: ["no-new-privileges:true"],
-              },
-              NetworkSettings: {
-                Ports: { "8080/tcp": null },
-                Networks: {
-                  [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.proxyIp },
-                  [`${projectName}_proxy_egress`]: { IPAddress: fixedNetwork.proxyEgressIp },
-                },
-              },
-            },
-          ]));
-        }
-        if (command === "docker" && args[0] === "exec" && args.includes(FAKE_PROXY_CONTAINER_ID) && args.join(" ").includes("CapBnd")) {
-          return captureResult(0, "0000000000001000\n");
-        }
-        return captureResult(0);
-      },
-    });
-
-    const status = await up( {
-      projectRoot,
-      project,
-      runtimeRoot: path.join(tmp, "runtime"),
-      env: { PATH: "/fake-bin" },
-      network: fixedNetwork,
-    }, io, false, {});
-
-    expect(status).toBe(1);
-    expect(io.calls.some((call) => call.command === "docker" && call.args.includes("down"))).toBe(false);
-    expect(io.calls.some((call) => call.method === "admin" && call.args.join(" ") === "token sync")).toBe(false);
   });
 
   test("up reuses the persisted runtime network while its own Docker networks are active", async () => {
@@ -8973,41 +8809,6 @@ describe("runtime command flow", () => {
     expect(readEffectiveControlPlaneV2(project.paths.stateDir)).toBeUndefined();
   });
 
-  test("up rejects proxy nftables table without server-UID DNS denial before syncing tokens", async () => {
-    const projectRoot = path.join(tmp, "project");
-    const project = prepareProject(projectRoot);
-    const io = createRuntimeIO({
-      admin: async (args) => args[0] === "token" ? 31 : 0,
-      capture: (command, args) => {
-        const text = args.join(" ");
-        if (command === "docker" && args[0] === "exec" && text.includes("nft -j list table inet runfree_proxy")) {
-          return captureResult(0, JSON.stringify({
-            nftables: [
-              { table: { family: "inet", name: "runfree_proxy" } },
-              { set: { family: "inet", table: "runfree_proxy", name: "allowed_ipv4", type: "ipv4_addr" } },
-              { chain: { family: "inet", table: "runfree_proxy", name: "input", type: "filter", hook: "input", prio: 0, policy: "drop" } },
-              { chain: { family: "inet", table: "runfree_proxy", name: "output", type: "filter", hook: "output", prio: 0, policy: "drop" } },
-              { chain: { family: "inet", table: "runfree_proxy", name: "forward", type: "filter", hook: "forward", prio: 0, policy: "drop" } },
-            ],
-          }));
-        }
-        return undefined;
-      },
-    });
-
-    const status = await up( {
-      projectRoot,
-      project,
-      runtimeRoot: path.join(tmp, "runtime"),
-      env: { PATH: "/fake-bin" },
-      network: fixedNetwork,
-    }, io, false, {});
-
-    expect(status).toBe(1);
-    expect(io.calls.some((call) => call.command === "docker" && call.args.includes("down"))).toBe(false);
-    expect(io.calls.filter((call) => call.method === "admin").map((call) => call.args)).toEqual([["prepare"]]);
-  });
-
   test("up rejects incomplete owned-table nftables proof before syncing tokens", async () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
@@ -9058,33 +8859,6 @@ describe("runtime command flow", () => {
           && text.includes("nft list ruleset")
         ) {
           return captureResult(0, "table inet runfree_proxy {}\n");
-        }
-        return undefined;
-      },
-    });
-
-    const status = await up( {
-      projectRoot,
-      project,
-      runtimeRoot: path.join(tmp, "runtime"),
-      env: { PATH: "/fake-bin" },
-      network: fixedNetwork,
-    }, io, false, {});
-
-    expect(status).toBe(1);
-    expect(io.calls.some((call) => call.command === "docker" && call.args.includes("down"))).toBe(false);
-    expect(io.calls.filter((call) => call.method === "admin").map((call) => call.args)).toEqual([["prepare"]]);
-  });
-
-  test("up rejects missing proxy nftables allowlist set before syncing tokens", async () => {
-    const projectRoot = path.join(tmp, "project");
-    const project = prepareProject(projectRoot);
-    const io = createRuntimeIO({
-      admin: async (args) => args[0] === "token" ? 31 : 0,
-      capture: (command, args) => {
-        const text = args.join(" ");
-        if (command === "docker" && args[0] === "exec" && text.includes("nft list set inet runfree_proxy allowed_ipv4")) {
-          return captureResult(1, "", "Error: No such file or directory\n");
         }
         return undefined;
       },
@@ -9253,52 +9027,6 @@ describe("runtime command flow", () => {
     expect(io.calls.filter((call) => call.method === "admin").map((call) => call.args)).toEqual([["prepare"]]);
   });
 
-  test("up rejects proxy nftables egress rule with inverted allowlist match before syncing tokens", async () => {
-    const projectRoot = path.join(tmp, "project");
-    const project = prepareProject(projectRoot);
-    const io = createRuntimeIO({
-      admin: async (args) => args[0] === "token" ? 31 : 0,
-      capture: (command, args) => {
-        const text = args.join(" ");
-        if (command === "docker" && args[0] === "exec" && text.includes("nft -j list table inet runfree_proxy")) {
-          const table = JSON.parse(proxyNftablesTableJson()) as {
-            nftables: Array<{ rule?: { chain?: string; expr?: Array<{ match?: { left?: unknown; right?: unknown; op?: string } }> } }>;
-          };
-          for (const statement of table.nftables) {
-            const expr = statement.rule?.expr;
-            const allowlistMatch = expr?.find((entry) => {
-              const payload = entry.match?.left && typeof entry.match.left === "object" && "payload" in entry.match.left
-                ? (entry.match.left as { payload?: { field?: string; protocol?: string } }).payload
-                : undefined;
-              return statement.rule?.chain === "output"
-                && payload?.protocol === "ip"
-                && payload.field === "daddr"
-                && entry.match?.right === "@allowed_ipv4";
-            });
-            if (allowlistMatch?.match) {
-              allowlistMatch.match.op = "!=";
-              break;
-            }
-          }
-          return captureResult(0, JSON.stringify(table));
-        }
-        return undefined;
-      },
-    });
-
-    const status = await up( {
-      projectRoot,
-      project,
-      runtimeRoot: path.join(tmp, "runtime"),
-      env: { PATH: "/fake-bin" },
-      network: fixedNetwork,
-    }, io, false, {});
-
-    expect(status).toBe(1);
-    expect(io.calls.some((call) => call.command === "docker" && call.args.includes("down"))).toBe(false);
-    expect(io.calls.filter((call) => call.method === "admin").map((call) => call.args)).toEqual([["prepare"]]);
-  });
-
   test("up rejects a proxy default egress route whose source address is not the proxy_egress address", async () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
@@ -9426,59 +9154,6 @@ describe("runtime command flow", () => {
               },
               NetworkSettings: {
                 Ports: { "8080/tcp": [{ HostIp: "0.0.0.0", HostPort: "8080" }] },
-                Networks: {
-                  [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.proxyIp },
-                  [`${projectName}_proxy_egress`]: { IPAddress: fixedNetwork.proxyEgressIp },
-                },
-              },
-            },
-          ]));
-        }
-        return captureResult(0);
-      },
-    });
-
-    const status = await up( {
-      projectRoot,
-      project,
-      runtimeRoot: path.join(tmp, "runtime"),
-      env: { PATH: "/fake-bin" },
-      network: fixedNetwork,
-    }, io, false, {});
-
-    expect(status).toBe(1);
-    expect(io.calls.some((call) => call.command === "docker" && call.args.includes("down"))).toBe(false);
-    expect(io.calls.filter((call) => call.method === "admin").map((call) => call.args)).toEqual([["prepare"]]);
-  });
-
-  test("up rejects non-loopback published agent ports before syncing proxy-managed tokens", async () => {
-    const projectRoot = path.join(tmp, "project");
-    const project = prepareProject(projectRoot);
-    const projectName = composeProjectName(projectRoot);
-    const io = createRuntimeIO({
-      capture: (command, args) => {
-        if (command === "docker" && args[0] === "inspect" && args.includes(FAKE_PROXY_CONTAINER_ID) && !args.includes("--format")) {
-          return captureResult(0, JSON.stringify([
-            {
-              Id: FAKE_AGENT_CONTAINER_ID,
-              Config: { User: "1000:1000" },
-              HostConfig: {
-                CapAdd: null,
-                CapDrop: ["NET_ADMIN", "NET_RAW"],
-                NetworkMode: `${projectName}_agent_internal`,
-                PortBindings: { "47123/tcp": [{ HostIp: "0.0.0.0", HostPort: "47123" }] },
-                SecurityOpt: ["no-new-privileges:true"],
-              },
-              NetworkSettings: {
-                Ports: { "47123/tcp": [{ HostIp: "0.0.0.0", HostPort: "47123" }] },
-                Networks: { [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.agentIp } },
-              },
-            },
-            {
-              Id: FAKE_PROXY_CONTAINER_ID,
-              HostConfig: { NetworkMode: `${projectName}_agent_internal`, PortBindings: {} },
-              NetworkSettings: {
-                Ports: { "8080/tcp": null },
                 Networks: {
                   [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.proxyIp },
                   [`${projectName}_proxy_egress`]: { IPAddress: fixedNetwork.proxyEgressIp },

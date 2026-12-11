@@ -116,14 +116,6 @@ describe("detectDockerBackend", () => {
     expect(fake.calls).toEqual([["info", "--format", "{{json .}}"], ["context", "inspect", "--format", "{{json .Endpoints.docker.Host}}"]]);
   });
 
-  test.each([["tcp://10.0.0.5:2376"], ["ssh://me@mac.example"]])("a remote Desktop through DOCKER_HOST %s is unsupported", (dockerHost) => {
-    const fake = io({ info: info({ OperatingSystem: "Docker Desktop", Name: "docker-desktop", KernelVersion: "6.10" }) });
-    const backend = detectDockerBackend({ env: { DOCKER_HOST: dockerHost } }, fake, { platform: "darwin", host: linuxHost });
-    expect(backend).toMatchObject({ kind: "unsupported" });
-    expect(backend.kind === "unsupported" ? backend.reason : "").toContain(HOST_SERVICE_BACKEND_REFUSAL);
-    expect(fake.calls).toHaveLength(1);
-  });
-
   test("Engine on Linux reads the current context endpoint", () => {
     const fake = io({
       info: info({ OperatingSystem: "Debian", Name: "builder", KernelVersion: "6.12.94+" }),

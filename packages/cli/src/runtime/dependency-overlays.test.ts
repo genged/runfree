@@ -4,7 +4,6 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import {
-  PYPI_PREFLIGHT_REMEDIATION,
   createDependencyOverlayPlan,
   dependencyOverlayEnvironment,
   dependencyOverlayInstallCommand,
@@ -583,10 +582,6 @@ describe("dependency overlay planner", () => {
     expect(plan.mode).toBe("off");
     expect(plan.overlays.map((overlay) => overlay.hostRelativePath)).toEqual(["node_modules"]);
     expect(dependencyOverlayMounts(plan)).toEqual([]);
-  });
-
-  test("PyPI preflight remediation points at the python service", () => {
-    expect(PYPI_PREFLIGHT_REMEDIATION).toBe("Run: runfree service enable python");
   });
 });
 

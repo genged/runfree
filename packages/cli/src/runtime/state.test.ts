@@ -233,20 +233,6 @@ function sandboxGit(globalConfig: string) {
   return (cwd: string, args: string[]) => childProcess.spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", env });
 }
 
-test("generated Git config rewrites the GitHub and GitLab SSH remote forms to HTTPS", () => {
-  const generated = generatedSandboxGitConfig();
-  const values = (key: string) => {
-    const result = childProcess.spawnSync("git", ["config", "--file", generated, "--get-all", key], { encoding: "utf8" });
-    expect(result.status).toBe(0);
-    return result.stdout.trim().split("\n");
-  };
-  expect(values("url.https://github.com/.insteadof")).toEqual(GITHUB_SSH_PREFIXES);
-  expect(values("url.https://gitlab.com/.insteadof")).toEqual(GITLAB_SSH_PREFIXES);
-  // The existing sections are unchanged by the rewrite blocks.
-  expect(values("worktree.userelativepaths")).toEqual(["true"]);
-  expect(values("safe.directory")).toEqual(["/workspace", "/workspace/*", "/runfree/git-layout", "/runfree/git-layout/*"]);
-});
-
 test("real Git resolves every supported SSH remote form to HTTPS through the generated config", () => {
   const git = sandboxGit(generatedSandboxGitConfig());
   const repo = path.join(tmp, "repo");

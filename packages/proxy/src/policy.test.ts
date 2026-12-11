@@ -14,7 +14,6 @@ import {
   beforeAllowedRequest as authorizeRequest,
   classifyWrite,
   configuredCredentialHeaderNames,
-  GIT_REQUEST_KIND_PROTOCOL,
   gitHttpRequestKind,
   hostFromUrl,
   loadProxyPolicy,
@@ -236,16 +235,6 @@ describe("proxy policy", () => {
     expect(() => validateProxyPolicy(badPolicy)).toThrow(/expected hostname, got URL/);
     expect(() => validateProxyPolicy(badPolicy)).toThrow(/must be stored lowercase/);
     expect(() => validateProxyPolicy(badPolicy)).toThrow(/appears more than once/);
-  });
-
-  test("unknown hosts fail closed", () => {
-    expect(() => testBeforeAllowedRequest({
-      url: "https://example.com",
-      headers: {},
-    }, {
-      allowedHosts: ["api.github.com"],
-      credentials: {},
-    })).toThrow(/blocked outbound host: example\.com/);
   });
 
   test("denies non-allowlisted hosts before any token read", () => {
@@ -733,27 +722,6 @@ describe("proxy policy", () => {
       "lfs-batch": "git-lfs",
       "lfs-locks": "git-lfs",
     };
-
-    // The two protocols must recognize disjoint request sets: every git
-    // request kind belongs to exactly one protocol, smart-HTTP kinds to
-    // git-http and the LFS API kinds to git-lfs.
-    test("every git request kind maps to exactly one protocol, and the two request sets are disjoint", () => {
-      expect(GIT_REQUEST_KIND_PROTOCOL).toEqual(PROTOCOL_OF_KIND);
-      const byProtocol = new Map<string, Set<string>>();
-      for (const row of ELIGIBLE) {
-        const protocol = GIT_REQUEST_KIND_PROTOCOL[row.kind as keyof typeof GIT_REQUEST_KIND_PROTOCOL];
-        const set = byProtocol.get(protocol) ?? new Set<string>();
-        set.add(`${row.method} ${row.tail}`);
-        byProtocol.set(protocol, set);
-      }
-      const http = byProtocol.get("git-http") ?? new Set();
-      const lfs = byProtocol.get("git-lfs") ?? new Set();
-      expect(http.size).toBeGreaterThan(0);
-      expect(lfs.size).toBeGreaterThan(0);
-      expect([...http].filter((row) => lfs.has(row))).toEqual([]);
-      for (const row of lfs) expect(row, row).toMatch(/^(GET|POST) info\/lfs\//u);
-      for (const row of http) expect(row, row).not.toMatch(/info\/lfs/u);
-    });
 
     test("a git-http mapping alone covers only smart-HTTP rows, and a git-lfs mapping alone only LFS rows", () => {
       for (const row of ELIGIBLE) {

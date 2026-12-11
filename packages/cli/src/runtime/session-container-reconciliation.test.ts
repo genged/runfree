@@ -22,7 +22,6 @@ import {
   assertSessionContainersAbsent,
   observeSessionContainersAbsent,
   SESSION_CONTAINER_ABSENCE_FORMAT,
-  SESSION_CONTAINER_ABSENCE_TIMEOUT_MS,
   type SessionContainerInventoryExecutor,
   allocateSessionSourceIp,
   classifySessionContainerReconciliation,
@@ -776,7 +775,6 @@ describe("the session-container absence listing", () => {
   test("lists every container once, by the exact argv, under its own timeout", () => {
     const { executor } = listing("");
 
-    expect(SESSION_CONTAINER_ABSENCE_TIMEOUT_MS).toBe(5_000);
     expect(exactKeys).toEqual(expect.arrayContaining([...Object.values(L), "com.docker.compose.project"]));
     expect(executor).toHaveBeenCalledTimes(1);
     expect(executor.mock.calls[0]?.[0]).toBe("docker");

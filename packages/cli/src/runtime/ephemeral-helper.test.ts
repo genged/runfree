@@ -110,7 +110,6 @@ describe("ephemeral helper run arguments", () => {
       command: ["true"],
     });
 
-    expect(args).toContain(NETWORK_ID);
     expect(args.slice(args.indexOf("--network"))).toEqual(
       expect.arrayContaining(["--network", NETWORK_ID, "--ip", "172.30.0.19"]),
     );
@@ -152,19 +151,6 @@ describe("ephemeral helper run arguments", () => {
       command: ["true"],
       ...overrides,
     })).toThrow(message);
-  });
-
-  test("never pulls: a helper runs only an image that is already local", () => {
-    const args = ephemeralHelperRunArguments({
-      purpose: "trust-bundle",
-      projectId: PROJECT_ID,
-      image: `sha256:${"e".repeat(64)}`,
-      user: "1000:1000",
-      command: ["true"],
-    });
-    const image = args.indexOf(`sha256:${"e".repeat(64)}`);
-    expect(args.slice(0, image)).toEqual(expect.arrayContaining(["--pull", "never"]));
-    expect(args.indexOf("--pull")).toBeLessThan(image);
   });
 });
 

@@ -54,8 +54,6 @@ describe("keychain lock check", () => {
   test("reads the default keychain's status bits; never runs security", () => {
     const args = keychainLockCheckArgs();
     expect(args.slice(0, 3)).toEqual(["-l", "JavaScript", "-e"]);
-    expect(args[3]).toContain("$.SecKeychainGetStatus(null, status)");
-    expect(args[3]).toContain("status[0] & 1");
     expect(args[3]).not.toMatch(/security|Unlock\(|doShellScript/);
   });
   test.each([

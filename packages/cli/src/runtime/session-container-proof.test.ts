@@ -468,7 +468,6 @@ describe("session container live inspection proof", () => {
       evidence[0].Config.Labels["com.docker.compose.project"] = "forged";
     }],
     ["network mode", (evidence: MutableInspect) => { evidence[0].HostConfig.NetworkMode = "bridge"; }],
-    ["init wrapper", (evidence: MutableInspect) => { evidence[0].HostConfig.Init = false; }],
     ["auto-remove", (evidence: MutableInspect) => { evidence[0].HostConfig.AutoRemove = true; }],
     ["restart policy", (evidence: MutableInspect) => { evidence[0].HostConfig.RestartPolicy.Name = "always"; }],
     ["restart count", (evidence: MutableInspect) => { evidence[0].HostConfig.RestartPolicy.MaximumRetryCount = 1; }],

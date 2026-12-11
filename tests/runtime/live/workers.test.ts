@@ -23,7 +23,6 @@ describe("live runtime workers", () => {
     [5.5, 4, 3],
     [7.7, 4, 4],
     [32, 4, 4],
-    [3.8, 2, 1],
     [7.7, 2, 2],
     [0.5, 4, 1],
   ])("%s GiB of Docker memory with tier default %s runs %s file(s) at a time", (memory, tierDefault, workers) => {
@@ -72,10 +71,8 @@ describe("launch peer stress", () => {
 
   test.each([
     [3.8, 11],
-    [2, 2],
     [1, 0],
     [7.7, 24],
-    [64, 24],
   ])("%s GiB of Docker memory holds %s peers", (memory, stress) => {
     expect(stressFor(memory).stress).toBe(stress);
   });

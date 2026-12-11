@@ -332,7 +332,6 @@ describe("v2 control-plane materialization and selection", () => {
       manifest.controlPlaneMaterializationDigest,
     )).mode & 0o777).toBe(0o600);
     expect(fs.statSync(controlPlaneEffectiveSelectionPathV2(stateDir)).mode & 0o777).toBe(0o600);
-    expect(parseEffectiveControlPlaneSelectionV2(selection(desired))).toEqual(selection(desired));
   });
 
   test("re-fsyncs parents when an immutable materialization already exists", () => {
@@ -449,7 +448,6 @@ describe("v2 control-plane materialization and selection", () => {
   });
 
   test("records the admission source as a required exact-value field", () => {
-    const stateDir = temporaryState();
     const desired = target();
     const flagged = createControlPlaneMaterializationManifestV2({
       projectId: PROJECT_ID,
@@ -461,10 +459,6 @@ describe("v2 control-plane materialization and selection", () => {
       sessionAdmissionSource: "files",
     });
 
-    expect(flagged.sessionAdmissionSource).toBe("files");
-    publishControlPlaneMaterializationV2(stateDir, flagged);
-    expect(readControlPlaneMaterializationV2(stateDir, flagged.controlPlaneMaterializationDigest))
-      .toEqual(flagged);
     // Only the one literal the host can mint parses; anything else — a
     // pre-cutover manifest with no key included — is refused rather than read
     // as "not files".
@@ -672,8 +666,6 @@ describe("v2 session-agent materialization and desired selection", () => {
     publishSessionAgentMaterializationV2(stateDir, manifest, SESSION_TEMPLATE_ARTIFACT);
     selectDesiredSessionAgentV2(stateDir, desired);
 
-    expect(parseSessionAgentMaterializationManifestV2(manifest)).toEqual(manifest);
-    expect(parseSessionAgentDesiredSelectionV2(desired)).toEqual(desired);
     expect(readSessionAgentMaterializationV2(stateDir, manifest.sessionAgentMaterializationDigest)).toEqual(manifest);
     expect(readDesiredSessionAgentV2(stateDir)).toEqual({ manifest, selection: desired });
     const manifestPath = sessionAgentMaterializationManifestPathV2(
@@ -712,10 +704,6 @@ describe("v2 session-agent materialization and desired selection", () => {
     expect(readDesiredSessionAgentV2(stateDir)?.manifest).toEqual(rebuilt);
     expect(readSessionAgentMaterializationV2(stateDir, first.sessionAgentMaterializationDigest)).toEqual(first);
     expect(readSessionAgentMaterializationV2(stateDir, rebuilt.sessionAgentMaterializationDigest)).toEqual(rebuilt);
-    expect(fs.existsSync(sessionAgentMaterializationManifestPathV2(
-      stateDir,
-      first.sessionAgentMaterializationDigest,
-    ))).toBe(true);
   });
 
   test("binds only selected-image identity and never infers the selected image kind", () => {

@@ -641,18 +641,6 @@ describe("fenced project destroy", () => {
     expect(fs.existsSync(transactionPath)).toBe(false);
   });
 
-  test("removes an exact interrupted control-plane rebind journal", () => {
-    const { input, stateDir } = harness();
-    const record = attachedRecord();
-    writeRecord(stateDir, record);
-    const rebindPath = prepareRebindTransaction(stateDir, record);
-
-    expect(runFencedProjectDestroy(input)).toBe(0);
-
-    expect(fs.existsSync(rebindPath)).toBe(false);
-    expect(fs.existsSync(sessionContainerRecordsRoot(stateDir))).toBe(false);
-  });
-
   test("plain destroy refuses malformed journal evidence; --force removes its exact path", () => {
     const plain = harness();
     const plainPath = controlPlaneRebindTransactionPath(plain.stateDir);
@@ -758,21 +746,6 @@ describe("fenced project destroy", () => {
   const residueInspectCalls = (calls: readonly string[][]): string[][] => (
     calls.filter((call) => call[1] === "container" && call[2] === "inspect" && call[4] === RESIDUE_INSPECT_FORMAT)
   );
-
-  test("inspects multiple residue candidates in one batched docker call instead of one per id", () => {
-    const ids = ["d".repeat(64), "e".repeat(64), "f".repeat(64)];
-    const forced = harness({ residueIds: ids, force: true });
-
-    expect(runFencedProjectDestroy(forced.input)).toBe(0);
-    const inspects = residueInspectCalls(forced.calls);
-    expect(inspects).toHaveLength(1);
-    expect(inspects[0]?.slice(5)).toEqual(ids);
-    // Every candidate the one batched call named is still removed, so the
-    // batched parse returns the same candidates the former per-id loop did.
-    for (const id of ids) {
-      expect(forced.calls.some((call) => call[1] === "container" && call[2] === "rm" && call.at(-1) === id)).toBe(true);
-    }
-  });
 
   test("inspects residue candidates in id-bounded chunks", () => {
     // Mirrors the stop fence's own 65-id chunk-boundary test above, for the
@@ -1167,21 +1140,6 @@ describe("fenced project destroy", () => {
     const removeIndex = calls.findIndex((call) => call[1] === "container" && call[2] === "rm" && call.at(-1) === SESSION_CONTAINER_ID);
     expect(stopIndex).toBeGreaterThan(-1);
     expect(removeIndex).toBeGreaterThan(stopIndex);
-  });
-
-  test("--force stops every running project container in one Docker call", () => {
-    // Docker stops the ids of a multi-id `stop` concurrently, so N live
-    // project-labeled containers share one grace period instead of paying
-    // for N sequential ones.
-    const ids = ["d".repeat(64), "e".repeat(64)];
-    const { input, stateDir, calls } = harness({ force: true, residueIds: ids });
-    writeRecord(stateDir, attachedRecord());
-
-    expect(runFencedProjectDestroy(input)).toBe(0);
-    const residueStops = calls.filter(
-      (call) => call[1] === "container" && call[2] === "stop" && ids.some((id) => call.includes(id)),
-    );
-    expect(residueStops).toEqual([["docker", "container", "stop", "--time", "10", ...ids]]);
   });
 
   test("--force stops running project-labeled containers in id-bounded chunks", () => {

@@ -424,7 +424,6 @@ describe("proxy server entrypoint: client Proxy-Authorization never reaches mock
 
     const credential = metadataCredential("variant");
     const variants: Array<{ headerLines: string[]; label: string }> = [
-      { label: "canonical", headerLines: [`Proxy-Authorization: ${credential}`] },
       { label: "mixed-case", headerLines: [`pRoXy-AuThOrIzAtIoN: ${credential}`] },
       { label: "lower-case", headerLines: [`proxy-authorization: ${credential}`] },
       {

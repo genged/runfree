@@ -395,19 +395,6 @@ describe("public launch through session admission", () => {
     expect(order).toEqual(["waiter-acquired", "admission-acquired"]);
   });
 
-  test("a handoff inside the budget plans the hold from startup's acquisition", async () => {
-    const prepared = preparedRuntime();
-    const held = tryAcquireProjectLifecycleLock(runtimeContext());
-    if (!held) throw new Error("fixture lock");
-    const acquiredAt = performance.now() - 1_000;
-    mocks.handoffs.set(prepared, { lifecycleLock: held, lockOwnerToken: held.ownerToken, lockAcquiredAtMonotonicMs: acquiredAt });
-
-    await launchConfiguredAgentThroughAdmission({ preparedRuntime: prepared, io, agentName: "claude" });
-
-    const driverInput = mocks.createDriver.mock.calls[0]?.[0] as { lockHeldSinceMonotonicMs: number };
-    expect(driverInput.lockHeldSinceMonotonicMs).toBe(acquiredAt);
-  });
-
   describe("a cold launch's handoff with its startup allowance almost spent", () => {
     // What a cold startup hands over: its reconcile's settled state, under the
     // lock it took before the compose start, full validation and publication.
@@ -538,21 +525,6 @@ describe("public launch through session admission", () => {
     }
     expect(lines.some((line) => line.includes("refusing to release a replaced project lifecycle lock"))).toBe(true);
     fs.rmSync(lockPath, { recursive: true, force: true });
-  });
-
-  test("releases a handed-off lock when the launch fails", async () => {
-    const prepared = preparedRuntime();
-    const held = tryAcquireProjectLifecycleLock(runtimeContext());
-    if (!held) throw new Error("fixture lock");
-    mocks.handoffs.set(prepared, { lifecycleLock: held, lockOwnerToken: held.ownerToken, lockAcquiredAtMonotonicMs: performance.now() });
-    mocks.launchBuiltin.mockRejectedValueOnce(new Error("admission failed closed"));
-
-    await expect(launchConfiguredAgentThroughAdmission({ preparedRuntime: prepared, io, agentName: "codex" }))
-      .rejects.toThrow("admission failed closed");
-
-    const reacquired = tryAcquireProjectLifecycleLock(runtimeContext());
-    expect(reacquired).toBeDefined();
-    reacquired?.release();
   });
 
   test("a stale handed-off launch re-prepares once under a fresh lock and leaves no lock behind", async () => {

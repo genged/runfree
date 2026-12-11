@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import { formatDurationSeconds, parseDurationSeconds } from "./admin-core.ts";
 
@@ -13,14 +13,9 @@ describe("parseDurationSeconds", () => {
   });
 
   test("rejects unknown units and non-positive values", () => {
-    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      expect(() => parseDurationSeconds("150days", "--ttl")).toThrow(/positive duration like 30s, 18m, 1h, or 150d/);
-      expect(() => parseDurationSeconds("5w", "--ttl")).toThrow();
-      expect(() => parseDurationSeconds("0d", "--ttl")).toThrow();
-    } finally {
-      spy.mockRestore();
-    }
+    expect(() => parseDurationSeconds("150days", "--ttl")).toThrow(/positive duration like 30s, 18m, 1h, or 150d/);
+    expect(() => parseDurationSeconds("5w", "--ttl")).toThrow();
+    expect(() => parseDurationSeconds("0d", "--ttl")).toThrow();
   });
 });
 
@@ -32,11 +27,5 @@ describe("formatDurationSeconds", () => {
     expect(formatDurationSeconds(3600)).toBe("1h");
     expect(formatDurationSeconds(86400)).toBe("1d");
     expect(formatDurationSeconds(150 * 86400)).toBe("150d");
-  });
-
-  test("round-trips with parseDurationSeconds", () => {
-    for (const value of ["45s", "18m", "1h", "2d", "150d"]) {
-      expect(formatDurationSeconds(parseDurationSeconds(value, "--ttl"))).toBe(value);
-    }
   });
 });

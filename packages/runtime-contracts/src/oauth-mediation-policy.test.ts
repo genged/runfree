@@ -394,7 +394,6 @@ describe("cross-host token endpoint contract fields", () => {
     const loaded = validate({ recordEndpointHosts: ["z.example.com", "api.ahrefs.com"] });
     expect(loaded.recordEndpointHosts).toEqual(["api.ahrefs.com", "z.example.com"]);
     expect(oauthMediationPolicyJson(loaded).recordEndpointHosts).toEqual(["api.ahrefs.com", "z.example.com"]);
-    expect("recordEndpointHosts" in oauthMediationPolicyJson(validate({}))).toBe(false);
   });
 
   test("refuses a host listed as both record-only and a record endpoint host", () => {

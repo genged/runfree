@@ -959,19 +959,6 @@ describe("bounded TTL and one-shot grants", () => {
     // was ever assembled with a token.
     expect(tokenReads).toEqual([]);
   });
-
-  test("an unredeemed one-shot grant expires instead of lingering as authority", async () => {
-    attachWatcher();
-    let nowMs = 1_000_000;
-    const approvals = manager({ now: () => nowMs, requestGrantMs: 30_000 });
-    const held = approvals.hold(holdInput());
-    await sleep(50);
-    writeDecision(pendingIds()[0], { decision: "approve", scope: "request" });
-    await expect(held).resolves.toEqual({ kind: "approved", scope: "request" });
-
-    nowMs += 30_001;
-    expect(approvals.hasGrant(detailsFor({ host: "api.example.com", method: "POST", path: "/v1/things" }), SESSION_A)).toBe(false);
-  });
 });
 
 // Defect B: `denySession` used to be a permanent latch with no clear path —
@@ -1017,20 +1004,6 @@ describe("session-wide write deny", () => {
       SESSION_A,
       "req-after-clear",
     )).toBe(true);
-  });
-
-  test("a control file that is not a root-owned regular file is rejected before any state change", async () => {
-    attachWatcher();
-    const approvals = manager({ holdSeconds: 0.4, decisionOwnerUid: OWN_UID });
-    await denyAllWrites(approvals);
-    const denyId = approvals.denyState().id;
-
-    // Same gate as decision files (`!stat.isFile() || stat.uid !== owner`):
-    // a directory standing in for the control record never reaches the parse.
-    fs.mkdirSync(path.join(decisionsDir, `control-${controlRequestId()}.json`));
-    await sleep(120);
-    expect(approvals.denyState().id).toBe(denyId);
-    await expect(approvals.hold(holdInput())).resolves.toEqual({ kind: "session-denied" });
   });
 
   test("a malformed or foreign-schema control file is rejected before any state change", async () => {

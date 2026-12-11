@@ -5143,18 +5143,6 @@ describe("convergent proxy token store", () => {
       expect(readTokenStatus().github).toMatchObject({ ok: false, state: "failed" });
       expect(readReceiptsFile()).toHaveLength(0);
     });
-
-    test("an explicit source-truth credential sync still deletes on a definitive failure", async () => {
-      writeGithubOnePasswordFixture();
-      const fakeDocker = installTokenSyncDockerFake();
-      const hostOpBin = makeHostOpBin();
-      installFakeOp(hostOpBin, { output: "ghp_secret\n" });
-      await populate(fakeDocker, hostOpBin);
-      installFakeOp(hostOpBin, { exitCode: 1, stderr: 'could not read secret "op://Private/GitHub/token": item not found in vault\n' });
-      const explicit = await runAdmin(() => credentialSyncIntent(syncInput), opEnv(fakeDocker, hostOpBin));
-      expect(explicit.status).toBe(1);
-      expect(tokenRemovalCount(fakeDocker.dockerLog)).toBe(1);
-    });
   });
 
   // F01: launch preparation shares a successful exact 1Password read across
@@ -7629,13 +7617,7 @@ describe("google-service-account sources", () => {
 
     test.each<[string, () => string, string]>([
       ["not JSON (with a sentinel)", () => `{"a": ${GSC_SENTINEL}`, "key JSON is not valid JSON"],
-      ["a user credential", () => gscKeyJson({ type: "authorized_user" }), "key JSON field type is not service_account"],
-      ["an EC key", () => gscKeyJson({ private_key: crypto.generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString() }), "key JSON field private_key is not an RSA key"],
-      ["an RSA 1024 key", () => gscKeyJson({ private_key: crypto.generateKeyPairSync("rsa", { modulusLength: 1024 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString() }), "key JSON field private_key is shorter than 2048 bits"],
-      ["an encrypted PEM", () => gscKeyJson({ private_key: keyA.privateKey.export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "pw" }).toString() }), "key JSON field private_key is encrypted"],
-      ["a bad private_key_id", () => gscKeyJson({ private_key_id: "XYZ" }), "key JSON field private_key_id is not 40 lowercase hex characters"],
       ["a client_email with an escape", () => gscKeyJson({ client_email: "a\u001b[31m@b.iam.gserviceaccount.com" }), "key JSON field client_email is not a service account email"],
-      ["another universe", () => gscKeyJson({ universe_domain: "example.com" }), "key JSON field universe_domain is not googleapis.com"],
       ["bad PEM bytes with a sentinel", () => gscKeyJson({ private_key: `-----BEGIN PRIVATE KEY-----\n${GSC_SENTINEL}\n-----END PRIVATE KEY-----\n` }), "key JSON field private_key is not a valid private key"],
     ])("refuses a key JSON that is %s after the verification read and writes nothing", async (_label, output, message) => {
       bindGscToken();

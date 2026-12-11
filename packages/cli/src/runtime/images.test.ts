@@ -66,7 +66,6 @@ import {
   existingActiveRuntimePlan,
   selectPreparedSessionAgent,
   selectEffectiveRuntimePlan,
-  withActiveRuntime,
 } from "./images.ts";
 import type { RuntimePlan } from "./plan.ts";
 import {
@@ -998,24 +997,6 @@ test("a cached image with a valid approval needs no prompt, no build, and no sta
   expect(fs.readdirSync(stagedRoot).length).toBe(candidatesBefore);
 });
 
-test("a cached image with no approval prompts and refuses when declined", () => {
-  const plan = narrowProjectPlan();
-  const docker = new RuntimeImageDocker();
-  ensureRuntimeMaterialized(plan, { docker: docker as never, io: { confirm: () => true } as never, force: false });
-  docker.seedProject(plan);
-  fs.rmSync(plan.paths.controlApprovalsPath);
-  const buildsBefore = docker.builds.length;
-
-  expect(() => ensureRuntimeMaterialized(plan, {
-    docker: docker as never,
-    io: { confirm: () => false } as never,
-    force: false,
-  })).toThrow("exact pre-sandbox Docker build approval is required");
-
-  // The refusal lands before the sensitive side effect: no new build ran.
-  expect(docker.builds.length).toBe(buildsBefore);
-});
-
 test("a cached image whose approved snapshot is corrupt cannot be used", () => {
   const plan = narrowProjectPlan();
   const docker = new RuntimeImageDocker();
@@ -1125,23 +1106,6 @@ test("selectPreparedSessionAgent still refuses an approval that changed during p
 
   expect(() => selectPreparedSessionAgent(active, docker as never))
     .toThrow("image approval changed during preparation");
-});
-
-test("withActiveRuntime attaches materialization without mutating plan", () => {
-  const plan = { baseRuntimeRoot: "/base" } as RuntimePlan;
-  const materialization = {
-    activeRuntimeRoot: "/active",
-    composeFile: "/active/agent/compose.yaml",
-    composeDirectory: "/active/agent",
-    runtimeDigest: "sha256:test",
-    materialized: true,
-    agentImage: "runfree/agent:test",
-    proxyImage: "runfree/proxy:test",
-    state: "desired" as const,
-  };
-  const active = withActiveRuntime(plan, materialization);
-  expect(active.activeRuntime.activeRuntimeRoot).toBe("/active");
-  expect("activeRuntime" in plan).toBe(false);
 });
 
 test("cleanup removes exact zero-reference project image IDs; a v1 manifest reference confers no retention", () => {

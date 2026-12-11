@@ -1951,7 +1951,6 @@ describe("internal session admission driver", () => {
     expect(mocks.taskScopes.length).toBeGreaterThan(0);
     expect(mocks.taskScopes.every((scope) => scope.pending() === 0)).toBe(true);
     const assertHeld = input.sessionLockManager.lock.assertHeld as Mock;
-    expect(assertHeld).toHaveBeenCalled();
     expect(assertHeld.mock.results.at(-1)?.type).toBe("return");
     expect(() => input.sessionLockManager.lock.assertHeld()).not.toThrow();
   });

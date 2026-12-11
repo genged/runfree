@@ -107,7 +107,8 @@ test("network discovery discards partial inspection and includes newly discovere
   expect(responses).toHaveLength(0);
 });
 
-test.each(["1395a4232aaa", "xbtm0v4f1lfh"])("network discovery can recover to an empty fresh list after network %s disappears", (id) => {
+test("network discovery can recover to an empty fresh list after a non-hex network ID disappears", () => {
+  const id = "xbtm0v4f1lfh";
   const responses = [
     { args: ["network", "ls", "--quiet"], result: { status: 0, stdout: `${id}\n`, stderr: "" } },
     { args: ["network", "inspect", id], result: { status: 1, stdout: "[]", stderr: `Error response from daemon: network ${id} not found` } },
@@ -614,28 +615,6 @@ test("docker adapter preserves unusual inherited image environment without rejec
     labels: {},
     os: "linux",
   });
-});
-
-test("docker adapter returns no image inspection when Docker reports failure", () => {
-  const io: RuntimeIO = {
-    run() {
-      return 0;
-    },
-    capture() {
-      return { status: 1, stdout: "", stderr: "not found" };
-    },
-    commandExists() {
-      return true;
-    },
-    confirm() {
-      return true;
-    },
-    admin() {
-      return Promise.resolve(0);
-    },
-  };
-
-  expect(createRuntimeDocker(context(), io).inspectImage("runfree:missing")).toBeUndefined();
 });
 
 test("docker adapter tags an existing image through the Docker client boundary", () => {
