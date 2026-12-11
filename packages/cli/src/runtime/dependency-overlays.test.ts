@@ -23,10 +23,12 @@ import {
 import { composeProjectName } from "./env.ts";
 import type { EphemeralHelperFence } from "./ephemeral-helper.ts";
 import type { RuntimeContext, RuntimeIO } from "./types.ts";
+import { flushWarnings, pendingWarningsForTest } from "../warnings.ts";
 
 let tmp: string;
 
 beforeEach(() => {
+  flushWarnings();
   tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "runfree-deps-tests-")));
 });
 
@@ -754,11 +756,18 @@ describe("dependency volume ownership without an agent container", () => {
     fs.writeFileSync(path.join(tmp, "package-lock.json"), "{}\n");
     fs.mkdirSync(path.join(tmp, "node_modules"), { recursive: true });
     const plan = createDependencyOverlayPlan(tmp, { mode: "auto" });
-    const { io, docker, context, fenced } = prepFixture(plan, {
+    const { captured, io, docker, context, fenced } = prepFixture(plan, {
       fixResult: () => ({ status: 22, stdout: "", stderr: "not-mountpoint 0\n" }),
     });
 
     expect(ensureDependencyVolumeOwnership(context, io, docker, fenced)).toBe(22);
+    // Index 0 in the helper's stderr maps back to that volume's real target,
+    // not the scratch mountpoint or the generic "dependency volumes" fallback.
+    expect(pendingWarningsForTest().map((event) => event.message)).toEqual([
+      "dependency volume target is not a mount point: /workspaces/project/node_modules",
+    ]);
+    // The write probe never ran after the failed owner fix.
+    expect(captured.filter((args) => args[0] === "run")).toHaveLength(1);
   });
 
   test("missing, duplicated, reordered, or extra prep records fail the launch", () => {
@@ -830,25 +839,15 @@ describe("dependency volume ownership without an agent container", () => {
     fs.writeFileSync(path.join(tmp, "package-lock.json"), "{}\n");
     fs.mkdirSync(path.join(tmp, "node_modules"), { recursive: true });
     const plan = createDependencyOverlayPlan(tmp, { mode: "auto" });
+    // The helper fence is present, so the image check is the only refusal left.
+    const { captured, io, docker, context, fenced } = prepFixture(plan);
+    const withoutImage = { ...context, agentImage: undefined } as unknown as RuntimeContext;
 
-    const io = {
-      capture: () => {
-        throw new Error("no docker invocation may happen without an image");
-      },
-    } as unknown as import("./types.ts").RuntimeIO;
-    const docker = {
-      runningServiceContainerId: () => undefined,
-      serviceContainerId: () => undefined,
-    } as unknown as import("./docker.ts").RuntimeDocker;
-    const context = {
-      projectRoot: tmp,
-      env: {},
-      dependencyOverlayPlan: plan,
-      gitLayoutPlan: { containerProjectRoot: "/workspaces/project" },
-      project: { config: { agents: { default: "claude" } } },
-    } as unknown as import("./types.ts").RuntimeContext;
-
-    expect(ensureDependencyVolumeOwnership(context, io, docker)).toBe(1);
+    expect(ensureDependencyVolumeOwnership(withoutImage, io, docker, fenced)).toBe(1);
+    expect(pendingWarningsForTest().map((event) => event.message)).toEqual([
+      "dependency volume ownership setup failed: no selected agent image is available",
+    ]);
+    expect(captured).toEqual([]);
   });
 });
 

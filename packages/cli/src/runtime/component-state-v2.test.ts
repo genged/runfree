@@ -309,6 +309,32 @@ describe("runtime generation v2 digest contracts", () => {
   });
 });
 
+// Records which paths `fsyncSync` was called on, by mapping each descriptor
+// back to the path `openSync` opened it from, so a test can require the
+// parent-directory fsync rather than any fsync.
+function fsyncedPaths(run: () => void): string[] {
+  const opened = new Map<number, string>();
+  const synced: string[] = [];
+  const originalOpen = fs.openSync.bind(fs);
+  const originalFsync = fs.fsyncSync.bind(fs);
+  const openSpy = vi.spyOn(fs, "openSync").mockImplementation(((target: fs.PathLike, ...rest: unknown[]) => {
+    const descriptor = (originalOpen as (...args: unknown[]) => number)(target, ...rest);
+    opened.set(descriptor, String(target));
+    return descriptor;
+  }) as typeof fs.openSync);
+  const fsyncSpy = vi.spyOn(fs, "fsyncSync").mockImplementation((descriptor: number) => {
+    synced.push(opened.get(descriptor) ?? `fd:${descriptor}`);
+    originalFsync(descriptor);
+  });
+  try {
+    run();
+  } finally {
+    fsyncSpy.mockRestore();
+    openSpy.mockRestore();
+  }
+  return synced;
+}
+
 describe("v2 control-plane materialization and selection", () => {
   test("publishes immutable state and selects exact validated Docker evidence", () => {
     const stateDir = temporaryState();
@@ -339,13 +365,11 @@ describe("v2 control-plane materialization and selection", () => {
     const manifest = materialization();
     publishControlPlaneMaterializationV2(stateDir, manifest);
 
-    const fsyncSpy = vi.spyOn(fs, "fsyncSync");
-    try {
-      publishControlPlaneMaterializationV2(stateDir, manifest);
-      expect(fsyncSpy).toHaveBeenCalled();
-    } finally {
-      fsyncSpy.mockRestore();
-    }
+    const manifestPath = controlPlaneMaterializationManifestPathV2(stateDir, manifest.controlPlaneMaterializationDigest);
+    const synced = fsyncedPaths(() => publishControlPlaneMaterializationV2(stateDir, manifest));
+    // The ancestor chain is fsynced on the way in; the manifest's own parent
+    // directory is fsynced only by the already-exists branch.
+    expect(synced).toContain(path.dirname(manifestPath));
   });
 
   test("clears only the effective live-container selection", () => {
@@ -369,7 +393,6 @@ describe("v2 control-plane materialization and selection", () => {
     selectEffectiveControlPlaneV2(stateDir, selection(desired));
     const selectionPath = controlPlaneEffectiveSelectionPathV2(stateDir);
 
-    const originalFsync = fs.fsyncSync.bind(fs);
     const firstFsync = vi.spyOn(fs, "fsyncSync").mockImplementationOnce(() => {
       throw new Error("simulated selection directory fsync failure");
     });
@@ -380,13 +403,7 @@ describe("v2 control-plane materialization and selection", () => {
     }
     expect(fs.existsSync(selectionPath)).toBe(false);
 
-    const retryFsync = vi.spyOn(fs, "fsyncSync").mockImplementation(originalFsync);
-    try {
-      clearEffectiveControlPlaneV2(stateDir);
-      expect(retryFsync).toHaveBeenCalled();
-    } finally {
-      retryFsync.mockRestore();
-    }
+    expect(fsyncedPaths(() => clearEffectiveControlPlaneV2(stateDir))).toEqual([path.dirname(selectionPath)]);
   });
 
   test("requires a full immutable proxy image ID in materialization and effective selection", () => {
