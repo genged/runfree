@@ -463,9 +463,15 @@ describe("write approval manager", () => {
   test("a wrong-owner decision file is ignored and the hold times out with no grant", async () => {
     attachWatcher();
     const logs: string[] = [];
-    const approvals = manager({ holdSeconds: 0.5, log: (line) => logs.push(line) });
+    // The default 2 s hold leaves many 20 ms polls between the decision write
+    // and the timeout, so the rejection is observed even on a loaded host.
+    const approvals = manager({ log: (line) => logs.push(line) });
     const held = approvals.hold(holdInput());
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    const deadline = Date.now() + 1_000;
+    while (pendingIds().length === 0) {
+      if (Date.now() > deadline) throw new Error("the hold never wrote its pending record");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
     const [id] = pendingIds();
     const decisionFile = path.join(decisionsDir, `${id}.json`);
     // A test process cannot chown a file to another uid, so the real file's

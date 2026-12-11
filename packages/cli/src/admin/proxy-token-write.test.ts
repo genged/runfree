@@ -140,8 +140,9 @@ describe("proxy token write", () => {
     await partialWritten(tokenFile, 9);
 
     writer.kill("SIGTERM");
-    // The shell's `cat` still holds stdin; closing it lets the trapped shell exit.
-    writer.stdin.end();
+    // The rest of the declared bytes still arrive, so the length check would
+    // pass: only the TERM trap (run once `cat` returns) can stop the commit.
+    writer.stdin.end(value.slice(9));
     await exited;
 
     expect(fs.readFileSync(tokenFile, "utf8")).toBe("held-value");
