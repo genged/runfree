@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 
 // Task-local fault injection: a topology digest that fails the way a Compose
 // file with an unclassified interpolation does.
@@ -385,6 +385,7 @@ test("runAdminWithState executes against a prebuilt admin state", async () => {
 
 test("token sync times out a stalled 1Password read with a clear failure", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-admin-op-timeout-"));
+  onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
   const projectRoot = path.join(root, "project");
   const fakeBin = path.join(root, "fake-bin");
   const home = path.join(root, "home");
@@ -436,6 +437,7 @@ test("token sync times out a stalled 1Password read with a clear failure", async
 
 test("token sync can reuse a runtime validation proof from startup", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-admin-prevalidated-"));
+  onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
   const projectRoot = path.join(root, "project");
   const home = path.join(root, "home");
   const stateDir = path.join(root, "state");
@@ -1171,7 +1173,7 @@ test.each([
   ["named-malformed", /sources\.json must be a JSON object$/],
   ["malformed", /"not-json" is not valid JSON$/],
 ] as const)(
-  "prepared credential admission refuses %s before disruption and accepts restored metadata without another source read", async (change, refusal) => {
+  "prepared credential admission refuses %s with its own reason and accepts restored metadata without another source read", async (change, refusal) => {
     const { prepareRuntimeTokenSources, admitPreparedRuntimeTokenSources, clearPreparedRuntimeTokenSources } = await import("./admin-core.ts");
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-prepared-source-drift-"));
     const projectRoot = path.join(root, "project");

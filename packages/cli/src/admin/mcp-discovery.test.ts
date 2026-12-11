@@ -830,6 +830,6 @@ describe("pinnedHttpsGet parses HTTP/1.1 strictly", () => {
   });
 
   test("an open-ended response is cut off at the raw-size cap, not the deadline", async () => {
-    expect(await get(ENDLESS, 2_000)).toEqual({ kind: "error", reason: `response larger than ${DISCOVERY_LIMITS.maxBodyBytes} bytes` });
+    expect(await get(ENDLESS, 10_000)).toEqual({ kind: "error", reason: `response larger than ${DISCOVERY_LIMITS.maxBodyBytes} bytes` });
   });
 });

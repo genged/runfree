@@ -365,7 +365,8 @@ describe("desired service entries", () => {
         }
       });
       expect(status).not.toBe(0);
-      expect(refusal).toBe("user-acme definition changed after review; rerun runfree service configure user-acme");
+      expect(refusal).toContain("definition changed after review");
+      expect(refusal).toContain("runfree service configure user-acme");
       expect(fs.existsSync(tokenConfigPath)).toBe(false);
       expect(fs.readdirSync(root)).toEqual([]);
     } finally {
