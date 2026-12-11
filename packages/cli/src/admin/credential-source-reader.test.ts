@@ -176,6 +176,7 @@ describe("readCredentialSource through a connection", () => {
     opBody: string,
     lifetime: CredentialLifetime,
     lockCheckBody?: string,
+    ref = "op://A/b/c",
   ): Promise<{ result: Awaited<ReturnType<typeof readCredentialSource>>; log: string[] }> {
     const log = path.join(tmp, "calls.log");
     const security = script("security", `echo "security $1" >> '${log}'\n${securityBody}`);
@@ -183,7 +184,7 @@ describe("readCredentialSource through a connection", () => {
     const op = script("op", `echo "op $1 token=$OP_SERVICE_ACCOUNT_TOKEN biometric=$OP_BIOMETRIC_UNLOCK_ENABLED account=$OP_ACCOUNT cwd=$(pwd -P)" >> '${log}'\n${opBody}`);
     const workDir = path.join(tmp, "op-cwd");
     fs.mkdirSync(workDir, { recursive: true });
-    const read: OnePasswordRead = { executable: op, ref: "op://A/b/c", env: Object.freeze({ ...env, OP_ACCOUNT: "personal" }), cwd: workDir, timeoutMs: 10_000, quiet: true, login: CONNECTION };
+    const read: OnePasswordRead = { executable: op, ref, env: Object.freeze({ ...env, OP_ACCOUNT: "personal" }), cwd: workDir, timeoutMs: 10_000, quiet: true, login: CONNECTION };
     let result: Awaited<ReturnType<typeof readCredentialSource>> | undefined;
     const state = createAdminState({
       env: { ...process.env, RUNFREE_TEST_FAKE_DOCKER: "1", RUNFREE_TEST_SECURITY_PATH: security, ...lockCheck },
@@ -251,6 +252,71 @@ describe("readCredentialSource through a connection", () => {
     expect(error?.classification).toBe("definitive");
     expect(error?.safeMessage).toContain("[redacted]");
     expect(error?.safeMessage).not.toContain("sentinel-sa-token");
+  });
+
+  // `op read` of a two-part reference fails as "not a field secret
+  // reference", so the reader falls back to `op document get`, whose stderr
+  // echoes the login.
+  const DOCUMENT_FALLBACK_LEAK = `if [ "$1" = read ]; then echo 'not a field secret reference' >&2; exit 1; fi; echo "[ERROR] document: $OP_SERVICE_ACCOUNT_TOKEN revoked" >&2; exit 1`;
+
+  function expectScrubbedDocumentFailure(error: unknown): void {
+    expect(error).toBeInstanceOf(TokenResolutionError);
+    const failure = error as TokenResolutionError;
+    expect(failure.code).toBe("op-document-get-failed");
+    expect(failure.safeMessage).toContain("[redacted]");
+    expect(failure.safeMessage).not.toContain("sentinel-sa-token");
+  }
+
+  test("op document get stderr that echoes the login is redacted before classification", async () => {
+    const { result, log } = await readThroughConnection(`printf '%s\\n' '${SA_TOKEN}'`, DOCUMENT_FALLBACK_LEAK, watchLifetime(), undefined, "op://A/b");
+    expect(log.map((line) => line.split(" ").slice(0, 2).join(" "))).toEqual(["security find-generic-password", "op read", "op document"]);
+    expect(result.kind).toBe("source-failure");
+    expectScrubbedDocumentFailure(result.kind === "source-failure" ? result.error : undefined);
+  });
+
+  test("the synchronous read redacts the login from op document get stderr too", async () => {
+    const security = script("security", `printf '%s\\n' '${SA_TOKEN}'`);
+    const op = script("op", DOCUMENT_FALLBACK_LEAK);
+    const state = createAdminState({
+      env: { ...process.env, RUNFREE_TEST_FAKE_DOCKER: "1", RUNFREE_TEST_SECURITY_PATH: security },
+      projectRoot: tmp,
+      packageRoot: tmp,
+      stateDir: path.join(tmp, "state"),
+    });
+    let thrown: unknown;
+    await runAdminAction(state, async () => {
+      try {
+        readOnePasswordRef(op, "op://A/b", { quiet: true }, CONNECTION);
+      } catch (error) {
+        thrown = error;
+      }
+    });
+    expectScrubbedDocumentFailure(thrown);
+  });
+
+  test("two connection logins of one reference and executable each run their own op read", async () => {
+    const log = path.join(tmp, "calls.log");
+    const security = script("security", `printf '%s\\n' '${SA_TOKEN}'`);
+    const op = script("op", `echo "op $1" >> '${log}'; echo connection-value`);
+    const other: OnePasswordLogin = Object.freeze({ kind: "connection", sourceName: "deploy", keychain: keychainItemForSource("deploy") });
+    const state = createAdminState({
+      env: { ...process.env, RUNFREE_TEST_FAKE_DOCKER: "1", RUNFREE_TEST_SECURITY_PATH: security },
+      projectRoot: tmp,
+      packageRoot: tmp,
+      stateDir: path.join(tmp, "state"),
+    });
+    const scope = createCredentialPreparationScope();
+    const lifetime = watchLifetime();
+    const results: Awaited<ReturnType<typeof readCredentialSource>>[] = [];
+    await runAdminAction(state, async () => {
+      for (const login of [CONNECTION, other]) {
+        const read: OnePasswordRead = { executable: op, ref: "op://A/b/c", env, cwd: tmp, timeoutMs: 10_000, quiet: true, login };
+        results.push(await scope.read({ tokenName: "probe", fingerprint: "f".repeat(64), plan: { kind: "1password", read } }, lifetime));
+      }
+    });
+    expect(results.map((result) => result.kind)).toEqual(["success", "success"]);
+    // The login is part of the shared-read key: a second login is never served the first one's value.
+    expect(fs.readFileSync(log, "utf8").split("\n").filter(Boolean)).toEqual(["op read", "op read"]);
   });
 });
 

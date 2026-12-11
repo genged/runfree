@@ -17,6 +17,11 @@ describe("parseDurationSeconds", () => {
     expect(() => parseDurationSeconds("5w", "--ttl")).toThrow();
     expect(() => parseDurationSeconds("0d", "--ttl")).toThrow();
   });
+
+  test("rejects a well-formed duration past the safe integer range as too large", () => {
+    expect(() => parseDurationSeconds("9007199254740993d", "--ttl")).toThrow("--ttl is too large");
+    expect(() => parseDurationSeconds(`${"9".repeat(400)}s`, "--ttl")).toThrow("--ttl is too large");
+  });
 });
 
 describe("formatDurationSeconds", () => {
