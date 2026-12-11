@@ -192,13 +192,26 @@ function decodeText(bytes: Buffer, fatal: boolean): string | undefined {
   }
 }
 
-// The charset a Content-Type declares, lowercased and unquoted, if any.
-function declaredCharset(contentType: string): string | undefined {
-  const match = /(?:^|;)\s*charset\s*=\s*("?)([^";,\s]*)\1/i.exec(contentType);
-  return match ? match[2].toLowerCase() : undefined;
+// Every charset the Content-Type values declare, lowercased and unquoted.
+// All of them count: an issuer may honour any one of several values.
+function declaredCharsets(contentType: string): string[] {
+  return [...contentType.matchAll(/(?:^|[;,])\s*charset\s*=\s*("?)([^";,\s]*)\1/gi)].map((match) => match[2].toLowerCase());
 }
 
 const READABLE_CHARSETS = new Set(["utf-8", "utf8", "us-ascii", "ascii"]);
+
+const MEDIA_TYPE = /^[!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+$/;
+
+// True only for one Content-Type value whose media type is application/json
+// or ends in +json. A repeated header, a list, or a type that does not parse
+// is not declared JSON, so the body is also read as a form: an issuer that
+// reads forms must not find a grant the JSON read skipped.
+function declaresJson(values: string[]): boolean {
+  if (values.length !== 1 || values[0].includes(",")) return false;
+  const mediaType = values[0].split(";", 1)[0].trim().toLowerCase();
+  if (!MEDIA_TYPE.test(mediaType)) return false;
+  return mediaType === "application/json" || mediaType.endsWith("+json");
+}
 
 function declaredContentLength(headers: Record<string, HeaderValue> | undefined): "absent" | "invalid" | number {
   const values = headerValues(headers, "content-length");
@@ -227,7 +240,8 @@ export function classifyGrantShape(input: GrantShapeInput): GrantShapeFinding | 
   const hasBody = raw.length > 0 || transferEncoded;
   if (!hasBody) return queryOnly !== undefined ? { kind: "grant-shaped", field: queryOnly } : undefined;
 
-  const contentType = headerValues(input.headers, "content-type").join(",").toLowerCase();
+  const contentTypeValues = headerValues(input.headers, "content-type");
+  const contentType = contentTypeValues.join(",").toLowerCase();
   const contentLength = declaredContentLength(input.headers);
   // A query grant is reported before any body rule: it names the field.
   if (queryOnly !== undefined) return { kind: "grant-shaped", field: queryOnly };
@@ -253,15 +267,14 @@ export function classifyGrantShape(input: GrantShapeInput): GrantShapeFinding | 
     bytes = raw;
   }
   if (failClosed) {
-    const charset = declaredCharset(contentType);
-    if (charset !== undefined && !READABLE_CHARSETS.has(charset)) return { kind: "undecodable" };
+    if (declaredCharsets(contentType).some((charset) => !READABLE_CHARSETS.has(charset))) return { kind: "undecodable" };
     if (bytes.includes(0)) return { kind: "undecodable" };
   }
   const text = decodeText(bytes, failClosed);
   if (text === undefined) return { kind: "undecodable" };
 
   const json = parseJson(text.trim());
-  const declaredJson = contentType.includes("json");
+  const declaredJson = declaresJson(contentTypeValues);
   if (deep) {
     if (json.ok) addJsonFieldsDeep(fields, json.value);
     else if (failClosed && declaredJson) return { kind: "undecodable" };
