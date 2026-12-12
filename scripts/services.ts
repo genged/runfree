@@ -228,6 +228,27 @@ export const SERVICES: Record<string, Service> = {
     neverAutoSuggest: true,
     defaultWriteMode: "read-only",
   },
+  "agent-antigravity": {
+    id: "agent-antigravity",
+    label: "Google Antigravity model provider access",
+    revision: 1,
+    hosts: [
+      { host: "daily-cloudcode-pa.googleapis.com" },
+      { host: "jetski-webchannel.googleapis.com" },
+      { host: "oauth2.googleapis.com" },
+    ],
+    detect: [],
+    explanations: [
+      "Google account login and model traffic for the Antigravity CLI using project-scoped agent state",
+      "login opens accounts.google.com in your own browser; the CLI only exchanges and refreshes tokens at oauth2.googleapis.com",
+      "credential: none; the CLI keeps its Google login token in the project-scoped agent state, which every agent or shell session in this project can read",
+      "that login carries the cloud-platform scope: a copied token reaches your Google Cloud projects from anywhere until you revoke it",
+      "telemetry (play.googleapis.com) and the self-updater are not allowed",
+      "cannot be enabled together with google-ads: both claim oauth2.googleapis.com, and google-ads mediates its token endpoint",
+    ],
+    neverAutoSuggest: true,
+    defaultWriteMode: "allow-write",
+  },
   node: {
     id: "node",
     label: "Node.js package registries",

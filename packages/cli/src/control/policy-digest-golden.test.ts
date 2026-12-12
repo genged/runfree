@@ -100,6 +100,10 @@ const DIRECT_GOLDENS: Array<[string, DesiredNetworkPolicyJson, Golden]> = [
 ];
 
 const SERVICE_GOLDENS: Record<string, Golden> = {
+  "agent-antigravity": {
+    digest: "sha256:7801becbf46dce10ffcd00c6db16e05b9876a3e4b63cb2ed93ddfb40c4ddefc0",
+    generation: "sha256:73dce61914d987f3305840619e42b5e199ebd65a41c14fe05dcb63958aa6ebf9",
+  },
   "agent-claude": {
     digest: "sha256:e86768f0f6b92723a272a36dd386ffc33e6ff3461036e4bab4bf66510a6ef457",
     generation: "sha256:fb1e78a7a6a99585174ae00f38063893a8526d4d125a7a42fd4774a0f06e5cae",

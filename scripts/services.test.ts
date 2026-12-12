@@ -83,6 +83,11 @@ const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
 // removedHosts) change, the change MUST bump that service's revision and then
 // update this snapshot in the same commit; the guard fails on unbumped edits.
 const REVISION_SNAPSHOT: Record<string, { revision: number; hosts: string[]; removedHosts: string[] }> = {
+  "agent-antigravity": {
+    revision: 1,
+    hosts: ["daily-cloudcode-pa.googleapis.com", "jetski-webchannel.googleapis.com", "oauth2.googleapis.com"],
+    removedHosts: [],
+  },
   "agent-claude": {
     revision: 1,
     hosts: ["api.anthropic.com", "platform.claude.com"],
@@ -197,6 +202,7 @@ const REVISION_SNAPSHOT: Record<string, { revision: number; hosts: string[]; rem
 };
 
 const ALL_SERVICE_IDS = [
+  "agent-antigravity",
   "agent-claude",
   "agent-codex",
   "agent-pi",

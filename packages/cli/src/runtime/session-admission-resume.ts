@@ -27,6 +27,8 @@ import {
   tryAcquireProjectLifecycleLockWithRetry,
 } from "./sessions.ts";
 import type { RuntimeContext, RuntimeIO } from "./types.ts";
+import { builtinAgent } from "../agents.ts";
+import { emit } from "../warnings.ts";
 import { sanitizeForTerminal } from "../../../../scripts/domain-diagnostics.ts";
 
 export type SessionAdmissionResumeResult = Readonly<{
@@ -74,6 +76,7 @@ export async function resumeInterruptedSessionThroughAdmission(
   const { io, item } = input;
   const agent = builtinProbeAgent(item.agent);
   let preparedRuntime = input.preparedRuntime;
+  let pickerWarned = false;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const context = preparedRuntimeContext(preparedRuntime);
     const classified = validateResumeTarget(context, io, item, { ignoreClaim: false });
@@ -97,6 +100,11 @@ export async function resumeInterruptedSessionThroughAdmission(
             io,
             ...(input.foregroundSpawner ? { foregroundSpawner: input.foregroundSpawner } : {}),
           });
+          const pickerWarning = builtinAgent(agent)?.resume?.pickerWarning;
+          if (pickerWarning !== undefined && current.resume.resume?.conversationId === undefined && !pickerWarned) {
+            pickerWarned = true;
+            emit({ severity: "warning", message: pickerWarning });
+          }
           const outcome = await driver.launchBuiltin(agent, current.resume);
           return {
             status: typeof outcome.status === "number" ? outcome.status : 1,
