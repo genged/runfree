@@ -7,7 +7,7 @@ const URL_BASE = "https://ahrefs.com/oauth/token";
 
 function classify(options: {
   body?: Buffer | string;
-  contentType?: string;
+  contentType?: string | string[];
   encoding?: string;
   failClosed?: boolean;
   formReadDeclaredJson?: boolean;
@@ -17,7 +17,7 @@ function classify(options: {
   url?: string;
 }) {
   const body = options.body === undefined ? undefined : Buffer.isBuffer(options.body) ? options.body : Buffer.from(options.body, "utf8");
-  const headers: Record<string, string> = { ...(options.headers ?? {}) };
+  const headers: Record<string, string | string[]> = { ...(options.headers ?? {}) };
   if (options.contentType !== undefined) headers["content-type"] = options.contentType;
   if (options.encoding !== undefined) headers["content-encoding"] = options.encoding;
   const length = options.length ?? "auto";
@@ -162,6 +162,8 @@ describe("classifyGrantShape: charset and NUL bytes under fail-closed rules", ()
     ["a UTF-16 charset", "application/x-www-form-urlencoded; charset=utf-16"],
     ["a Latin-1 charset", "application/x-www-form-urlencoded; charset=ISO-8859-1"],
     ["a quoted unknown charset", 'application/json; charset="shift_jis"'],
+    ["an unknown charset in a second Content-Type value", "text/plain; charset=utf-8, text/plain; charset=utf-7"],
+    ["an unknown charset in a second Content-Type header", ["text/plain; charset=utf-8", "text/plain; charset=utf-7"]],
   ])("refuses %s", (_label, contentType) => {
     expect(classify({ body: "a=b", contentType })).toEqual({ kind: "undecodable" });
   });
@@ -244,6 +246,38 @@ describe("classifyGrantShape: formReadDeclaredJson", () => {
 
   test("the default form-reads it", () => {
     expect(classify({ body: quoting, contentType: "application/json", failClosed: false })).toMatchObject({ kind: "grant-shaped" });
+  });
+});
+
+describe("classifyGrantShape: a body is declared JSON only by its one media type", () => {
+  // A JSON string that an issuer parsing forms reads as a full grant.
+  const smuggled = JSON.stringify("&grant_type=refresh_token&refresh_token=R&x=");
+
+  test.each([
+    ["a form type with a json parameter", "application/x-www-form-urlencoded; x=json"],
+    ["text with a json parameter", "text/plain; x=json"],
+    ["a form type with a json charset", "application/x-www-form-urlencoded;charset=json"],
+    ["a type that only contains json", "application/jsonx"],
+    ["a suffix-like type without a subtype", "+json"],
+    ["two values in one header", "application/x-www-form-urlencoded, application/json"],
+    ["two Content-Type headers", ["application/x-www-form-urlencoded", "application/json"]],
+    ["two JSON Content-Type headers", ["application/json", "application/json"]],
+  ])("%s is read as a form too, in deep and top-level scope", (_label, contentType) => {
+    for (const scope of ["deep", "top-level"] as const) {
+      expect(classify({ body: smuggled, contentType, failClosed: false, formReadDeclaredJson: false, scope }))
+        .toEqual({ kind: "grant-shaped", field: "grant_type" });
+    }
+  });
+
+  test.each([
+    ["application/json"],
+    ["Application/JSON; charset=utf-8"],
+    ["application/vnd.api+json"],
+    [" application/merge-patch+json ;x=1"],
+  ])("%s is declared JSON: its string text is not form-read", (contentType) => {
+    for (const scope of ["deep", "top-level"] as const) {
+      expect(classify({ body: smuggled, contentType, failClosed: false, formReadDeclaredJson: false, scope })).toBeUndefined();
+    }
   });
 });
 
