@@ -12,7 +12,9 @@ import { startLivePhase } from "./timing.ts";
 import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test as baseTest } from "vitest";
+
+import { type LaterParts, selectPart } from "./parts.ts";
 import { listSessionContainerRecordsV2 } from "../../../packages/cli/src/runtime/session-containers.ts";
 import { runfreeStateRoot } from "../../../packages/cli/src/paths.ts";
 import {
@@ -312,7 +314,22 @@ ${arming}exec ${quote(realDocker)} "$@"
   });
 }
 
-describe("session independence: a compatible replacement preserves and restores live sessions", () => {
+// Parts 2 and up, by case title (`parts.ts`). Every case not listed here is part 1.
+// Cases of one part run in the order they have in this file.
+const LATER_PARTS: LaterParts = [
+  [
+    "a candidate whose proof fails and whose container is then removed is recovered by a plain up",
+  ],
+  [
+    "an exhausted recovery allowance refuses, preserves both sessions and its journal, and is reclaimed only by an explicit retry",
+  ],
+];
+
+/** Registers part `part` (0-based) of this suite in the calling test file. */
+export function defineSessionIndependenceSuite(part: number): void {
+const selection = selectPart(LATER_PARTS, part, "session-independence");
+const test = selection.only((title, body, timeoutMs) => baseTest(title, body, timeoutMs));
+describe(`session independence: a compatible replacement preserves and restores live sessions (part ${part + 1} of ${LATER_PARTS.length + 1})`, () => {
   requiredBackend();
   let fixture: LiveFixture;
   let project: string;
@@ -1010,3 +1027,7 @@ describe("session independence: a compatible replacement preserves and restores 
     }
   }, TEST_TIMEOUT_MS);
 });
+// Vitest runs describe bodies after this function returns, so the check waits
+// for collection to finish: it runs before the first case of the file.
+beforeAll(() => selection.done());
+}

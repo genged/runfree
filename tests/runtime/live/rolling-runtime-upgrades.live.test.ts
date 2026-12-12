@@ -341,7 +341,7 @@ describe("per-session rolling runtime upgrades", () => {
     ])).toBe(thirdBeforeRestart);
 
     // A compatible proxy replacement under live sessions is the session
-    // independence tranche's subject (`session-independence.live.test.ts`),
+    // independence tranche's subject (`session-independence.live-suite.ts`),
     // which proves it per session for eight at once; this tranche's subject is
     // the rolling materializations, so it ends here.
     await endSession(third);
