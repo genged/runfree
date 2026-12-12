@@ -30,6 +30,10 @@ describe("denial display helpers", () => {
     expect(safePathname("https://api.example.com/v1/data?api_key=secret#frag")).toBe("/v1/data");
     expect(safePathname("/v1/data?api_key=secret")).toBe("/v1/data");
     expect(safePathname(undefined)).toBeUndefined();
+    expect(safePathname("//evil.example/x?q=1")).toBe("//evil.example/x");
+    expect(safePathname("/\\evil.example/x")).toBe("//evil.example/x");
+    expect(safePathname("/.\\\\")).toBe("//");
+    expect(safePathname("//")).toBe("//");
     const long = `/${"a".repeat(500)}`;
     expect(safePathname(long)).toHaveLength(256);
   });
