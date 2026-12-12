@@ -245,6 +245,9 @@ describe("launch latency: sub-second launch plan Phase B", () => {
     expect(up.status, describeOutput(up.output)).toBe(0);
     expect(milliseconds(up.output, "validation:topology"), describeOutput(up.output)).toBeGreaterThan(0);
     expect(timing(up.output, "validation:warm-proof")).toContain("recorded");
+    // Image cleanup is not validation: with its inputs unchanged since the
+    // last completed pass, `up` skips it as a launch does.
+    expect(timing(up.output, "image-cleanup"), describeOutput(up.output)).toContain("skipped inputs-unchanged");
     const warm = launchClaudeTimed(fixture);
     expect(timing(warm.output, "validation:warm-proof"), describeOutput(warm.output)).toContain("match");
   }, TEST_TIMEOUT_MS);
