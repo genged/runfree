@@ -733,6 +733,76 @@ describe("session-container reconciliation", () => {
     expect(blocked.uncertainContainerIds).toEqual(["e".repeat(64)]);
   });
 
+  // The incident: a dependency-prep helper whose client was killed stayed
+  // `created`, and every later admission refused it as an untrusted session.
+  const helperLabels = {
+    "io.runfree.managed": "true",
+    "io.runfree.container-role": "ephemeral-helper",
+    "io.runfree.helper-purpose": "dependency-prep",
+    "io.runfree.label-schema": "1",
+    "io.runfree.lifecycle-owner": "utility",
+    "io.runfree.project-id": PROJECT.projectId,
+    "io.runfree.version": "0.8.0",
+    "io.runfree.image-role": "agent-project",
+    "io.runfree.digest-schema": "1",
+    "io.runfree.image-input-digest": digest("7"),
+  };
+
+  test("a leftover ephemeral helper is not a session: no refusal and no blocked image cleanup", () => {
+    const helper = snapshot(bound(), {
+      containerId: "e".repeat(64),
+      containerName: "trusting_liskov",
+      running: false,
+      sourceIp: undefined,
+      labels: helperLabels,
+    });
+    expect(classifySessionContainerReconciliation({ expectedProject: PROJECT, records: [], containers: [helper] })).toEqual([]);
+    expect(accountSessionAgentImageReferences({ expectedProject: PROJECT, records: [], containers: [helper] }).uncertainContainerIds)
+      .toEqual([]);
+  });
+
+  test.each<[string, Record<string, string>, string | undefined]>([
+    ["a session label", { "io.runfree.session-id": "rf-20260805-abcdef" }, undefined],
+    ["an empty session label", { "io.runfree.admission-contract-epoch": "" }, undefined],
+    ["this project's session name", {}, `runfree-${PROJECT.projectId}-session-rf-20260805-abcdef`],
+  ])("the helper role exempts nothing that also claims a session (%s)", (_name, extra, name) => {
+    const claiming = snapshot(bound(), {
+      containerId: "e".repeat(64),
+      containerName: name ?? "trusting_liskov",
+      running: false,
+      sourceIp: undefined,
+      labels: { ...helperLabels, ...extra },
+    });
+    expect(classifySessionContainerReconciliation({ expectedProject: PROJECT, records: [], containers: [claiming] })
+      .map((classification) => classification.kind)).toEqual(["untrusted-container"]);
+  });
+
+  test("the helper role exempts only this project's id: a compose-scoped helper of no or another project still counts", () => {
+    for (const projectId of [undefined, "ffffffffffff"]) {
+      const labels: Record<string, string> = {
+        "io.runfree.managed": "true",
+        "io.runfree.container-role": "ephemeral-helper",
+        "io.runfree.compose-project": PROJECT.composeProject,
+      };
+      if (projectId !== undefined) labels["io.runfree.project-id"] = projectId;
+      const stray = snapshot(bound(), { containerId: "e".repeat(64), containerName: "stray", running: false, sourceIp: undefined, labels });
+      expect(classifySessionContainerReconciliation({ expectedProject: PROJECT, records: [], containers: [stray] })
+        .map((classification) => classification.kind), String(projectId)).toEqual(["untrusted-container"]);
+    }
+  });
+
+  test.each<[string, string | undefined]>([
+    ["no role", undefined],
+    ["an unknown role", "future-role"],
+    ["a Compose role without Compose labels", "proxy"],
+  ])("a managed project container with %s still counts as a possible session", (_name, role) => {
+    const labels: Record<string, string> = { "io.runfree.managed": "true", "io.runfree.project-id": PROJECT.projectId };
+    if (role !== undefined) labels["io.runfree.container-role"] = role;
+    const unknown = snapshot(bound(), { containerId: "e".repeat(64), containerName: "stray", running: false, sourceIp: undefined, labels });
+    expect(classifySessionContainerReconciliation({ expectedProject: PROJECT, records: [], containers: [unknown] })
+      .map((classification) => classification.kind)).toEqual(["untrusted-container"]);
+  });
+
   test("retains the exact selected identity from a verified live container without a lifecycle record", () => {
     const record = bound();
     const accounting = accountSessionAgentImageReferences({
@@ -797,7 +867,7 @@ describe("the session-container absence listing", () => {
     ["this project's id label with the session-agent role", { labels: { ...scoped, [L.role]: "session-agent" } }],
     ["this compose project's label with the session-agent role", { labels: { [L.composeProject]: PROJECT.composeProject, [L.role]: "session-agent" } }],
     ["this compose project's label with a session id", { labels: { [L.composeProject]: PROJECT.composeProject, [L.sessionId]: "rf-20260805-abcdef" } }],
-    ["a project-scoped ephemeral helper", { labels: { ...scoped, [L.role]: "ephemeral-helper" } }],
+    ["a project-scoped ephemeral helper that also carries a session label", { labels: { ...scoped, [L.role]: "ephemeral-helper", [L.sessionId]: "rf-20260805-abcdef" } }],
     ["a project-scoped container marked managed, with no role", { labels: { ...scoped, [L.managed]: "true" } }],
     ["a project-scoped container with any other runfree label", { labels: { ...scoped, "io.runfree.future-label": "1" } }],
     ["a present but empty session-id label", { labels: { ...scoped, [L.sessionId]: "" } }],
@@ -805,7 +875,10 @@ describe("the session-container absence listing", () => {
       labels: { ...scoped, [L.composeProject]: PROJECT.composeProject, "io.runfree.session-incarnation": "1".repeat(64) },
     }],
     ["a Compose token forged inside another label's value", {
-      labels: { ...scoped, [L.role]: "ephemeral-helper", "org.example.note": "x,com.docker.compose.project=foo" },
+      labels: { ...scoped, [L.managed]: "true", "org.example.note": "x,com.docker.compose.project=foo" },
+    }],
+    ["a helper role forged inside another label's value", {
+      labels: { ...scoped, [L.managed]: "true", "org.example.note": `x,${L.role}=ephemeral-helper` },
     }],
   ])("%s is present", (_label, input) => {
     const { observation } = listing(`${unrelated}\n${row({ id: "5".repeat(64), ...input })}\n`);
@@ -840,6 +913,10 @@ describe("the session-container absence listing", () => {
     ["this project's ingress forwarder", {
       names: `runfree-ingress-vnc-${PROJECT.projectId}-5901`,
       labels: { ...scoped, [L.role]: "ingress-forwarder", [L.managed]: "true" },
+    }],
+    ["this project's ephemeral helper", {
+      names: "trusting_liskov",
+      labels: { ...scoped, [L.role]: "ephemeral-helper", [L.managed]: "true", "io.runfree.helper-purpose": "dependency-prep" },
     }],
     ["this project's Compose-owned proxy", {
       names: `${PROJECT.composeProject}-proxy-1`,

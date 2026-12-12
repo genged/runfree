@@ -19,6 +19,7 @@ import {
   type SessionContainerProjectIdentity,
   type SessionContainerRecordV2,
 } from "./session-containers.ts";
+import type { ContainerRole } from "./container-inventory.ts";
 import type { CaptureResult } from "./types.ts";
 import { createDockerClient } from "./docker-client.ts";
 import { remedy } from "../remedies.ts";
@@ -518,6 +519,34 @@ const COMPOSE_LABEL_PREFIX = "com.docker.compose.";
 const COMPOSE_PROJECT_LABEL = "com.docker.compose.project";
 
 /**
+ * Which roles another reclaimer owns, so the session reconciler must not
+ * refuse over them. Exhaustive: a new role fails typecheck until it names its
+ * owner. Only roles Runfree creates outside Compose with their own cleanup are
+ * exempt; a Compose-owned role is exempt only while it carries Compose labels
+ * (checked after this), and an absent or unknown role still counts as a
+ * possible session.
+ */
+const ROLE_HAS_OWN_RECLAIMER: Readonly<Record<ContainerRole, boolean>> = {
+  "session-agent": false,
+  // Compose services: exempt through their Compose labels, not their role.
+  agent: false,
+  proxy: false,
+  "mcp-callback-relay": false,
+  "host-relay": false,
+  // Proved and removed by the ingress-forwarder utility validation.
+  "ingress-forwarder": true,
+  // Swept by label at every lifecycle-lock acquisition
+  // (`ephemeral-helper-residue.ts`); counted here, one never-started helper
+  // refused every session admission until `destroy --force`.
+  "ephemeral-helper": true,
+};
+
+function roleHasOwnReclaimer(role: string | undefined): boolean {
+  return role !== undefined && Object.hasOwn(ROLE_HAS_OWN_RECLAIMER, role)
+    && ROLE_HAS_OWN_RECLAIMER[role as ContainerRole];
+}
+
+/**
  * The one session-hint predicate: whether container metadata could belong to
  * one of this project's sessions. The reconciler's `managedSessionHint` and the
  * absence listing both decide through it, so "absent" can never mean less than
@@ -539,12 +568,9 @@ function sessionHintFromMetadata(
   const sessionSpecificHint = labels[SESSION_CONTAINER_LABELS.role] === "session-agent"
     || SESSION_SPECIFIC_LABELS.some((label) => Object.hasOwn(labels, label));
   if (projectScoped && sessionSpecificHint) return true;
-  // A runtime-owned ingress forwarder (per-session MCP callback, VNC, port
-  // forward) is managed and project-scoped but is never a session: it carries
-  // no session label, runs the ingress image rather than an agent image, and
-  // is proved by its own utility validation. Counted here, every live callback
-  // forwarder blocked session-agent image and materialization cleanup.
-  if (labels[SESSION_CONTAINER_LABELS.role] === "ingress-forwarder") return false;
+  // Exempt only what that reclaimer selects: it filters on this project's id.
+  if (labels[SESSION_CONTAINER_LABELS.projectId] === expected.projectId
+    && roleHasOwnReclaimer(labels[SESSION_CONTAINER_LABELS.role])) return false;
   if (hasComposeOwnershipLabel(labels)) return false;
   return projectScoped && (input.managedHint
     || labels[SESSION_CONTAINER_LABELS.managed] === "true"

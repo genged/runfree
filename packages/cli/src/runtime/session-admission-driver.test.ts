@@ -1223,7 +1223,8 @@ describe("internal session admission driver", () => {
       nowEpochMs: () => Date.parse("2026-08-09T00:00:00.000Z"),
     });
     if (drift) {
-      await expect(driver.launchBuiltin("codex")).rejects.toThrow("untrusted-container");
+      // LIFE-1: the refusal names its recovery command.
+      await expect(driver.launchBuiltin("codex")).rejects.toThrow(/untrusted-container.*runfree destroy --force/u);
       expect(mocks.events).not.toContain("allocate");
       expect(mocks.events).not.toContain("session-file:write");
       expect(mocks.createContainer).not.toHaveBeenCalled();
