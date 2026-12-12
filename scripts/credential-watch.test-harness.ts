@@ -1,5 +1,5 @@
 // Real-subprocess harness for the credential watcher cancellation tests in
-// scripts/admin-token-policy.test.ts (F08: a watcher cancelled by its session's
+// scripts/admin-credential-watcher-cancellation.test.ts (F08: a watcher cancelled by its session's
 // exit must not read as a definitive provider failure and revoke a credential)
 // and for the watcher stop-protocol tests in packages/cli/src/runtime.test.ts.
 //

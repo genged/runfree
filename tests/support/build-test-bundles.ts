@@ -11,6 +11,7 @@
 
 import childProcess from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import type { TestProject } from "vitest/node";
@@ -156,6 +157,11 @@ const builtThisInvocation = new Set<string>();
  */
 export function createBundleSetup(bundles: readonly BundleSpec[]): (project: TestProject) => void {
   return (project: TestProject): void => {
+    // The suites spawn the 10-15 MB bundles hundreds of times. Node's compile
+    // cache takes about a quarter off each start; workers and the children
+    // that inherit their environment pick it up from here. Keyed by file
+    // content, so a rebuilt bundle never reads a stale entry.
+    process.env.NODE_COMPILE_CACHE ??= path.join(os.tmpdir(), "runfree-test-compile-cache");
     buildOnce(bundles);
     // Watch mode: sources change between reruns, so rebuild before each one.
     project.onTestsRerun(async () => {
