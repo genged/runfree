@@ -434,7 +434,7 @@ Why: a token revoked at its source must stop working. A short outage must
 not remove a good token.
 
 Enforced: [admin-core.ts](../packages/cli/src/admin/admin-core.ts) `keepLastGoodReceipt`, `classifyOnePasswordFailure`  
-Tests: [admin-token-policy.test.ts](../scripts/admin-token-policy.test.ts), [credential-cancellation.test.ts](../packages/cli/src/admin/credential-cancellation.test.ts).
+Tests: [admin-token-policy.test.ts](../scripts/admin-token-policy.test.ts), [admin-credential-watcher-cancellation.test.ts](../scripts/admin-credential-watcher-cancellation.test.ts), [credential-cancellation.test.ts](../packages/cli/src/admin/credential-cancellation.test.ts).
 
 ### CRED-5. Only the proxy gets the proxy CA private key.
 
