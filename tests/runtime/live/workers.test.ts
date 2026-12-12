@@ -26,6 +26,10 @@ describe("live runtime workers", () => {
     [3.8, 2, 1],
     [7.7, 2, 2],
     [0.5, 4, 1],
+    [7.7, 8, 4],
+    [10, 8, 6],
+    [13, 8, 8],
+    [64, 8, 8],
   ])("%s GiB of Docker memory with tier default %s runs %s file(s) at a time", (memory, tierDefault, workers) => {
     expect(workersFor(memory, tierDefault).workers).toBe(workers);
   });
