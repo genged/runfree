@@ -127,12 +127,17 @@ export function displayHostname(raw: string): string {
 }
 
 // Pathname only — never query string or fragment — truncated to a fixed
-// bound. Returns undefined when no usable pathname exists.
+// bound. Returns undefined when no usable pathname exists. A value that
+// starts with a slash or backslash is a path: it is appended to the base
+// rather than resolved against it, so `//evil.example/x` stays a path instead
+// of becoming an authority that hides its first segment.
 export function safePathname(url: string | undefined): string | undefined {
   if (!url) return undefined;
   let pathname: string;
   try {
-    pathname = new URL(url, "https://placeholder.invalid").pathname;
+    pathname = (/^[/\\]/.test(url)
+      ? new URL(`https://placeholder.invalid${url}`)
+      : new URL(url, "https://placeholder.invalid")).pathname;
   } catch {
     return undefined;
   }

@@ -1135,6 +1135,9 @@ Tests: [mcp-oauth-projection.test.ts](../packages/cli/src/runtime/mcp-oauth-proj
 - The proxy refuses a grant-shaped request to any target in the table above,
   with `oauth-endpoint-not-mediated`.
 - The check covers path variants, such as `/oauth/token/`.
+- The check reads a body as a form too, unless it has one Content-Type and
+  that type is `application/json` or ends in `+json`. A parameter such as
+  `; x=json` or a second Content-Type header does not make a body JSON.
 - The check makes no approval prompt.
 - If the OAuth policy is invalid, record-only hosts keep this rule. Every
   other allowlisted host refuses a readable grant shape.
@@ -1142,7 +1145,7 @@ Tests: [mcp-oauth-projection.test.ts](../packages/cli/src/runtime/mcp-oauth-proj
 Why: a token that leaves outside mediation comes back as a real token.
 
 Enforced: [oauth-mediation.ts](../packages/proxy/src/oauth-mediation.ts) `unmediatedRequestRefusalFor`, `webSocketUpgradeRefusal`; [oauth-grant-shape.ts](../packages/proxy/src/oauth-grant-shape.ts) `classifyGrantShape`  
-Tests: [oauth-grant-shape.test.ts](../packages/proxy/src/oauth-grant-shape.test.ts), [server-oauth-unmediated.test.ts](../packages/proxy/src/server-oauth-unmediated.test.ts).
+Tests: [oauth-grant-shape.test.ts](../packages/proxy/src/oauth-grant-shape.test.ts), [oauth-mediation-cross-host.test.ts](../packages/proxy/src/oauth-mediation-cross-host.test.ts), [server-oauth-unmediated.test.ts](../packages/proxy/src/server-oauth-unmediated.test.ts).
 
 ### MCP-10. A revoke clears the proxy's OAuth state for the server.
 
