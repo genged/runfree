@@ -814,7 +814,7 @@ describe("ephemeral helpers are bounded, swept by label under the lock, and pinn
     runNominalAdmissionSlice({ fixture, backend, agent: "claude", expect: "success" });
   }, TEST_TIMEOUT_MS);
 
-  test("L2 markerless: a never-started helper with no host record does not block a launch and is reclaimed", () => {
+  test("L2 markerless: a never-started helper with no host record does not block admission and the next start reclaims it", async () => {
     // The incident shape: a dependency-prep helper whose client died between
     // create and start stays `created`, and nothing on the host names it.
     // Earlier releases never swept it, and every admission then refused it as
@@ -835,9 +835,17 @@ describe("ephemeral helpers are bounded, swept by label under the lock, and pinn
       expect(inspectContainer(leftover)?.State.Status, "the leftover helper must be in state created").toBe("created");
       expect(hostHelperRecordExists(identity.stateDir), "no host record may name the leftover helper").toBe(false);
 
+      // Admission alone: the matrix drives the admission driver directly, with
+      // no startup and so no sweep. The helper is still there, and admission
+      // must not refuse it as an untrusted session container.
       runNominalAdmissionSlice({ fixture, backend, agent: "claude", expect: "success" });
-      expect(containerExists(leftover), "the launch's acquisition sweep must remove the leftover helper").toBe(false);
-      assertNoHelperResidue(identity, "after the launch that met a leftover helper");
+      expect(containerExists(leftover), "the admission slice runs no startup, so the helper must still exist").toBe(true);
+
+      // Reclamation: a real start sweeps at lock acquisition.
+      const up = await runfreeAsync(fixture, ["up"]);
+      expect(up.status, `the up after a leftover helper must succeed: ${describeOutput(up.output, 4000)}`).toBe(0);
+      expect(containerExists(leftover), "the start's acquisition sweep must remove the leftover helper").toBe(false);
+      assertNoHelperResidue(identity, "after the start that met a leftover helper");
     } finally {
       forceRemoveContainer(leftover);
     }
