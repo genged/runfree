@@ -1349,6 +1349,10 @@ After a timeout, an empty listing does not prove that nothing exists
   durable, so an interrupted run continues where it stopped.
 - `destroy --force` skips the strict helper-ownership check. It still
   removes only the exact IDs that it found.
+- One exception: under the lifecycle lock, the ephemeral-helper sweep removes
+  containers that carry both this project's ID and the helper role
+  ([`LIFE-12`](#life-12-short-lived-helpers-have-time-limits)). Helpers run
+  only while the lock is held, so a lock holder that sees one sees residue.
 
 Why: Runfree never removes what another project or user owns.
 
@@ -1450,8 +1454,8 @@ Enforced: [control-plane-rebind-recovery.ts](../packages/cli/src/runtime/control
 
 See [Ephemeral Helpers](architecture.md#ephemeral-helpers).
 
-Enforced: [ephemeral-helper.ts](../packages/cli/src/runtime/ephemeral-helper.ts) `runEphemeralHelper`  
-Tests: [ephemeral-helper.test.ts](../packages/cli/src/runtime/ephemeral-helper.test.ts)
+Enforced: [ephemeral-helper.ts](../packages/cli/src/runtime/ephemeral-helper.ts) `runEphemeralHelper`, [ephemeral-helper-residue.ts](../packages/cli/src/runtime/ephemeral-helper-residue.ts) `reclaimHelperResidue`, `sweepProjectHelpers`  
+Tests: [ephemeral-helper.test.ts](../packages/cli/src/runtime/ephemeral-helper.test.ts), [ephemeral-helper-residue.test.ts](../packages/cli/src/runtime/ephemeral-helper-residue.test.ts), [destroy.test.ts](../packages/cli/src/runtime/destroy.test.ts)
 
 ### LIFE-13. A start forgets a runtime selection only when Docker proves its networks are gone.
 
@@ -1535,8 +1539,8 @@ credential is a security decision.
 
 | Risk | Worst case | You can |
 | --- | --- | --- |
-| Two state roots on one project path share one runtime. | Either root's reconcile removes the other's sessions. | Give development runs a scratch `--workspace`. |
-| A dead CLI's `docker run` can start a helper later. Lock holders sweep again for 180 s, but the client has no timeout. | It runs outside any lock; the firewall drops it. | Run `runfree destroy --force`. |
+| Two state roots on one project path share one runtime. | Either root's reconcile removes the other's sessions, and either root's helper sweep (at startup or `destroy`) can end the other's running helper, which fails that start. | Give development runs a scratch `--workspace`. |
+| A dead CLI's `docker run` can start a helper between lock spans; the client has no timeout. | It runs outside any lock until the next lock holder's sweep; the firewall drops it. | Run `runfree up` or `runfree destroy`. |
 | A helper sweep can fail a legacy-builder build in progress. | A build fails. | Use BuildKit, the default. |
 
 ### Supply chain risks

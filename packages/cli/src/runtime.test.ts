@@ -173,7 +173,7 @@ import type { RuntimeNetwork } from "./network.ts";
 import type { PiProviderChoice, PiProviderOption } from "./runtime/types.ts";
 import type { ProcFs } from "./host-listener-proc.ts";
 import { composeProjectName, projectHash } from "./project-identity.ts";
-import { helperMarkerPath, legacyHelperRunsRoot, markHelperRunPending, readHelperMarker } from "./runtime/ephemeral-helper-residue.ts";
+import { legacyHelperMarkerPath, legacyHelperRunsRoot } from "./runtime/ephemeral-helper-residue.ts";
 import { proxyHostServiceSetJson, proxyNftablesTableFixture, proxyNftablesTableJson } from "./proxy-nftables-proof.fixture.ts";
 import {
   createDependencyOverlayPlan,
@@ -4456,7 +4456,9 @@ describe("runtime command flow", () => {
     // container inspect`), so the record binds that incarnation. The full
     // topology and the warm-proof record each look up the Engine
     // host-service relay to prove it present on Engine or absent elsewhere
-    // (+2 `docker ps`).
+    // (+2 `docker ps`). The lock acquisition sweeps leftover ephemeral
+    // helpers whatever the host records, so a never-started helper cannot
+    // wedge admission (+1 `docker ps`).
     expect(dockerOperationProfile(io.calls.slice(warmStart))).toMatchInlineSnapshot(`
       {
         "docker container inspect": 5,
@@ -4465,7 +4467,7 @@ describe("runtime command flow", () => {
         "docker info": 1,
         "docker inspect": 6,
         "docker network inspect": 3,
-        "docker ps": 16,
+        "docker ps": 17,
         "docker run": 1,
       }
     `);
@@ -4493,6 +4495,7 @@ describe("runtime command flow", () => {
     expect(warm.status).toBe(0);
     // The warm proof looks up the Engine host-service relay on every backend
     // (+1 `docker ps`): proven absent on Desktop, exactly one on Engine.
+    // The lock acquisition sweeps leftover ephemeral helpers (+1 `docker ps`).
     expect(dockerOperationProfile(io.calls.slice(warmStart))).toMatchInlineSnapshot(`
       {
         "docker container inspect": 1,
@@ -4500,7 +4503,7 @@ describe("runtime command flow", () => {
         "docker image inspect": 9,
         "docker info": 1,
         "docker inspect": 2,
-        "docker ps": 9,
+        "docker ps": 10,
       }
     `);
   });
@@ -6967,19 +6970,14 @@ describe("runtime command flow", () => {
     const HELPER_ID = "4".repeat(64);
     const HELPER_ROLE_FILTER = "label=io.runfree.container-role=ephemeral-helper";
 
-    function residueContext(): { context: RuntimeContext; project: ProjectInfo; markerPath: string; lockPath: string } {
+    function residueContext(): { context: RuntimeContext; project: ProjectInfo; legacyMarkerPath: string; lockPath: string } {
       const projectRoot = path.join(tmp, "project");
       const project = prepareProject(projectRoot);
       const context: RuntimeContext = {
         projectRoot, project, runtimeRoot: path.join(tmp, "runtime"),
         env: { PATH: "/fake-bin" }, network: fixedNetwork,
       };
-      return { context, project, markerPath: helperMarkerPath(project.paths.stateDir), lockPath: projectLifecycleLockPath(context) };
-    }
-
-    /** A marker a dead run left long ago: its late-create window has passed. */
-    function leaveOldMarker(stateDir: string): void {
-      markHelperRunPending(stateDir, { wallClockMs: () => Date.parse("2026-01-01T00:00:00.000Z") });
+      return { context, project, legacyMarkerPath: legacyHelperMarkerPath(project.paths.stateDir), lockPath: projectLifecycleLockPath(context) };
     }
 
     /** A Docker double for one leftover helper; everything else is the default fake. */
@@ -7008,10 +7006,11 @@ describe("runtime command flow", () => {
       .filter((call) => (call.method === "capture" || call.method === "run") && call.command === "docker")
       .map((call) => call.args);
 
-    test("a crashed run's helper is swept under the lock before any helper or Compose runs", async () => {
-      const { context, project, markerPath, lockPath } = residueContext();
+    test("a never-started helper with no host record is swept under the lock before any helper or Compose runs", async () => {
+      // The incident shape: a `created` helper whose run left no host state.
+      const { context, project, lockPath } = residueContext();
       const projectId = projectHash(context.projectRoot);
-      leaveOldMarker(project.paths.stateDir);
+      expect(fs.readdirSync(project.paths.stateDir)).not.toContain("helpers-pending.json");
       const { io, lockHeldAtSweep } = residueDocker({ present: true, projectId, lockPath });
 
       expect((await startRuntime(context, io, false, {})).status).toBe(0);
@@ -7023,13 +7022,11 @@ describe("runtime command flow", () => {
       expect(lockHeldAtSweep.every(Boolean)).toBe(true);
       const firstHelperRun = calls.findIndex((args) => args[0] === "run");
       expect(firstHelperRun).toBeGreaterThan(removal);
-      expect(fs.existsSync(markerPath)).toBe(false);
     });
 
-    test("an unconfirmed sweep refuses up with both remedies and keeps the marker; a later up clears it", async () => {
-      const { context, project, markerPath, lockPath } = residueContext();
+    test("an unconfirmed sweep refuses up with both remedies; a later up reclaims the helper", async () => {
+      const { context, lockPath } = residueContext();
       const projectId = projectHash(context.projectRoot);
-      leaveOldMarker(project.paths.stateDir);
       const stuck = residueDocker({ present: true, rmRemoves: false, projectId, lockPath });
       // Skip the sweep's real-time absence poll: each clock read jumps past
       // its deadline, so the first post-rm listing is the last.
@@ -7043,16 +7040,14 @@ describe("runtime command flow", () => {
       expect(refusal).toContain("ephemeral helpers could not be confirmed removed");
       expect(refusal).toContain("runfree up");
       expect(refusal).toContain("runfree destroy --force");
-      expect(fs.existsSync(markerPath)).toBe(true);
       // Refused before anything new: no helper, no Compose.
       expect(dockerArgs(stuck.io).some((args) => args[0] === "run")).toBe(false);
       expect(dockerArgs(stuck.io).some((args) => args[0] === "compose" && args.includes("up"))).toBe(false);
 
-      // Docker now shows the helper gone: the retried up clears the marker.
-      const recovered = residueDocker({ present: false, projectId, lockPath });
+      // Docker removes again: the retried up reclaims the helper and starts.
+      const recovered = residueDocker({ present: true, projectId, lockPath });
       expect((await startRuntime(context, recovered.io, false, {})).status).toBe(0);
-      expect(fs.existsSync(markerPath)).toBe(false);
-      expect(dockerArgs(recovered.io).some((args) => args[0] === "container" && args[1] === "rm" && args.includes(HELPER_ID))).toBe(false);
+      expect(dockerArgs(recovered.io).some((args) => args[0] === "container" && args[1] === "rm" && args.includes(HELPER_ID))).toBe(true);
     });
 
     test("a legacy helper-runs directory is swept for and removed, whatever it holds", async () => {
@@ -7067,26 +7062,25 @@ describe("runtime command flow", () => {
       expect(fs.existsSync(legacyHelperRunsRoot(project.paths.stateDir))).toBe(false);
     });
 
-    test("an open late-create window does not refuse up and keeps the marker for the next sweep", async () => {
-      const { context, project, markerPath, lockPath } = residueContext();
+    test("an earlier release's helper marker is deleted on sight and grants nothing", async () => {
+      const { context, legacyMarkerPath, lockPath } = residueContext();
       const projectId = projectHash(context.projectRoot);
-      fs.writeFileSync(markerPath, `${JSON.stringify({ v: 1, lateCreateUntil: new Date(Date.now() + 60_000).toISOString() })}\n`);
+      fs.writeFileSync(legacyMarkerPath, `${JSON.stringify({ v: 1, lateCreateUntil: new Date(Date.now() + 60_000).toISOString() })}\n`);
       const { io } = residueDocker({ present: false, projectId, lockPath });
 
       expect((await startRuntime(context, io, false, {})).status).toBe(0);
       expect(dockerArgs(io).some((args) => args[0] === "ps" && args.includes(HELPER_ROLE_FILTER))).toBe(true);
-      expect(readHelperMarker(project.paths.stateDir)?.lateCreateUntil).toBeDefined();
+      expect(fs.existsSync(legacyMarkerPath)).toBe(false);
     });
 
     // Review C4, end to end: `runtime reload-policy --force` rebuilds the plan
     // from the context (as admin does) and restores with no validation, so
     // the restore runs the helpers itself. The fence must reach them.
     test("the reload-policy restore runs its helpers under the fence and sweeps residue first", async () => {
-      const { context, project, markerPath, lockPath } = residueContext();
+      const { context, lockPath } = residueContext();
       const projectId = projectHash(context.projectRoot);
       const io = createRuntimeIO();
       expect((await startRuntime(context, io, false, {})).status).toBe(0);
-      leaveOldMarker(project.paths.stateDir);
       const plan = activeRuntimePlanFromContext(context);
       const proxyId = readEffectiveControlPlaneV2(plan.paths.stateDir)?.selection.proxyContainerId as string;
       const lock = await tryAcquireProjectLifecycleLockWithRetry(context);
@@ -7100,7 +7094,6 @@ describe("runtime command flow", () => {
         expect(backendDetections.count).toBe(1);
         // Residue first, through the containment IO.
         expect(dockerArgs(containment.io).some((args) => args[0] === "container" && args[1] === "rm" && args.includes(HELPER_ID))).toBe(true);
-        expect(fs.existsSync(markerPath)).toBe(false);
         // Then the validation's helpers ran (the deny probe at least).
         const helperRuns = io.calls.slice(start).filter((call) => call.command === "docker" && call.args[0] === "run");
         expect(helperRuns.some((call) => call.args.includes("io.runfree.helper-purpose=deny-probe"))).toBe(true);
@@ -7109,7 +7102,7 @@ describe("runtime command flow", () => {
       }
     });
 
-    test("no residue adds no Docker call: two warm starts issue the same operations", async () => {
+    test("no residue costs one helper listing per start: two warm starts issue the same operations", async () => {
       const { context } = residueContext();
       const io = createRuntimeIO();
       expect((await startRuntime(context, io, false, {})).status).toBe(0);
@@ -7119,7 +7112,8 @@ describe("runtime command flow", () => {
       expect((await startRuntime(context, io, false, {})).status).toBe(0);
       expect(dockerOperationProfile(io.calls.slice(secondWarm)))
         .toEqual(dockerOperationProfile(io.calls.slice(firstWarm, secondWarm)));
-      expect(io.calls.slice(firstWarm).some((call) => call.args.includes(HELPER_ROLE_FILTER))).toBe(false);
+      const helperListings = io.calls.slice(secondWarm).filter((call) => call.args.includes(HELPER_ROLE_FILTER));
+      expect(helperListings.map((call) => call.args[0])).toEqual(["ps"]);
     });
   });
 

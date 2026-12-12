@@ -7,7 +7,7 @@ import { describe, expect, test, vi } from "vitest";
 import { nodeRuntimeIO } from "../runtime.ts";
 import { withRebindBudgetIO } from "./control-plane-rebind-budget.ts";
 import { ephemeralHelperRunArguments, ephemeralHelperTimeoutMs, runEphemeralHelper } from "./ephemeral-helper.ts";
-import { EphemeralHelperUnconfirmedError, markHelperRunPending, readHelperMarker, type EphemeralHelperFence } from "./ephemeral-helper-residue.ts";
+import { EphemeralHelperUnconfirmedError, type EphemeralHelperFence } from "./ephemeral-helper-residue.ts";
 import { withLifecycleOperationBudget } from "./lifecycle-operation-budget.ts";
 import { RuntimeObservationError } from "./observation-failure.ts";
 import type { CaptureResult, RuntimeContext, RuntimeIO } from "./types.ts";
@@ -166,7 +166,8 @@ function helperState() {
   return {
     stateDir,
     context,
-    marker: () => readHelperMarker(stateDir),
+    /** Host state the wrapper wrote; a run must never write any. */
+    stateEntries: () => fs.readdirSync(stateDir),
     cleanup: () => fs.rmSync(stateDir, { recursive: true, force: true }),
   };
 }
@@ -198,10 +199,10 @@ function helperHarness(helper: (args: string[], options: Record<string, unknown>
   const budgeted: { args: string[]; options: Record<string, unknown> }[] = [];
   const contained: string[][] = [];
   const state = helperState();
-  const markerAtSpawn: (ReturnType<typeof readHelperMarker>)[] = [];
+  const stateAtSpawn: string[][] = [];
   const budgetedCapture: Capture = (_command, args, options = {}) => {
     budgeted.push({ args, options });
-    markerAtSpawn.push(readHelperMarker(state.stateDir));
+    stateAtSpawn.push(fs.readdirSync(state.stateDir));
     return helper(args, options, () => { containers.add(HELPER_ID); });
   };
   const containmentCapture: Capture = (_command, args) => {
@@ -223,7 +224,7 @@ function helperHarness(helper: (args: string[], options: Record<string, unknown>
     containers,
     budgeted,
     contained,
-    markerAtSpawn,
+    stateAtSpawn,
     fence,
     io: { capture: budgetedCapture } as unknown as RuntimeIO,
   };
@@ -250,13 +251,13 @@ const TRUST_BUNDLE_REQUEST = {
 const TIMED_OUT = { status: 124, stdout: "", stderr: "", timedOut: true, signal: "SIGKILL" as const };
 
 describe("runEphemeralHelper", () => {
-  test("refuses without the lifecycle fence before any marker or Docker call", () => {
+  test("refuses without the lifecycle fence before any host write or Docker call", () => {
     const harness = helperHarness(() => ({ status: 0, stdout: "", stderr: "" }));
     try {
       expect(() => runEphemeralHelper(harness.context, harness.io, TRUST_BUNDLE_REQUEST, undefined))
         .toThrow(/lifecycle fence/u);
       expect(harness.budgeted).toEqual([]);
-      expect(harness.marker()).toBeUndefined();
+      expect(harness.stateEntries()).toEqual([]);
     } finally {
       harness.cleanup();
     }
@@ -289,43 +290,15 @@ describe("runEphemeralHelper", () => {
     }
   });
 
-  test("the marker is on disk before the helper is spawned", () => {
+  test("a run writes no host state and makes no containment call before the spawn", () => {
+    // The lock holder swept this project's helpers at acquisition; the
+    // wrapper's only Docker work on a clean run is the helper itself.
     const harness = helperHarness(() => ({ status: 0, stdout: "", stderr: "" }));
     try {
       runEphemeralHelper(harness.context, harness.io, DENY_PROBE_REQUEST, harness.fence);
-      expect(harness.markerAtSpawn).toEqual([{ v: 1, writtenAt: expect.any(String) }]);
-    } finally {
-      harness.cleanup();
-    }
-  });
-
-  test("a marker another lock span left is swept before the spawn, and a clean exit never clears it unswept", () => {
-    const harness = helperHarness(() => ({ status: 0, stdout: "", stderr: "" }));
-    try {
-      // A crashed run's marker, older than the late-create window, and its helper.
-      markHelperRunPending(harness.stateDir, { wallClockMs: () => Date.parse("2026-01-01T00:00:00.000Z") });
-      harness.containers.add(HELPER_ID);
-      runEphemeralHelper(harness.context, harness.io, DENY_PROBE_REQUEST, harness.fence);
-      expect(harness.contained.map((args) => args[0])).toEqual(["ps", "container", "ps"]);
-      expect(harness.contained[1]).toEqual(["container", "rm", "--force", HELPER_ID]);
-      expect(harness.containers.size).toBe(0);
-      expect(harness.marker()).toBeUndefined();
-    } finally {
-      harness.cleanup();
-    }
-  });
-
-  test("an unconfirmed sweep of a left-behind marker refuses before the spawn", () => {
-    const harness = helperHarness(() => ({ status: 0, stdout: "", stderr: "" }));
-    const fence: EphemeralHelperFence = {
-      ...harness.fence,
-      containmentIO: { capture: () => ({ status: 1, stdout: "", stderr: "daemon down" }) } as unknown as RuntimeIO,
-    };
-    try {
-      markHelperRunPending(harness.stateDir, { wallClockMs: () => Date.parse("2026-01-01T00:00:00.000Z") });
-      expect(() => runEphemeralHelper(harness.context, harness.io, DENY_PROBE_REQUEST, fence)).toThrow(EphemeralHelperUnconfirmedError);
-      expect(harness.budgeted).toEqual([]);
-      expect(harness.marker()).toBeDefined();
+      expect(harness.stateAtSpawn).toEqual([[]]);
+      expect(harness.contained).toEqual([]);
+      expect(harness.stateEntries()).toEqual([]);
     } finally {
       harness.cleanup();
     }
@@ -358,12 +331,12 @@ describe("runEphemeralHelper", () => {
     expect(ephemeralHelperTimeoutMs(purpose as "deny-probe" | "trust-bundle", { RUNFREE_TEST_EPHEMERAL_HELPER_TIMEOUT_MS: value })).toBe(timeout);
   });
 
-  test("a clean exit makes no extra Docker call and clears the marker", () => {
+  test("a clean exit makes no extra Docker call", () => {
     const harness = helperHarness(() => ({ status: 0, stdout: "roots", stderr: "" }));
     try {
       expect(runEphemeralHelper(harness.context, harness.io, TRUST_BUNDLE_REQUEST, harness.fence).stdout).toBe("roots");
       expect(harness.contained).toEqual([]);
-      expect(harness.marker()).toBeUndefined();
+      expect(harness.stateEntries()).toEqual([]);
     } finally {
       harness.cleanup();
     }
@@ -384,7 +357,7 @@ describe("runEphemeralHelper", () => {
       expect(harness.contained.map((args) => args[0])).toEqual(["ps", "container", "ps"]);
       expect(harness.contained[1]).toEqual(["container", "rm", "--force", HELPER_ID]);
       expect(harness.containers.size).toBe(0);
-      expect(harness.marker()).toBeUndefined();
+      expect(harness.stateEntries()).toEqual([]);
     } finally {
       harness.cleanup();
     }
@@ -394,7 +367,7 @@ describe("runEphemeralHelper", () => {
     ["timed out", TIMED_OUT],
     ["killed by a signal", { status: 137, stdout: "", stderr: "", signal: "SIGKILL" as const }],
     ["status 0 but timed out", { status: 0, stdout: "", stderr: "", timedOut: true }],
-  ])("a killed client (%s) is swept and keeps a late-create window open", (_name, outcome) => {
+  ])("a killed client (%s) is swept and confirmed", (_name, outcome) => {
     const harness = helperHarness((_args, _options, create) => {
       create();
       return outcome;
@@ -403,7 +376,7 @@ describe("runEphemeralHelper", () => {
       expect(runEphemeralHelper(harness.context, harness.io, DENY_PROBE_REQUEST, harness.fence)).toEqual(outcome);
       expect(harness.contained).toContainEqual(["container", "rm", "--force", HELPER_ID]);
       expect(harness.containers.size).toBe(0);
-      expect(harness.marker()?.lateCreateUntil).toBeDefined();
+      expect(harness.stateEntries()).toEqual([]);
     } finally {
       harness.cleanup();
     }
@@ -467,7 +440,6 @@ describe("runEphemeralHelper", () => {
       expect(unconfirmed.failureKind).toBe("observation-unavailable");
       expect(unconfirmed.message).toContain("runfree destroy --force");
       expect(unconfirmed.message).toContain("lifecycle operation budget ended");
-      expect(harness.marker()).toBeDefined();
     } finally {
       harness.cleanup();
     }
@@ -477,33 +449,33 @@ describe("runEphemeralHelper", () => {
     ["the lifecycle budget", (io: RuntimeIO, _stateDir: string) => withLifecycleOperationBudget(io, () => 0)],
     ["the rebind allowance", (io: RuntimeIO, stateDir: string) => withRebindBudgetIO(io, stateDir,
       { projectId: PROJECT_ID, composeProject: `runfree-${PROJECT_ID}` }, () => { throw new Error("lock lost"); })],
-  ])("%s refusing before the spawn clears the marker with zero Docker calls", (_name, wrap) => {
+  ])("%s refusing before the spawn makes zero Docker calls and no host write", (_name, wrap) => {
     const harness = helperHarness(() => ({ status: 0, stdout: "", stderr: "" }));
     try {
       expect(() => runEphemeralHelper(harness.context, wrap(harness.io, harness.stateDir), DENY_PROBE_REQUEST, harness.fence))
         .toThrow();
       expect(harness.budgeted).toEqual([]);
       expect(harness.contained).toEqual([]);
-      expect(harness.marker()).toBeUndefined();
+      expect(harness.stateEntries()).toEqual([]);
     } finally {
       harness.cleanup();
     }
   });
 
-  test("an invalid request is refused before the marker or any Docker call", () => {
+  test("an invalid request is refused before any host write or Docker call", () => {
     const harness = helperHarness(() => ({ status: 0, stdout: "", stderr: "" }));
     try {
       expect(() => runEphemeralHelper(harness.context, harness.io, { ...TRUST_BUNDLE_REQUEST, command: [] }, harness.fence))
         .toThrow(/requires a command/u);
       expect(harness.budgeted).toEqual([]);
       expect(harness.contained).toEqual([]);
-      expect(harness.marker()).toBeUndefined();
+      expect(harness.stateEntries()).toEqual([]);
     } finally {
       harness.cleanup();
     }
   });
 
-  test("an unconfirmed sweep fails the run with both remedies and keeps the marker", () => {
+  test("an unconfirmed sweep fails the run with both remedies", () => {
     const harness = helperHarness((_args, _options, create) => {
       create();
       return TIMED_OUT;
@@ -526,7 +498,6 @@ describe("runEphemeralHelper", () => {
       expect(caught).toBeInstanceOf(EphemeralHelperUnconfirmedError);
       expect((caught as Error).message).toContain("runfree up");
       expect((caught as Error).message).toContain("runfree destroy --force");
-      expect(harness.marker()).toBeDefined();
     } finally {
       harness.cleanup();
     }
@@ -567,10 +538,6 @@ describe("the real-process bound", () => {
       const elapsed = performance.now() - startedAt;
       expect(elapsed).toBeLessThan(5_000);
       expect(result).toMatchObject({ status: 124, timedOut: true, signal: "SIGKILL" });
-      // The fake daemon lists nothing, but the client was killed: its create
-      // could still land, so the marker keeps a late-create window for the
-      // next lock holder to sweep again.
-      expect(state.marker()?.lateCreateUntil).toBeDefined();
     } finally {
       state.cleanup();
       bin.cleanup();

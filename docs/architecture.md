@@ -630,21 +630,26 @@ project agent image.
 
 - **Bounded, under the lock.** A helper starts only while the project
   lifecycle lock is held, with hardened flags and a hard timeout.
-- **Marked on the host.** Before the spawn, each run writes a marker into
-  host project state, which the agent cannot see; a clean exit clears it. The
-  marker grants nothing; it only tells the next lock holder to sweep.
-- **Swept by label under the lock.** After an unclean exit, and at the next
-  lock acquisition when the marker is present, Runfree removes this project's
-  helper-labeled containers and confirms none remain. Helpers run only while
-  the lock is held, so any helper a lock holder sees is residue. Every
-  container Runfree creates sets its own role and project labels, which
-  override any image label, so a project image cannot make a session look like
-  a helper. An unconfirmed sweep keeps the marker and refuses the launch.
+- **Swept by label under the lock.** Every lock span that can run a helper
+  first removes this project's helper-labeled containers and confirms none
+  remain, and so does `destroy`. Session admission does not need the sweep,
+  because it ignores helpers (below). A run that did not exit
+  cleanly sweeps again before it returns. Helpers run only while the lock is
+  held, so any helper a lock holder sees is residue. Docker decides, not a
+  host file: no run writes a host record, so residue that nothing on the host
+  names is still found. Every container Runfree creates sets its own role and
+  project labels, which override any image label, so a project image cannot
+  make a session look like a helper. An unconfirmed sweep refuses the launch,
+  and the next lock holder sweeps again.
+- **Never a session.** Session reconciliation ignores helper-labeled
+  containers, which have their own reclaimer, unless they also carry a session
+  name or label. A leftover helper therefore never blocks admission.
 - **Late create (accepted).** If the Docker client dies mid-create, the daemon
-  can still create the helper after a sweep found none. The marker is kept for
-  a while so later lock holders sweep again; such a container stays `created`
-  with no network endpoint, and an orphaned client that does start it is
-  dropped by the firewall as an unadmitted source.
+  can still create the helper after this run's sweep found none. With the
+  client dead, nothing can start it, and the next lock holder's sweep removes
+  it. Until then it stays `created` with no network endpoint, and an
+  orphaned client that does start it is dropped by the firewall as an
+  unadmitted source.
 - **Label minting (accepted).** A process with Docker socket access can put
   the helper labels on another container, which the sweep then removes. The
   agent has no Docker socket, and the Docker daemon is trusted. Two Runfree
