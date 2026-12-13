@@ -2,11 +2,12 @@
 // completed cleanup pass saw (fast-launch spec Phase 2, sub-second launch plan
 // Task 4).
 //
-// Cleanup only deletes. So the stamp can only ever *skip* deletion: a warm
-// launch whose inputs digest equals the stamp does not run the cleanup pass,
-// and a stale, forged, or unreadable stamp costs at most retained garbage until
-// the next `runfree up`, `rebuild`, or `destroy` (which always clean up) or the
-// next input change. It never authorizes an effect.
+// Cleanup only deletes. So the stamp can only ever *skip* deletion: a launch
+// or a `runfree up` whose inputs digest equals the stamp does not run the
+// cleanup pass, and a stale, forged, or unreadable stamp costs at most retained
+// garbage until the next `stop`, `rebuild`, or `destroy` (which delete the
+// stamp, so the start after them always cleans up) or the next input change.
+// It never authorizes an effect.
 
 import { launchHostRecordPath, readLaunchHostRecord, removeLaunchHostRecord, writeLaunchHostRecord } from "./launch-host-record.ts";
 import { exactKeySet, isRecord } from "../strict-primitives.ts";
@@ -46,7 +47,7 @@ export function readImageCleanupStamp(stateDir: string, projectId: string): Imag
   return stamp?.projectId === projectId ? stamp : undefined;
 }
 
-/** Whether a warm launch may skip cleanup: only an exact, current-project digest match. */
+/** Whether a start may skip cleanup: only an exact, current-project digest match. */
 export function imageCleanupStampMatches(stateDir: string, projectId: string, inputsDigest: string): boolean {
   if (!DIGEST.test(inputsDigest)) return false;
   return readImageCleanupStamp(stateDir, projectId)?.inputsDigest === inputsDigest;

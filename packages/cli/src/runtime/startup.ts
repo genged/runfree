@@ -1100,20 +1100,21 @@ function ephemeralHelperFence(
 }
 
 /**
- * Image cleanup, skipped on a launch whose cleanup inputs did not change since
- * the last completed pass (sub-second launch plan Task 4).
+ * Image cleanup, skipped when its inputs did not change since the last
+ * completed pass (sub-second launch plan Task 4).
  *
  * Cleanup only deletes, so skipping it can only retain garbage; it never
- * changes what a session may do. `runfree up` and `rebuild` (not launches)
- * always run it. The stamp is written only after a pass that reached its end,
- * from the inputs as they are after that pass (the pass itself removes stale
- * materializations), so the next launch compares against what it will see.
+ * changes what a session may do. A launch and `runfree up` both skip on an
+ * exact stamp match. `stop`, `destroy`, and `rebuild` delete the stamp first
+ * (`forgetWarmLaunchRecords`), so the start that follows them always runs the
+ * pass. The stamp is written only after a pass that reached its end, from the
+ * inputs as they are after that pass (the pass itself removes stale
+ * materializations), so the next start compares against what it will see.
  */
 function runImageCleanupUnlessUnchanged(input: Readonly<{
   context: RuntimeContext;
   docker: RuntimeDocker;
   io: RuntimeIO;
-  launch: boolean;
   timings: RuntimeTimings;
   candidates: RuntimeCleanupCandidates;
 }>): void {
@@ -1126,12 +1127,10 @@ function runImageCleanupUnlessUnchanged(input: Readonly<{
       return undefined;
     }
   };
-  if (input.launch) {
-    const current = inputsDigest();
-    if (current !== undefined && imageCleanupStampMatches(stateDir, projectId, current)) {
-      input.timings.report("image-cleanup", "skipped inputs-unchanged");
-      return;
-    }
+  const current = inputsDigest();
+  if (current !== undefined && imageCleanupStampMatches(stateDir, projectId, current)) {
+    input.timings.report("image-cleanup", "skipped inputs-unchanged");
+    return;
   }
   const status = input.timings.time("image-cleanup", () => cleanupRunfreeImages(input.context, input.docker, input.io, input.candidates));
   if (status !== "completed") return;
@@ -1140,7 +1139,7 @@ function runImageCleanupUnlessUnchanged(input: Readonly<{
   try {
     writeImageCleanupStamp(stateDir, projectId, after);
   } catch {
-    // Advisory: a stamp this host cannot write only means the next launch
+    // Advisory: a stamp this host cannot write only means the next start
     // runs the pass again.
   }
 }
@@ -1890,7 +1889,6 @@ export async function startRuntime(
         context: activeContext,
         docker: adapters.docker,
         io,
-        launch: rebuildOptions.launch === true,
         timings,
         candidates: {
           controlPlaneMaterializationDigest: activePlan.activeRuntime.controlPlaneMaterializationDigest,

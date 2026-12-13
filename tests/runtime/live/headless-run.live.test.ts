@@ -94,6 +94,12 @@ const RUN_REFUSAL_TIMEOUT_MS = 120_000;
  * bound well below that timeout tells the two apart.
  */
 const HEADLESS_DENIAL_BOUND_MS = 15_000;
+/**
+ * The `--timeout` of a run a case waits out. The clock starts before the
+ * launch, so it must outlast startup through the stub's ready mark (seconds on
+ * a warm runtime); everything past that is time the case only waits.
+ */
+const WAITED_OUT_TIMEOUT_SECONDS = 30;
 
 /** The write probe host. Every case starts and ends with it at `writeAction=allow`. */
 const WRITE_HOST = "runfree-headless-write.invalid";
@@ -924,10 +930,10 @@ describe("headless runs (runfree run) on the real backend", () => {
     let normal: StartedRun | undefined;
     try {
       // 1. A run whose container ignores signals and whose stop is refused.
-      stuck = startRun(fixture, writePrompt(fixture, { tag: stuckTag, hold: true, ignoreSignals: true }), ["--timeout", "240s"], shimEnv);
+      stuck = startRun(fixture, writePrompt(fixture, { tag: stuckTag, hold: true, ignoreSignals: true }), ["--timeout", `${WAITED_OUT_TIMEOUT_SECONDS}s`], shimEnv);
       await waitForStubReady(fixture, stuckTag, stuck);
       fs.writeFileSync(refuseMarker, "");
-      const stuckOutcome = await finishRun(stuck, 240_000 + RUN_FINISH_TIMEOUT_MS, "unconfirmed-teardown run");
+      const stuckOutcome = await finishRun(stuck, WAITED_OUT_TIMEOUT_SECONDS * 1000 + RUN_FINISH_TIMEOUT_MS, "unconfirmed-teardown run");
       expect(stuckOutcome.status, `a timed-out run did not exit 67: ${describeOutput(stuckOutcome.output, 4000)}`).toBe(67);
       const stuckRecord = readRunJson(stuckOutcome);
       expect(stuckRecord, "unconfirmed run.json").toMatchObject({ outcome: "timeout", exitCode: 67, teardown: "unconfirmed" });
@@ -956,11 +962,11 @@ describe("headless runs (runfree run) on the real backend", () => {
 
       // 4. A normal timeout: confirmed teardown, and nothing left behind.
       const normalTag = "normal-timeout";
-      normal = startRun(fixture, writePrompt(fixture, { tag: normalTag, hold: true }), ["--timeout", "90s"]);
+      normal = startRun(fixture, writePrompt(fixture, { tag: normalTag, hold: true }), ["--timeout", `${WAITED_OUT_TIMEOUT_SECONDS}s`]);
       await waitForStubReady(fixture, normalTag, normal);
       expect(inboxPrompts(paths), "the normal run's prompt is not in the inbox while it runs").toHaveLength(1);
       expect(runLockPresent(paths), "the normal run does not hold the run lock").toBe(true);
-      const normalOutcome = await finishRun(normal, 90_000 + RUN_FINISH_TIMEOUT_MS, "normal-timeout run");
+      const normalOutcome = await finishRun(normal, WAITED_OUT_TIMEOUT_SECONDS * 1000 + RUN_FINISH_TIMEOUT_MS, "normal-timeout run");
       expect(normalOutcome.status, `a timed-out run did not exit 67: ${describeOutput(normalOutcome.output, 4000)}`).toBe(67);
       const normalRecord = readRunJson(normalOutcome);
       expect(normalRecord, "normal-timeout run.json").toMatchObject({ outcome: "timeout", exitCode: 67, teardown: "confirmed" });

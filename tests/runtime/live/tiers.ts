@@ -18,6 +18,11 @@
 // cases with `liveTierSelected` (as `coreTest`/`extendedTest` — see
 // `session-admission-attached.live.test.ts`) and appears in `MIXED_LIVE_FILES`.
 //
+// A long file split into parts (`parts.ts`) is listed part by part: each
+// `<name>-<n>.live.test.ts` is core, mixed, or extended by the cases of its
+// own part, so a part with no core case does not provision a runtime in a
+// core run.
+//
 // Data only: `vitest.config.ts` imports this, so it must not import vitest.
 
 export const LIVE_TIERS = ["core", "extended", "all"] as const;
@@ -37,14 +42,19 @@ export const CORE_LIVE_FILES = [
   "tests/runtime/live/session-admission-negative.live.test.ts",
   "tests/runtime/live/session-admission-drift.live.test.ts",
   "tests/runtime/live/host-service.live.test.ts",
+  // A part of a split suite (`parts.ts`) whose cases are all core.
+  "tests/runtime/live/session-admission-crash-2.live.test.ts",
 ] as const;
 
 /** Files that hold cases of both tiers, split per case with `liveTierSelected`. */
 export const MIXED_LIVE_FILES = [
   "tests/runtime/live/session-admission-attached.live.test.ts",
-  "tests/runtime/live/session-admission-crash.live.test.ts",
-  "tests/runtime/live/ingress-forwarder.live.test.ts",
+  "tests/runtime/live/session-admission-crash-1.live.test.ts",
+  "tests/runtime/live/ingress-forwarder-1.live.test.ts",
+  "tests/runtime/live/ingress-forwarder-3.live.test.ts",
+  "tests/runtime/live/ingress-forwarder-4.live.test.ts",
   "tests/runtime/live/launch-latency.live.test.ts",
+  "tests/runtime/live/launch-latency-peers.live.test.ts",
   "tests/runtime/live/headless-run.live.test.ts",
 ] as const;
 

@@ -19,8 +19,8 @@ help:
 		'  make test-cli-e2e         Build dist/runfree and run packaged CLI scenarios' \
 		'  make test-cli-e2e-live    Build dist/runfree and run its real-Docker lifecycle scenario' \
 		'  make test-runtime         Release gate: the whole live suite, core and extended (TEST_RUNTIME_BACKEND, default docker-engine on Linux, else docker-desktop)' \
-		'                            Up to 4 files at a time, fewer when Docker has little memory; TEST_RUNTIME_WORKERS overrides' \
-		'  make test-runtime-core    Per-change live gate: trust-boundary proofs only (tests/runtime/live/tiers.ts), up to 2 files at a time' \
+		'                            Up to 8 files at a time, fewer when Docker has little memory; TEST_RUNTIME_WORKERS overrides' \
+		'  make test-runtime-core    Per-change live gate: trust-boundary proofs only (tests/runtime/live/tiers.ts), same file count' \
 		'  make test-runtime-extended  The rest of the live suite: recovery, upgrades, load, helper cleanup, audit mode' \
 		'  make test-runtime-smoke   One live tranche (runtime-topology: one fixture, one session, 24 read-only proofs) as a per-commit Docker check' \
 		'  make test-runtime-live    Run the migrated non-admission live tranches only (TEST_RUNTIME_BACKEND, default docker-engine on Linux, else docker-desktop)' \
@@ -138,7 +138,7 @@ test-property-soak:
 # whatever else matched, so scripts/check-test-inventory.ts asserts every path
 # named in this file still exists.
 test-security:
-	pnpm exec vitest run scripts/admin-mcp.test.ts scripts/admin-token-policy.test.ts packages/cli/src/runtime.test.ts packages/cli/src/proxy-nftables-proof.test.ts packages/proxy/src/policy.test.ts packages/proxy/src/server-core.test.ts packages/proxy/src/server-guard.test.ts packages/proxy/src/server-tunnels.test.ts packages/proxy/src/server-provenance.test.ts packages/proxy/src/server-approvals.test.ts packages/proxy/src/server-session-identity.test.ts packages/proxy/src/server-mcp.test.ts packages/proxy/src/server-oauth.test.ts packages/proxy/src/server-oauth-unmediated.test.ts packages/proxy/src/oauth-mediation-cross-host.test.ts packages/proxy/src/server-graphql.test.ts packages/proxy/src/server-lfs.test.ts packages/proxy/src/server-git-http.test.ts packages/proxy/src/lfs-classify.test.ts packages/proxy/src/firewall/nftables.test.ts packages/proxy/src/firewall/env.test.ts packages/proxy/src/firewall/command.test.ts packages/proxy/src/firewall/supervisor.test.ts packages/proxy/src/entrypoint.test.ts
+	pnpm exec vitest run scripts/admin-mcp.test.ts scripts/admin-token-policy.test.ts scripts/admin-credential-watcher-cancellation.test.ts packages/cli/src/runtime.test.ts packages/cli/src/proxy-nftables-proof.test.ts packages/proxy/src/policy.test.ts packages/proxy/src/server-core.test.ts packages/proxy/src/server-guard.test.ts packages/proxy/src/server-tunnels.test.ts packages/proxy/src/server-provenance.test.ts packages/proxy/src/server-approvals.test.ts packages/proxy/src/server-session-identity.test.ts packages/proxy/src/server-mcp.test.ts packages/proxy/src/server-oauth.test.ts packages/proxy/src/server-oauth-unmediated.test.ts packages/proxy/src/oauth-mediation-cross-host.test.ts packages/proxy/src/server-graphql.test.ts packages/proxy/src/server-lfs.test.ts packages/proxy/src/server-git-http.test.ts packages/proxy/src/lfs-classify.test.ts packages/proxy/src/firewall/nftables.test.ts packages/proxy/src/firewall/env.test.ts packages/proxy/src/firewall/command.test.ts packages/proxy/src/firewall/supervisor.test.ts packages/proxy/src/entrypoint.test.ts
 
 test-templates:
 	pnpm build:runtime
@@ -163,9 +163,10 @@ test-cli-e2e-live: test-cli-e2e-build
 # `agent` service). Each describe block provisions and destroys its own runtime.
 # Use the narrower targets below to iterate on one tranche.
 #
-# Files run up to four at a time: four concurrent runtimes are four proxies
-# and their sessions, so the default drops to what the Docker daemon's memory
-# holds (tests/runtime/live/workers.ts). On a host loaded by other work, or one
+# Files run up to eight at a time: each concurrent runtime is a proxy and its
+# sessions, about 1.5 GiB, so the default drops to what the Docker daemon's
+# memory holds (tests/runtime/live/workers.ts). Docker Desktop needs about
+# 13 GiB (Settings, Resources) to run all eight. On a host loaded by other work, or one
 # already swapping, run
 # `make test-runtime TEST_RUNTIME_WORKERS=1` for the one-at-a-time behaviour
 # every live measurement before 2026-09-21 was taken under.
@@ -174,7 +175,7 @@ test-runtime:
 
 # The live suite in two tiers (tests/runtime/live/tiers.ts). Core proves the
 # trust boundary and runs for every runtime, proxy, firewall, network, or
-# credential change; it defaults to up to two files at a time. Extended proves
+# credential change. Extended proves
 # availability, recovery, and optional features. `test-runtime` runs both and
 # is the release gate. A live file not listed as core is extended.
 test-runtime-core:

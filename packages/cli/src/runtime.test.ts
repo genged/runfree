@@ -6931,7 +6931,7 @@ describe("runtime command flow", () => {
       expect(fs.existsSync(path.join(context.project.paths.stateDir, "runtime", "v2", "launch", "image-cleanup-stamp.json"))).toBe(true);
     });
 
-    test("runfree up always runs cleanup, even with a matching stamp", async () => {
+    test("runfree up skips cleanup on a matching stamp, and runs it once the stamp is gone", async () => {
       const context = launchContext();
       const io = createRuntimeIO();
       expect((await startRuntime(context, io, false, { launch: true })).status).toBe(0);
@@ -6941,7 +6941,35 @@ describe("runtime command flow", () => {
       const launchListings = containerListings(io.calls.slice(launchStart));
       const upStart = io.calls.length;
       expect((await startRuntime(context, io, false, {})).status).toBe(0);
-      expect(containerListings(io.calls.slice(upStart))).toBe(launchListings + 1);
+      expect(containerListings(io.calls.slice(upStart))).toBe(launchListings);
+      // `stop`, `destroy`, and `rebuild` delete the stamp before the runtime
+      // changes; the start after them has nothing to match and cleans up.
+      const stampPath = path.join(context.project.paths.stateDir, "runtime", "v2", "launch", "image-cleanup-stamp.json");
+      fs.rmSync(stampPath);
+      const cleanedStart = io.calls.length;
+      expect((await startRuntime(context, io, false, {})).status).toBe(0);
+      expect(containerListings(io.calls.slice(cleanedStart))).toBe(launchListings + 1);
+      expect(fs.existsSync(stampPath)).toBe(true);
+    });
+
+    test.each([
+      ["a forged digest", (stamp: Record<string, unknown>) => ({ ...stamp, inputsDigest: `sha256:${"0".repeat(64)}` })],
+      ["another project's stamp", (stamp: Record<string, unknown>) => ({ ...stamp, projectId: "0".repeat(12) })],
+      ["a malformed stamp", () => "not a stamp"],
+    ] as const)("runfree up runs cleanup past %s", async (_label, rewrite) => {
+      const context = launchContext();
+      const io = createRuntimeIO();
+      expect((await startRuntime(context, io, false, {})).status).toBe(0);
+      expect((await startRuntime(context, io, false, {})).status).toBe(0);
+      const skippedStart = io.calls.length;
+      expect((await startRuntime(context, io, false, {})).status).toBe(0);
+      const skippedListings = containerListings(io.calls.slice(skippedStart));
+      const stampPath = path.join(context.project.paths.stateDir, "runtime", "v2", "launch", "image-cleanup-stamp.json");
+      const rewritten = rewrite(JSON.parse(fs.readFileSync(stampPath, "utf8")) as Record<string, unknown>);
+      fs.writeFileSync(stampPath, typeof rewritten === "string" ? rewritten : `${JSON.stringify(rewritten)}\n`);
+      const cleanedStart = io.calls.length;
+      expect((await startRuntime(context, io, false, {})).status).toBe(0);
+      expect(containerListings(io.calls.slice(cleanedStart))).toBe(skippedListings + 1);
     });
 
     test("a changed cleanup input runs cleanup again and the stamp follows the pass", async () => {
@@ -7105,6 +7133,9 @@ describe("runtime command flow", () => {
     test("no residue costs one helper listing per start: two warm starts issue the same operations", async () => {
       const { context } = residueContext();
       const io = createRuntimeIO();
+      expect((await startRuntime(context, io, false, {})).status).toBe(0);
+      // The second start is the first to match the image-cleanup stamp, so
+      // the two compared starts are the ones after it.
       expect((await startRuntime(context, io, false, {})).status).toBe(0);
       const firstWarm = io.calls.length;
       expect((await startRuntime(context, io, false, {})).status).toBe(0);

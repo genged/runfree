@@ -297,6 +297,10 @@ export function provisionLiveFixture(options: ProvisionLiveFixtureOptions): Live
     // without isolating it, a tranche's `credential source add` lands in the
     // maintainer's real registry and the next fixture finds it "already
     // configured".
+    // Every case spawns the CLI bundle many times; Node's compile cache takes
+    // about a quarter off each start. One directory for the whole run: the
+    // cache is keyed by file content and safe to share between processes.
+    NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE ?? path.join(os.tmpdir(), "runfree-runtime-live-compile-cache"),
     XDG_CONFIG_HOME: path.join(ownerRoot, "xdg-config"),
     XDG_DATA_HOME: path.join(ownerRoot, "xdg-data"),
     XDG_STATE_HOME: path.join(ownerRoot, "xdg-state"),

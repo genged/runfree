@@ -155,6 +155,7 @@ import {
   type SessionListener,
   type SpawnedCli,
 } from "./ingress-support.ts";
+import { type LaterParts, selectPart } from "./parts.ts";
 import { liveTierSelected } from "./tiers.ts";
 import { milliseconds, timing } from "./launch-timing-support.ts";
 import { LAUNCH_LOCK_HOLD_BUDGET_MS } from "../../../packages/cli/src/runtime/launch-lock-hold.ts";
@@ -162,8 +163,8 @@ import { LAUNCH_LOCK_HOLD_BUDGET_MS } from "../../../packages/cli/src/runtime/la
 // Mixed file (see `tiers.ts`): loopback publication, the one-way refusal, the
 // callback two-hop and peer refusal, and teardown are trust-boundary proofs;
 // VNC and the two recovery cases are extended.
-const coreTest = liveTierSelected("core") ? test : test.skip;
-const extendedTest = liveTierSelected("extended") ? test : test.skip;
+const coreTestBase = liveTierSelected("core") ? test : test.skip;
+const extendedTestBase = liveTierSelected("extended") ? test : test.skip;
 
 /**
  * The session's CPU share at the agent_internal-connect kill point: slow
@@ -178,7 +179,32 @@ const RESTORATION_TIMEOUT_MS = 120_000;
 /** Shortened heartbeat for the replacement case so the preserved session republishes promptly. */
 const REBIND_SESSION_ENV = { RUNFREE_SESSION_HEARTBEAT_CADENCE_MS: "5000" } as const;
 
-describe("ingress forwarders are loopback-only, one-way, per-session, and torn down", () => {
+// Parts 2 and up, by case title (`parts.ts`). Every case not listed here is part 1.
+// Cases of one part run in the order they have in this file.
+const LATER_PARTS: LaterParts = [
+  [
+    "an eligible session's dead owner leaves a forwarder that the next launch reconciles away, never aimed at the new session",
+    "a dead owner whose session container has also stopped does not wedge the next launch",
+    "a forwarder killed at each setup step fails the launch with no residue, and the next launch reclaims",
+    "a launcher killed during callback setup leaves residue the next launch reclaims",
+  ],
+  [
+    "a compatible proxy replacement keeps the callback forwarder and a port forward in place and reaching",
+    "a warm launch beside a peer with its callback forwarder and a recorded port forward to it takes the warm peer path",
+  ],
+  [
+    "runfree stop removes an open port forward",
+    "runfree destroy removes an open port forward and the ingress host network",
+    "a handed-off launch with a slow callback bridge never makes a concurrent destroy give up on the lifecycle lock",
+  ],
+];
+
+/** Registers part `part` (0-based) of this suite in the calling test file. */
+export function defineIngressForwarderSuite(part: number): void {
+const selection = selectPart(LATER_PARTS, part, "ingress-forwarder");
+const coreTest = selection.only((title, body, timeoutMs) => coreTestBase(title, body, timeoutMs));
+const extendedTest = selection.only((title, body, timeoutMs) => extendedTestBase(title, body, timeoutMs));
+describe(`ingress forwarders are loopback-only, one-way, per-session, and torn down (part ${part + 1} of ${LATER_PARTS.length + 1})`, () => {
   requiredBackend();
   let fixture: LiveFixture;
   let project: string;
@@ -1081,3 +1107,7 @@ describe("ingress forwarders are loopback-only, one-way, per-session, and torn d
     expect(projectIngressForwarders(projectId), "a callback forwarder survived destroy --force").toEqual([]);
   }, TEST_TIMEOUT_MS);
 });
+// Vitest runs describe bodies after this function returns, so the check waits
+// for collection to finish: it runs before the first case of the file.
+beforeAll(() => selection.done());
+}

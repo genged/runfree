@@ -296,8 +296,10 @@ const lifetime = createCredentialLifetime({ lifetimeFd: 3, signals: [] });
 lifetime.assertActive();
 report({ step: "open" });
 await new Promise<void>((resolve) => {
-  lifetime.signal.addEventListener("abort", () => resolve());
-  setTimeout(resolve, 20_000);
+  // Cleared on abort: a pending timer would keep this process alive for its
+  // full 20 s after the lifetime had already stopped.
+  const giveUp = setTimeout(resolve, 20_000);
+  lifetime.signal.addEventListener("abort", () => { clearTimeout(giveUp); resolve(); });
 });
 let cause: unknown;
 try { lifetime.assertActive(); } catch (error) { cause = (error as InstanceType<typeof CredentialCancellationError>).stopCause; }
