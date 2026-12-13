@@ -81,7 +81,7 @@ export function denyProbeBatchScript(specs: readonly DenyProbeSpec[]): string {
 export const PROBE_TIMEOUT_EXIT = 124;
 
 /**
- * Judges a proxy-position host gateway probe (`timeout 3 bash -c
+ * Judges a proxy-position host gateway probe (`timeout <bound> bash -c
  * '</dev/tcp/<gateway>/<port>'`). An nftables output-chain drop leaves the SYN
  * unanswered and the kernel retransmits it, so only a timeout (exit 124)
  * proves the firewall dropped it. A refused or unreachable connect (exit 1)

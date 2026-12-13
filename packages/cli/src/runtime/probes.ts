@@ -413,9 +413,19 @@ function unapprovedHostServicePort(approved: readonly number[]): number {
   return port;
 }
 
+/**
+ * How long a gateway probe waits for an answer that must never come. A drop
+ * shows only as silence, so the bound is the whole cost of the probe, paid by
+ * every full validation. One second is the kernel's first SYN retransmit: an
+ * on-link gateway that can answer at all (a SYN-ACK, or a reset when nothing
+ * listens) does so in milliseconds, and the live host-service cases prove an
+ * approved port answers well inside it on each backend.
+ */
+export const HOST_GATEWAY_PROBE_TIMEOUT_SECONDS = 1;
+
 /** The gateway TCP probe body; the address is a strict IPv4 literal. */
 export function hostGatewayTcpProbeCommand(gatewayIp: string, port: number): string {
-  return `timeout 3 bash -c '</dev/tcp/${gatewayIp}/${port}'`;
+  return `timeout ${HOST_GATEWAY_PROBE_TIMEOUT_SECONDS} bash -c '</dev/tcp/${gatewayIp}/${port}'`;
 }
 
 /**

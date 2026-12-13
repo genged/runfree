@@ -298,7 +298,7 @@ test("matching host_service members pass; the uid 1001 gateway probe rides the s
   expect(serverBatch.slice(0, 3)).toEqual(["exec", "--user", "1001:1001"]);
   expect(serverBatch.join(" ")).toContain("RUNFREE_FIREWALL_PROBE");
   // uid 1001 to a port the policy does not approve, as the sixth record.
-  expect(serverBatch.join(" ")).toContain(`timeout 3 bash -c '</dev/tcp/${GATEWAY}/9'`);
+  expect(serverBatch.join(" ")).toContain(`timeout 1 bash -c '</dev/tcp/${GATEWAY}/9'`);
   expect(serverBatch.join(" ")).toContain("runfree_pid_5=$!");
   expect(serverBatch.join(" ")).not.toContain(`/dev/tcp/${GATEWAY}/5432`);
   // Root to every approved port: the accept is uid 1001 only.
