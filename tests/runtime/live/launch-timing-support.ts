@@ -5,7 +5,7 @@
 // with timings on, then grep its `timing: <phase> <detail>` lines" — the
 // latency tranche itself, plus the warm-empty-skip fallback cases in the
 // negative and crash tranches (session-admission-negative.live.test.ts,
-// session-admission-crash.live.test.ts). Three independent copies of the
+// session-admission-crash.live-suite.ts). Three independent copies of the
 // same parser and spawn options is exactly the kind of duplication that lets
 // one of them silently drift (a dropped `timeout`, a different `maxBuffer`),
 // so this is the one place that can drift.
