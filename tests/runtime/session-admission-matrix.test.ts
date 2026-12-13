@@ -111,7 +111,7 @@ describe("internal session admission live matrix", () => {
       "--cleanup-request-after-seconds",
       "90",
     ], "/tmp/matrix-root")).toEqual({
-      agents: ["claude", "codex", "pi"],
+      agents: ["claude", "codex", "pi", "antigravity"],
       backend: "docker-desktop",
       repetitions: 3,
       cleanupRequestAfterSeconds: 90,
@@ -416,14 +416,16 @@ describe("internal session admission live matrix", () => {
       },
     });
 
-    expect(observed).toEqual(["claude", "codex", "pi", "claude", "codex", "pi"]);
+    expect(observed).toEqual(["claude", "codex", "pi", "antigravity", "claude", "codex", "pi", "antigravity"]);
     expect(samples.map((sample) => [sample.iteration, sample.metrics.agent])).toEqual([
       [1, "claude"],
       [1, "codex"],
       [1, "pi"],
+      [1, "antigravity"],
       [2, "claude"],
       [2, "codex"],
       [2, "pi"],
+      [2, "antigravity"],
     ]);
     expect(assertCleanOutcome).toHaveBeenCalledOnce();
     expect(lifecycleLock.release).toHaveBeenCalledTimes(1);
@@ -804,9 +806,10 @@ describe("internal session admission live matrix", () => {
       claude: [10, 20, 100],
       codex: [11, 21, 101],
       pi: [12, 22, 102],
+      antigravity: [13, 23, 103],
     } as const;
     for (let iteration = 1; iteration <= 3; iteration += 1) {
-      for (const agent of ["claude", "codex", "pi"] as const) {
+      for (const agent of ["claude", "codex", "pi", "antigravity"] as const) {
         samples.push({
           iteration,
           metrics: metrics(agent, latencies[agent][iteration - 1] as number, iteration + 3),
@@ -834,6 +837,12 @@ describe("internal session admission live matrix", () => {
         provisioningToSequenceMs: { min: 12, max: 102, p50: 22, p95: 102, values: [12, 22, 102] },
         samples: 3,
       },
+      {
+        agent: "antigravity",
+        dockerOperations: { min: 4, max: 6, p50: 5, p95: 6, values: [4, 5, 6] },
+        provisioningToSequenceMs: { min: 13, max: 103, p50: 23, p95: 103, values: [13, 23, 103] },
+        samples: 3,
+      },
     ]);
   });
 
@@ -842,9 +851,10 @@ describe("internal session admission live matrix", () => {
       { iteration: 1, metrics: metrics("codex", 10, 4) },
       { iteration: 1, metrics: metrics("claude", 10, 4) },
       { iteration: 1, metrics: metrics("pi", 10, 4) },
+      { iteration: 1, metrics: metrics("antigravity", 10, 4) },
     ], 1)).toThrow("sample order or identity is invalid");
     expect(() => aggregateSessionAdmissionMatrix([
       { iteration: 1, metrics: metrics("claude", 10, 4) },
-    ], 1)).toThrow("expected 3 session admission samples, got 1");
+    ], 1)).toThrow("expected 4 session admission samples, got 1");
   });
 });

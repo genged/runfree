@@ -57,7 +57,7 @@ describe("installable runfree CLI: help and usage", () => {
 
     expect(result.status, result.stderr).toBe(0);
     for (const text of [
-      "runfree [--workspace <project-dir>] [claude|codex|pi]",
+      "runfree [--workspace <project-dir>] [claude|codex|pi|antigravity]",
       "runfree init",
       "runfree image init",
       "runfree image approve-context",

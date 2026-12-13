@@ -12,6 +12,7 @@ import util from "node:util";
 import { afterEach, beforeEach, expect, } from "vitest";
 
 import { type PolicyJson } from "@runfree/runtime-contracts/network-policy";
+import { commandExistsTarget } from "../packages/cli/src/command-exists.ts";
 import { defaultConfig, projectControlPaths, type ProjectInfo } from "../packages/cli/src/config.ts";
 import { approveNetworkCandidate, approveRuntimeIsolationControl } from "../packages/cli/src/control/approvals.ts";
 import { captureDesiredPolicyCandidate } from "../packages/cli/src/control/candidates.ts";
@@ -109,8 +110,9 @@ export function realExecutableForRunner(command: string, env: NodeJS.ProcessEnv)
 
 export function fakeProcessRunner(command: string, args: string[], options: SpawnSyncOptions): SpawnSyncReturns<string> {
   const env = envFromSpawnOptions(options);
-  if (command === "command" && args[0] === "-v" && typeof args[1] === "string") {
-    return spawnResult({ status: realExecutableForRunner(args[1], env) ? 0 : 1 });
+  const probed = commandExistsTarget(command, args);
+  if (probed !== undefined) {
+    return spawnResult({ status: realExecutableForRunner(probed, env) ? 0 : 1 });
   }
   const realPath = realExecutableForRunner(command, env);
   const handler = realPath ? fakeCommandHandlers.get(realPath) : undefined;

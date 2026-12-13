@@ -37,8 +37,9 @@ describe("built-in agent descriptors", () => {
         command: "codex -c check_for_update_on_startup=false --dangerously-bypass-approvals-and-sandbox",
       },
       pi: { command: "pi" },
+      antigravity: { command: "agy --dangerously-skip-permissions" },
     });
-    expect(BUILTIN_AGENT_DESCRIPTORS.map((descriptor) => descriptor.id)).toEqual(["claude", "codex", "pi"]);
+    expect(BUILTIN_AGENT_DESCRIPTORS.map((descriptor) => descriptor.id)).toEqual(["claude", "codex", "pi", "antigravity"]);
     expect(BUILTIN_AGENT_DESCRIPTORS.map((descriptor) => descriptor.directLaunch)).toEqual([
       {
         path: "/usr/local/bin/claude",
@@ -49,16 +50,18 @@ describe("built-in agent descriptors", () => {
         args: ["-c", "check_for_update_on_startup=false", "--dangerously-bypass-approvals-and-sandbox"],
       },
       { path: "/usr/local/bin/pi", args: [] },
+      { path: "/usr/local/bin/agy", args: ["--dangerously-skip-permissions"] },
     ]);
-    expect(BUILTIN_AGENT_DESCRIPTORS.map((descriptor) => descriptor.label)).toEqual(["Claude Code", "Codex CLI", "Pi"]);
+    expect(BUILTIN_AGENT_DESCRIPTORS.map((descriptor) => descriptor.label)).toEqual(["Claude Code", "Codex CLI", "Pi", "Antigravity CLI"]);
     expect(MCP_AGENT_IDS).toEqual(["claude", "codex"]);
     expect(BUILTIN_AGENT_DESCRIPTORS.map((descriptor) => agentChoiceLabel(descriptor.id)))
-      .toEqual(["Claude Code (claude)", "Codex CLI (codex)", "Pi (pi)"]);
+      .toEqual(["Claude Code (claude)", "Codex CLI (codex)", "Pi (pi)", "Antigravity CLI (antigravity)"]);
     expect(agentChoiceLabel("custom-agent")).toBe("custom-agent");
     expect(BUILTIN_AGENT_DESCRIPTORS.map((descriptor) => descriptor.requiredServices)).toEqual([
       ["agent-claude"],
       ["agent-codex"],
       ["agent-pi"],
+      ["agent-antigravity"],
     ]);
   });
 
@@ -72,6 +75,8 @@ describe("built-in agent descriptors", () => {
       RUNFREE_AGENT_STATE_CLAUDE_CONFIG_JSON: path.join("/tmp", "runfree-state", "claude.json"),
       RUNFREE_AGENT_STATE_CODEX_HOME: path.join("/tmp", "runfree-state", "codex"),
       RUNFREE_AGENT_STATE_PI_AGENT_DIR: path.join("/tmp", "runfree-state", "pi"),
+      RUNFREE_AGENT_STATE_ANTIGRAVITY_GEMINI_DIR: path.join("/tmp", "runfree-state", "antigravity-gemini"),
+      RUNFREE_AGENT_STATE_ANTIGRAVITY_CONFIG_DIR: path.join("/tmp", "runfree-state", "antigravity-config"),
     });
     expect(composeAgentStateMounts()).toEqual([
       {
@@ -90,8 +95,18 @@ describe("built-in agent descriptors", () => {
         sourceEnv: "RUNFREE_AGENT_STATE_PI_AGENT_DIR",
         target: "/home/agent/.pi/agent",
       },
+      {
+        sourceEnv: "RUNFREE_AGENT_STATE_ANTIGRAVITY_GEMINI_DIR",
+        target: "/home/agent/.gemini",
+      },
+      {
+        sourceEnv: "RUNFREE_AGENT_STATE_ANTIGRAVITY_CONFIG_DIR",
+        target: "/home/agent/.config/antigravity",
+      },
     ]);
     expect(composeAgentEnvironment()).toEqual({
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
       CODEX_CA_CERTIFICATE: "/etc/proxy-ca/proxy-ca.crt",
       CODEX_HOME: "/home/agent/.codex",
       DISABLE_AUTOUPDATER: "1",
@@ -140,6 +155,12 @@ describe("built-in agent descriptors", () => {
     expect(() => validateBuiltinAgentDescriptors([
       cloneDescriptor({ resume: { pickerArgv: ["claude", "--session-id", "x"] } }),
     ])).toThrow("resume argv must not carry --session-id");
+    expect(() => validateBuiltinAgentDescriptors([
+      cloneDescriptor({ resume: { pickerArgv: ["claude", "--resume"], pickerWarning: "two\nlines" } }),
+    ])).toThrow("resume picker warning must be one non-empty line next to a picker argv");
+    expect(() => validateBuiltinAgentDescriptors([
+      cloneDescriptor({ resume: { exactArgvPrefix: ["claude", "--resume"], pickerWarning: "no picker" } }),
+    ])).toThrow("resume picker warning must be one non-empty line next to a picker argv");
   });
 
   // Headless-run spec §3.1 table: the headless argv lives on the descriptor.
@@ -148,6 +169,8 @@ describe("built-in agent descriptors", () => {
       ["claude", { args: ["-p", "--output-format", "stream-json", "--verbose"], outputFormat: "claude-stream-json" }],
       ["codex", { args: ["exec", "--json", "-"], outputFormat: "codex-exec-json" }],
       ["pi", { args: ["--mode", "json", "-p"], outputFormat: "pi-json" }],
+      // No contract-gated headless argv yet, so no `runfree run antigravity`.
+      ["antigravity", undefined],
     ]);
   });
 

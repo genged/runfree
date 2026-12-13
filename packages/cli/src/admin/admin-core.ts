@@ -10,6 +10,7 @@ import childProcess from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { commandExistsArgv } from "../command-exists.ts";
 import { LIFECYCLE_OPERATION_BUDGET_MS, withLifecycleOperationBudget } from "../runtime/lifecycle-operation-budget.ts";
 import { assertSessionDisruptionAuthorized } from "../runtime/session-disruption.ts";
 import { tryAcquireProjectLifecycleLockWithRetry, type ProjectLifecycleLock } from "../runtime/sessions.ts";
@@ -2081,8 +2082,8 @@ function adminSpawnSync(
 }
 
 function commandExists(command: string): boolean {
-  const result = adminSpawnSync("command", ["-v", command], {
-    shell: true,
+  const [shell, args] = commandExistsArgv(command);
+  const result = adminSpawnSync(shell, args, {
     stdio: "ignore",
     env: childEnvForCommand(command),
   });

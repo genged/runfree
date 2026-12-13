@@ -29,6 +29,7 @@ import { scanRecoveryInventory, type RecoveryItem } from "./recovery.ts";
 import { resumeInterruptedSessionThroughAdmission } from "./session-admission-resume.ts";
 import { tryAcquireProjectLifecycleLock } from "./sessions.ts";
 import type { RuntimeContext, RuntimeIO } from "./types.ts";
+import { setOutputWriterForTest } from "../warnings.ts";
 
 const BOOT = "linux:11111111-2222-3333-4444-555555555555";
 const PROCESS_START = "linux:12345";
@@ -439,6 +440,38 @@ describe("resume through session admission", () => {
     expect(mocks.launchBuiltin).not.toHaveBeenCalled();
     const claims = path.join(stateDir, "sessions", "recovery-claims");
     expect(fs.existsSync(claims) ? fs.readdirSync(claims) : []).toEqual([]);
+  });
+
+  test("an agent whose resume cannot choose the conversation warns once before it launches", async () => {
+    hostEvidence(undefined, { command: "antigravity" });
+    const lines: string[] = [];
+    setOutputWriterForTest((line) => lines.push(line));
+    try {
+      mocks.launchBuiltin.mockImplementationOnce(async () => {
+        // The warning is on the terminal before the agent takes it over.
+        expect(lines.join("\n")).toContain("continues the latest conversation in this workspace");
+        return { status: 0, signal: null };
+      });
+      const result = await resumeInterruptedSessionThroughAdmission({ preparedRuntime: preparedRuntime(), io, item: firstItem() });
+      expect(result.status).toBe(0);
+      expect(mocks.launchBuiltin).toHaveBeenCalledWith("antigravity", { resume: {} });
+      expect(lines.filter((line) => line.includes("/resume inside agy"))).toHaveLength(1);
+    } finally {
+      setOutputWriterForTest(undefined);
+    }
+  });
+
+  test("a picker resume of an agent without a picker warning prints nothing extra", async () => {
+    hostEvidence(undefined, { command: "pi" });
+    const lines: string[] = [];
+    setOutputWriterForTest((line) => lines.push(line));
+    try {
+      await resumeInterruptedSessionThroughAdmission({ preparedRuntime: preparedRuntime(), io, item: firstItem() });
+      expect(mocks.launchBuiltin).toHaveBeenCalledWith("pi", { resume: {} });
+      expect(lines).toEqual([]);
+    } finally {
+      setOutputWriterForTest(undefined);
+    }
   });
 
   test("refuses a non-built-in agent before any Docker or claim effect", async () => {
