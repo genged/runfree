@@ -51,11 +51,13 @@ const cliE2eTests = ["e2e/**/*.test.ts"];
 const cliE2eLiveTests = ["e2e/**/*.live.test.ts"];
 // How many live files run at once, before the Docker memory cap
 // (`tests/runtime/live/workers.ts`).
-const DEFAULT_LIVE_RUNTIME_WORKERS = 4;
-// The core tier is the per-change gate, run on whatever laptop is at hand;
-// two files at a time keeps Docker Desktop clear of the memory pressure that
-// dropped the daemon mid-run under four (2026-09-25).
-const DEFAULT_CORE_LIVE_RUNTIME_WORKERS = 2;
+// Eight is the most the daemon's networks allow, not a memory figure: each
+// file holds three Docker networks, and Docker's default address pools give
+// out about thirty. Memory is the cap's job, so a small Docker VM still runs
+// one to four files. The core tier once ran two at a time because four
+// dropped a Docker Desktop daemon under memory pressure (2026-09-25); that
+// was before the cap, which now lowers both tiers the same way.
+const DEFAULT_LIVE_RUNTIME_WORKERS = 8;
 
 // Which live files the selected tier runs (`tests/runtime/live/tiers.ts`).
 // Core: the core files plus the mixed files, whose extended cases skip.
@@ -83,7 +85,7 @@ function selectedLiveRuntimeWorkers(): number {
   if (!liveRuntimeEnabled) return 1;
   const selected = liveRuntimeWorkers({
     configured: process.env[LIVE_RUNTIME_WORKERS_ENV],
-    tierDefault: liveRuntimeTier === "core" ? DEFAULT_CORE_LIVE_RUNTIME_WORKERS : DEFAULT_LIVE_RUNTIME_WORKERS,
+    tierDefault: DEFAULT_LIVE_RUNTIME_WORKERS,
     dockerMemoryBytes: readDockerMemoryBytes,
   });
   const note = describeMemoryLimit(selected);
@@ -124,20 +126,23 @@ const liveRuntimeProject: TestProjectConfiguration = {
     // Forks, not threads: a live tranche spawns Docker work and must be
     // killable as a process.
     //
-    // Files run four-at-a-time by default. Each file owns a separate Compose
+    // Files run up to eight at a time by default. Each file owns a separate Compose
     // project with its own networks and its own project-hash-derived callback
     // port, so concurrent files do not share runtime state; what they share is
     // the daemon. The original one-at-a-time setting cited address-pool
     // exhaustion, but that hazard is *leaked* networks accumulating across runs
     // (`tests/runtime/reclaim-sandbox-runtimes.sh`), not concurrent ones —
-    // four files hold twelve networks against Docker's default pools.
+    // eight files hold twenty-four networks against Docker's default pools.
     //
-    // Four rather than three because the first parallel run (Docker Desktop,
+    // More than one because the first parallel run (Docker Desktop,
     // 2026-09-21) measured no contention penalty at all: `attached: peer lock
     // observation` took 35,828 ms beside two other live files, against
     // 35,627 ms in the serial run of 2026-09-11, and `preparation across lease
     // expiry` 55,159 ms against 54,074 ms. Wall clock was 606 s for 1,371 s of
-    // work. Concurrency is not what these phases are waiting on.
+    // work. Concurrency is not what these phases are waiting on. Vitest
+    // starts the files that took longest in the last run first (its results
+    // cache; by file size on a first run), so the wall clock tends to the
+    // longest single file.
     //
     // The real limits are host memory (a 2026-09-06 run was killed by memory
     // pressure even at one worker) and the ~1-in-1000 chance that two generated

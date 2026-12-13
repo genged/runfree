@@ -88,6 +88,7 @@ import {
   type HeldSessionState,
 } from "../session-admission-crash.ts";
 import { sessionAdmissionCrashEntryArgv } from "../../support/prebuilt-entry.ts";
+import { type LaterParts, selectPart } from "./parts.ts";
 import { liveTierSelected } from "./tiers.ts";
 import { startRunfree } from "./attached-support.ts";
 import {
@@ -103,8 +104,8 @@ import {
 // resumes from colliding) and is core; the single-crash-point sweep and
 // recovery-lifecycle cases below it are availability/recovery proofs and stay
 // extended.
-const coreTest = liveTierSelected("core") ? test : test.skip;
-const extendedTest = liveTierSelected("extended") ? test : test.skip;
+const coreTestBase = liveTierSelected("core") ? test : test.skip;
+const extendedTestBase = liveTierSelected("extended") ? test : test.skip;
 
 // The public shape `runfree resume --json` prints (`recoveryInventoryJson`).
 type CliRecoveryInventory = {
@@ -431,7 +432,25 @@ function installServedSetReadFailureShim(base: NodeJS.ProcessEnv): { directory: 
   return { directory, env: { ...base, PATH: searchPath ? `${directory}${path.delimiter}${searchPath}` : directory } };
 }
 
-describe("per-session admission survives a crash at every transition", () => {
+// Parts 2 and up, by case title (`parts.ts`). Every case not listed here is part 1.
+// Cases of one part run in the order they have in this file.
+const LATER_PARTS: LaterParts = [
+  [
+    "a stopped orphan with no record is removed by the next warm launch's reconcile",
+    "a warm launch whose reconcile fails drops the warm-proof record, and the next launch recovers",
+    "a cold launch's owner killed after admission leaves no authority, and the next launch recovers",
+    "a peer's owner killed during another launch's warm peer judgement is reconciled away, and the launch refuses until a retry validates fully",
+  ],
+];
+
+/** Registers part `part` (0-based) of this suite in the calling test file. */
+export function defineSessionAdmissionCrashSuite(part: number): void {
+const selection = selectPart(LATER_PARTS, part, "session-admission-crash");
+const coreTest = selection.only((title, body, timeoutMs) => coreTestBase(title, body, timeoutMs));
+const extendedTest = selection.only((title, body, timeoutMs) => extendedTestBase(title, body, timeoutMs));
+// Vitest fails a describe with no case, so each describe is registered only in
+// the part that holds its cases: part 1 is this one, part 2 the one below.
+if (part === 0) describe(`per-session admission survives a crash at every transition (part ${part + 1} of ${LATER_PARTS.length + 1})`, () => {
   const backend = requiredBackend();
   let fixture: LiveFixture;
   let runtimeDestroyed = false;
@@ -1298,7 +1317,7 @@ describe("per-session admission survives a crash at every transition", () => {
 // stages, not the long-lived one the crash sweep above depends on for its own
 // different reason (holding a session open to crash it mid-attach), so this
 // gets its own fixture rather than sharing the one above.
-describe("a crashed session with no record falls back from the warm-empty skip", () => {
+if (part === 1) describe(`a crashed session with no record falls back from the warm-empty skip (part ${part + 1} of ${LATER_PARTS.length + 1})`, () => {
   let fixture: LiveFixture;
   let proxyId: string;
   let stateDir: string;
@@ -1545,3 +1564,7 @@ describe("a crashed session with no record falls back from the warm-empty skip",
     }
   }, TEST_TIMEOUT_MS);
 });
+// Vitest runs describe bodies after this function returns, so the check waits
+// for collection to finish: it runs before the first case of the file.
+beforeAll(() => selection.done());
+}

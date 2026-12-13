@@ -614,7 +614,8 @@ const fs = require("node:fs");
 const marker = process.argv[1];
 let count = 0;
 for (const entry of fs.readdirSync("/proc")) {
-  if (!/^[0-9]+$/.test(entry)) continue;
+  // Not this counter: its own argv holds the marker.
+  if (!/^[0-9]+$/.test(entry) || Number(entry) === process.pid) continue;
   let cmdline;
   try { cmdline = fs.readFileSync("/proc/" + entry + "/cmdline", "utf8"); } catch { continue; }
   if (cmdline.includes(marker)) count++;
