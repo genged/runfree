@@ -224,10 +224,6 @@ describe("runtime topology generation v2", () => {
     const compose = canonicalRenderedCompose();
     const variables = composeInterpolationVariables(compose);
 
-    // Post-cutover the render carries no Compose MCP callback relay sidecar;
-    // the callback is a per-session ingress forwarder outside the generation.
-    expect(compose.includes("  mcp_callback:")).toBe(false);
-    expect(variables.includes("RUNFREE_CALLBACK_RELAY_IP")).toBe(false);
     expect(variables.every((name) => Object.hasOwn(RUNTIME_COMPOSE_INTERPOLATION_PROJECTIONS_V2, name))).toBe(true);
     expect(() => runtimeTopologyGenerationV2({
       compose,

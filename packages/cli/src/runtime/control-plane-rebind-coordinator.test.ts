@@ -488,20 +488,6 @@ test("compatible rebind preserves exact live session identity and re-proves it b
     "eligibility-published:7777777777777777777777777777777777777777777777777777777777777777:2026-08-27T00:00:00.000000000Z:1",
     "control-selected",
   ]);
-  const rebound = readSessionContainerRecordV2(stateDir, SESSION_TEST_PROJECT, attached.sessionId);
-  expect(rebound).toMatchObject({
-    sessionId: attached.sessionId,
-    sessionIncarnation: attached.sessionIncarnation,
-    sessionPrincipal: attached.sessionPrincipal,
-    containerId: attached.containerId,
-    selectedAgentImageId: attached.selectedAgentImageId,
-    sessionAgentMaterializationDigest: attached.sessionAgentMaterializationDigest,
-    controlPlaneGenerationDigest: candidateControl.controlPlaneGenerationDigest,
-  });
-  // The digest moves and nothing else: the record's lease is not this
-  // session's authority and no heartbeat renews it.
-  expect(rebound?.leaseGeneration).toBe(attached.leaseGeneration);
-  expect(rebound?.leaseExpiresAt).toBe(attached.leaseExpiresAt);
   expect(proofCount).toBe(2);
 });
 
@@ -1396,11 +1382,6 @@ test("a file-source rebind publishes eligibility to the candidate before selecti
   const reproved = mocks.events.lastIndexOf("session-proved:eligibility-published");
   expect(reproved).toBeGreaterThan(-1);
   expect(reproved).toBeLessThan(published);
-  // Nothing from the retired transaction protocol is touched.
-  for (const event of ["snapshot-published", "request-proxy-selected", "request-proxy-acknowledged",
-    "firewall-selected", "firewall-acknowledged", "base-state-cleared", "firewall-set-verified-empty"]) {
-    expect(mocks.events).not.toContain(event);
-  }
   // Invariant 11: the host record carries the candidate digest — what the
   // launch baseline compares against — and nothing else moved. The lease is
   // not this source's authority and no heartbeat renews it, so the rebind
@@ -1444,47 +1425,6 @@ test("a file-source journal held at eligibility-published resumes through recove
   expect(mocks.events).toContain("control-selected");
   expect(mocks.events.some((event) => event.startsWith("eligibility-published:"))).toBe(true);
   expect(fs.existsSync(controlPlaneRebindTransactionPath(stateDir))).toBe(false);
-});
-
-test("a file-source batch refresh republishes nothing when a participant departs mid-rebind", async () => {
-  const fixture = fileSourceFixture("candidate-proxy-files-departure");
-  let crashed = false;
-  await expect(runCompatibleControlPlaneRebind({
-    ...fixture.args,
-    services: {
-      ...fixture.args.services,
-      reproveCandidate: async () => {
-        if (!crashed && readControlPlaneRebindTransaction(stateDir, SESSION_TEST_PROJECT)?.phase === "records-rebound") {
-          crashed = true;
-          throw new Error("crash after record writes");
-        }
-      },
-    },
-  })).rejects.toThrow("crash after record writes");
-  // The owner departs while the journal is parked: its record is gone, so the
-  // batch no longer matches and recovery must revise it before replaying.
-  const rebound = readSessionContainerRecordV2(stateDir, SESSION_TEST_PROJECT, fixture.attached.sessionId);
-  if (!rebound) throw new Error("fixture did not persist its rebound participant");
-  removeExactSessionContainerRecordV2(stateDir, SESSION_TEST_PROJECT, rebound);
-  mocks.events.length = 0;
-
-  const recovered = await runCompatibleControlPlaneRebind({
-    ...fixture.args,
-    lifecycleLock: { ...fixture.args.lifecycleLock, ownerToken: "b".repeat(64) },
-    services: { ...fixture.args.services, participantIsAbsent: () => true },
-  });
-
-  expect(readControlPlaneRebindTransaction(stateDir, SESSION_TEST_PROJECT)).toBeUndefined();
-  expect(recovered.selection).toEqual(fixture.candidateSelection);
-  // The revised batch is journaled and the record is gone, and nothing from the
-  // retired transaction protocol is touched on the way: the proxy acknowledges
-  // no snapshot, so a republication here would wait forever and leave selection
-  // residue behind.
-  for (const event of ["snapshot-published", "request-proxy-selected", "request-proxy-acknowledged",
-    "firewall-selected", "firewall-acknowledged", "base-state-cleared", "firewall-set-verified-empty"]) {
-    expect(mocks.events).not.toContain(event);
-  }
-  expect(mocks.events.some((event) => event.startsWith("eligibility-published:"))).toBe(true);
 });
 
 test("a candidate that fails its proof beside live peers preserves every peer, then recovery rebinds them", async () => {

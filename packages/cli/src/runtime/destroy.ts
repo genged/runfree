@@ -46,7 +46,7 @@ import {
 } from "./container-inventory.ts";
 import { dockerClientEnvOptions, filterValues, type RuntimeDocker } from "./docker.ts";
 import { createDockerClient, type DockerClient } from "./docker-client.ts";
-import { removeHelperState } from "./ephemeral-helper-residue.ts";
+import { removeHelperState, sweepProjectHelpers } from "./ephemeral-helper-residue.ts";
 import {
   enumerateSessionContainerRecordsV2,
   listIllegibleSessionContainerRegistryAsidesV2,
@@ -298,7 +298,9 @@ function runningUnclaimedProjectContainers(
  * generation is in neither set and may still hold consumer authority.
  * Stopping is deliberately the only action taken from this label scan: a
  * label never authorizes removal (that stays record-bound, or behind the
- * explicit --force residue pass), but a stopped container holds no live
+ * explicit --force residue pass; the one exception is the ephemeral-helper
+ * sweep, which needs the project id and the helper role together and runs
+ * under the lock that every helper run holds), but a stopped container holds no live
  * authority while addresses are freed. Plain destroy only reaches this after
  * refusing on running unclaimed containers, so without --force this stops
  * nothing that a record or Compose does not claim.
@@ -949,6 +951,25 @@ export function runFencedProjectDestroy(input: FencedProjectDestroyInput): numbe
   ).values()];
   const project = docker.projectForWorkspace();
   const journalContainerIds = journals ? lifecycleJournalContainerIds(journals) : Object.freeze([]);
+  // Helpers run only under the lifecycle lock, which destroy holds, so any
+  // project helper Docker shows is residue with its own reclaimer: removed
+  // here even by a plain destroy, before the unclaimed-container refusal
+  // (an orphaned client may have started one) and before Compose (a leftover
+  // deny probe on the internal network would block network removal). An
+  // unconfirmed sweep is reported; what it left is then handled as residue.
+  try {
+    sweepProjectHelpers({
+      lifecycleLock: input.lifecycleLock,
+      containmentIO: input.io,
+      stateDir,
+      dockerEnv: dockerClientEnvOptions(context).env,
+    }, expectedProject.projectId);
+  } catch (error) {
+    // A lost lock is not an unconfirmed sweep: nothing after it may run.
+    input.lifecycleLock.assertHeld();
+    console.error(error instanceof Error ? error.message : String(error));
+  }
+
   if (!input.force) {
     // A running container that neither a record nor Compose claims may be a
     // live session whose record was lost. Plain destroy promises to only

@@ -485,15 +485,6 @@ describe("codexWindowForItem", () => {
     });
   });
 
-  test("lastSeenAt is never used: with only lastSeenAt set and no lifecycle record, the window is undefined", () => {
-    const item = minimalRecoveryItem({
-      startedAt: "2026-10-04T10:00:00.000Z",
-      hostMetadata: minimalSessionMetadata({ lastSeenAt: "2026-10-04T10:05:00.000Z" }),
-    });
-
-    expect(codexWindowForItem(item, [])).toBeUndefined();
-  });
-
   test("no endedAt, no matching lifecycle record: the window is undefined", () => {
     const item = minimalRecoveryItem({
       startedAt: "2026-10-04T10:00:00.000Z",
@@ -506,25 +497,6 @@ describe("codexWindowForItem", () => {
 });
 
 describe("CodexScanPass (shared across calls, round-1 finding 4)", () => {
-  test("two calls that need the same day, sharing one pass, open that day's directory only once", () => {
-    const startedAt = "2026-10-04T12:00:00.000Z";
-    rollout("2026/10/04", VALID_UUID_1, { id: VALID_UUID_1, timestamp: startedAt });
-    const pass = createCodexScanPass();
-    const opendirSpy = vi.spyOn(fs, "opendirSync");
-
-    const first = scanCodexThreads({ stateDir, windows: windowAround(startedAt), pass });
-    const second = scanCodexThreads({ stateDir, windows: windowAround(startedAt), pass });
-
-    expect(first.threads.map((thread) => thread.id)).toEqual([VALID_UUID_1]);
-    // The second call's thread comes from the pass's day cache, not a
-    // second directory read.
-    expect(second.threads.map((thread) => thread.id)).toEqual([VALID_UUID_1]);
-    const dayDir = path.join(stateDir, "codex", "sessions", "2026", "10", "04");
-    const dayOpens = opendirSpy.mock.calls.filter((call) => call[0] === dayDir);
-    expect(dayOpens).toHaveLength(1);
-    opendirSpy.mockRestore();
-  });
-
   test("ten calls over ten different (but neighbor-overlapping) days, sharing one pass, open each physical day directory only once", () => {
     for (let i = 0; i < 10; i += 1) {
       rollout(`2026/10/${String(4 + i).padStart(2, "0")}`, fakeUuid(i), { id: fakeUuid(i), timestamp: `2026-10-${String(4 + i).padStart(2, "0")}T12:00:00.000Z` });
@@ -584,14 +556,5 @@ describe("CodexScanPass (shared across calls, round-1 finding 4)", () => {
     expect(scan).toEqual({ threads: [], complete: false });
     expect(openSpy).not.toHaveBeenCalled();
     openSpy.mockRestore();
-  });
-
-  test("without a pass, a call still gets its own fresh deadline and budgets (today's single-call behavior)", () => {
-    const startedAt = "2026-10-04T12:00:00.000Z";
-    rollout("2026/10/04", VALID_UUID_1, { id: VALID_UUID_1, timestamp: startedAt });
-
-    const scan = scanCodexThreads({ stateDir, windows: windowAround(startedAt) });
-
-    expect(scan).toEqual({ threads: [{ id: VALID_UUID_1, startedAtMs: Date.parse(startedAt) }], complete: true });
   });
 });

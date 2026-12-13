@@ -249,7 +249,6 @@ describe("session-container lifecycle records", () => {
     expect(parseSessionContainerRecordV2({ ...record, launchPath: "usr/local/bin/codex" })).toBeUndefined();
     expect(parseSessionContainerRecordV2({ ...record, launchArgs: ["safe", "bad\u0000arg"] })).toBeUndefined();
     expect(parseSessionContainerRecordV2({ ...record, interactive: false, tty: true })).toBeUndefined();
-    expect(parseSessionContainerRecordV2({ ...record, command: "x".repeat(65) })).toBeUndefined();
   });
 
   test("keeps the lifecycle display command within the shared registry bound", () => {

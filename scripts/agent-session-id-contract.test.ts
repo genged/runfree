@@ -85,12 +85,7 @@ describe("CONTRACT_NODE_IMAGE", () => {
 });
 
 describe("assertAgentSessionIdContract", () => {
-  test("passes when all four contract lines report ok", () => {
-    const run: ContractRunner = () => OK_RESULT;
-    expect(() => assertAgentSessionIdContract(run)).not.toThrow();
-  });
-
-  test("passes the minted uuid through to the runner", () => {
+  test("passes when all four contract lines report ok, handing the runner the minted uuid", () => {
     let seenUuid = "";
     const run: ContractRunner = (_script, uuid) => {
       seenUuid = uuid;

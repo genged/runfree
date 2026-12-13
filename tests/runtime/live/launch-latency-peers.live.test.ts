@@ -284,7 +284,7 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
   coreTest("a peer whose session file lapsed while its owner slept is a miss, and after it wakes the launch beside it is warm", async () => {
     const proxyId = composeServiceContainerId(composeProjectName(fixture), "proxy");
     let peers: HeldPeer[] = [];
-    let stoppedGroup: number | undefined;
+    let stoppedOwner: number | undefined;
     try {
       // A short internal lease so the file lapses in seconds, and a fast heartbeat so it comes back promptly.
       peers = await startHeldPeers(fixture, 1, { ...PEER_LOCK_LEASE_ENV, RUNFREE_SESSION_HEARTBEAT_CADENCE_MS: "2000" });
@@ -293,17 +293,21 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
       const address = containerAddressOnNetwork(sleeper.container, internalNetworkId(composeProjectName(fixture)));
       const fileActive = (): boolean | undefined => servedSessionFiles(proxyId).find((file) => file.sourceIp === address)?.wallActive;
       if (sleeper.run.pid === undefined) throw new Error("the peer's owner has no pid");
-      // The host sleeps: the owner stops beating, and the proxy's own clock lapses its file.
-      stoppedGroup = sleeper.run.pid;
-      process.kill(-stoppedGroup, "SIGSTOP");
+      // The owner sleeps: it stops beating, and the proxy's own clock lapses its file.
+      // Only the owner is stopped. An interactive session's credential watcher
+      // shares its process group, and a watcher frozen while it holds the
+      // control lock would refuse the launch below for a reason this test does
+      // not prove.
+      stoppedOwner = sleeper.run.pid;
+      process.kill(stoppedOwner, "SIGSTOP");
       await waitUntil(() => (fileActive() !== true ? true : undefined), 120_000, "the sleeping peer's session file to lapse");
       const asleep = launchClaudeTimed(fixture);
       const verdict = timing(asleep.output, "validation:warm-peer").at(-1) ?? "";
       expect(["miss:peer-file-expired", "miss:peer-file-missing"], describeOutput(asleep.output)).toContain(verdict);
       expect(milliseconds(asleep.output, "runtime-validation")).toBeGreaterThan(0);
-      // The host wakes: the owner beats again and its file is current.
-      process.kill(-stoppedGroup, "SIGCONT");
-      stoppedGroup = undefined;
+      // The owner wakes: it beats again and its file is current.
+      process.kill(stoppedOwner, "SIGCONT");
+      stoppedOwner = undefined;
       await waitUntil(() => (fileActive() === true ? true : undefined), 120_000, "the woken peer's session file to be current");
       // The asleep launch's reconcile may have found the lapsed file's peer
       // still owned, so it may or may not have recorded; one more full launch
@@ -313,7 +317,7 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
       expect(timing(awake.output, "validation:warm-peer"), describeOutput(awake.output)).toContain("match");
       expect(dockerOrThrow("peer state", ["inspect", "-f", "{{.State.Running}}", sleeper.container])).toBe("true");
     } finally {
-      if (stoppedGroup !== undefined) process.kill(-stoppedGroup, "SIGCONT");
+      if (stoppedOwner !== undefined) process.kill(stoppedOwner, "SIGCONT");
       releaseHoldMarker(fixture);
       await endHeldPeers(peers);
       await forceCleanSessions(fixture);

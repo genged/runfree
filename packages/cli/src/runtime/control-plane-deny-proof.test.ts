@@ -50,7 +50,6 @@ test("mints one sealed firewall observation from the exact validated session-onl
     proxyContainerId: PROXY_ID,
   });
   // The receipt hashes the exact live nft JSON string that was validated.
-  expect(observation.nftablesTableSha256).toMatch(/^sha256:[a-f0-9]{64}$/);
   expect(observation.nftablesTableSha256).toBe(
     `sha256:${crypto.createHash("sha256").update(nftables.rawJson).digest("hex")}`,
   );

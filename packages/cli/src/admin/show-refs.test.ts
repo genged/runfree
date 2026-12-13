@@ -21,10 +21,10 @@ describe("--show-refs", () => {
   });
 
   test("control bytes and bidi overrides never reach the terminal", () => {
-    const hostile = "op://A/\u001b]0;pwned\u0007b/\r\nc\u202e\u2066\u0085\u007f";
+    const hostile = "op://A/\u001b]0;pwned\u0007b/\r\nc\u202e\u2066\u0085\u007f\u061c\u200e\u200f";
     const shown = printableSecretRef(hostile);
-    expect(shown).toBe("op://A/?]0;pwned?b/??c????");
-    expect(shown).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u);
+    expect(shown).toBe("op://A/?]0;pwned?b/??c???????");
+    expect(shown).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u);
     const line = describeSource({ source: "1password", ref: hostile }, { showRefs: true });
     expect(line).toBe(`1password ${shown}`);
     expect(namedSourceDisplay({ ...jwt, privateKey: { source: "1password", ref: hostile } } as never, true)).toContain(`private key: 1password ${shown}`);

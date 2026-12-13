@@ -520,8 +520,7 @@ test("one-shot handoff cannot replay", () => {
   attachLaunchHandoff(authority, handoffFor(prepared, lock));
   const taken = takeLaunchHandoff(authority);
   if (!taken) throw new Error("the handoff was not attached");
-  // Neither the slot nor a second consumption hands the proof out again.
-  expect(takeLaunchHandoff(authority)).toBeUndefined();
+  // A second consumption does not hand the proof out again.
   expect(consumePreparedRuntime({ preparedRuntime: authority, lifecycleLock: lock, io: prepared.io, handoff: taken }).plan)
     .toBe(prepared.activePlan);
   expect(() => consumePreparedRuntime({ preparedRuntime: authority, lifecycleLock: lock, io: prepared.io, handoff: taken }))

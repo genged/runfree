@@ -291,7 +291,13 @@ export function buildTokenAutoRefreshSpawnPlan(input: {
       ...(input.unattended ? ["--unattended"] : []),
     ],
     options: {
-      detached: process.platform !== "win32",
+      // An interactive session's watcher keeps the session's controlling
+      // terminal, so its 1Password app reads use the approval the launch got
+      // in that terminal. 1Password ties an approval to the terminal session;
+      // an `op` without one asks again on every read. A headless run's watcher
+      // reads only sources that never ask, so it needs no terminal; in a new
+      // session it does not get the terminal's SIGHUP, which the run survives.
+      detached: input.unattended === true && process.platform !== "win32",
       env,
       stdio,
     },
@@ -326,10 +332,10 @@ function closeTokenAutoRefreshLifetimePipe(child: childProcess.ChildProcess, pla
   }
 }
 
-// The watcher only: it ends the providers it started (each leads its own
-// process group) and joins them before it exits. A signal to its whole group
-// would also kill an in-flight Docker client, turning a completed proxy write
-// into an unknown outcome.
+// The watcher only: it ends the providers it started and joins them before it
+// exits. The watcher shares the session's process group, and a signal to an
+// in-flight Docker client would turn a completed proxy write into an unknown
+// outcome.
 function stopTokenAutoRefreshChild(child: childProcess.ChildProcess): void {
   if (child.exitCode !== null || child.signalCode !== null) return;
   child.kill("SIGTERM");

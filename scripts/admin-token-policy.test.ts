@@ -129,6 +129,8 @@ import {
   tokenStatusFilePath,
   exampleTokenPolicy,
   expectProxyTokenRemoval,
+  unstampWatchLine,
+  WATCH_LOG_STAMP,
 } from "./admin-token-policy.test-harness.ts";
 
 installAdminTestFixture();
@@ -3080,8 +3082,8 @@ describe("convergent proxy token store", () => {
       };
       return { fakeDocker, heldAt, opLogPath, watch };
     }
-    const refusalLines = (stderr: string) => stderr.split("\n").filter((line) => line.startsWith("credential sync watch refused: "));
-    const recoveryLines = (stderr: string) => stderr.split("\n").filter((line) => line.startsWith("credential sync watch resumed"));
+    const refusalLines = (stderr: string) => stderr.split("\n").map(unstampWatchLine).filter((line) => line.startsWith("credential sync watch refused: "));
+    const recoveryLines = (stderr: string) => stderr.split("\n").map(unstampWatchLine).filter((line) => line.startsWith("credential sync watch resumed"));
 
     test("a refused watcher pass logs its cause once, marks due tokens stale, and logs its recovery once", async () => {
       const fixture = await refusedWatchFixture({ due: true });
@@ -4202,18 +4204,6 @@ describe("convergent proxy token store", () => {
       expect(readTokenStatus().github).toMatchObject({ ok: false, state: "failed" });
       expect(readReceiptsFile()).toHaveLength(0);
     });
-
-    test("an explicit source-truth credential sync still deletes on a definitive failure", async () => {
-      writeGithubOnePasswordFixture();
-      const fakeDocker = installTokenSyncDockerFake();
-      const hostOpBin = makeHostOpBin();
-      installFakeOp(hostOpBin, { output: "ghp_secret\n" });
-      await populate(fakeDocker, hostOpBin);
-      installFakeOp(hostOpBin, { exitCode: 1, stderr: 'could not read secret "op://Private/GitHub/token": item not found in vault\n' });
-      const explicit = await runAdmin(() => credentialSyncIntent(syncInput), opEnv(fakeDocker, hostOpBin));
-      expect(explicit.status).toBe(1);
-      expect(tokenRemovalCount(fakeDocker.dockerLog)).toBe(1);
-    });
   });
 
   // F01: launch preparation shares a successful exact 1Password read across
@@ -4720,6 +4710,31 @@ describe("convergent proxy token store", () => {
       holder.kill("SIGKILL");
       fs.rmSync(lockPath, { recursive: true, force: true });
     }
+  });
+
+  test("a quiet watch logs each failed credential with its time and reason", async () => {
+    writeGithubOnePasswordFixture();
+    writeTokenConfig({ github: { source: "env", env: "GITHUB_TOKEN", refreshEverySeconds: 60 } });
+    const fakeDocker = installTokenSyncDockerFake();
+
+    const env: Record<string, string | undefined> = {
+      FAKE_DOCKER_LOG: fakeDocker.dockerLog,
+      GITHUB_TOKEN: undefined,
+      PATH: `${fakeDocker.fakeBin}${path.delimiter}${process.env.PATH ?? ""}`,
+      RUNFREE_LOG_TIMESTAMPS: "1",
+      RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "1",
+      RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "0",
+    };
+    const watch = await runAdmin(() => credentialSyncIntent({ verbose: false, watch: true, quiet: true, delayFirstSync: false, cacheSourceSecrets: true }), env);
+
+    expect(watch.status, watch.stderr).toBe(0);
+    const failures = watch.stderr.split("\n").filter((line) => line.includes("credential sync watch failed for"));
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatch(WATCH_LOG_STAMP);
+    // The same reason `credential status` records for the token.
+    const reason = readTokenStatus().github?.message;
+    expect(reason).toBeTruthy();
+    expect(unstampWatchLine(failures[0] ?? "")).toBe(`credential sync watch failed for github: ${reason}`);
   });
 
   test("a transient store-generation read failure keeps the watch scheduled instead of stopping it", async () => {
@@ -5580,13 +5595,7 @@ describe("google-service-account sources", () => {
 
     test.each<[string, () => string, string]>([
       ["not JSON (with a sentinel)", () => `{"a": ${GSC_SENTINEL}`, "key JSON is not valid JSON"],
-      ["a user credential", () => gscKeyJson({ type: "authorized_user" }), "key JSON field type is not service_account"],
-      ["an EC key", () => gscKeyJson({ private_key: crypto.generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString() }), "key JSON field private_key is not an RSA key"],
-      ["an RSA 1024 key", () => gscKeyJson({ private_key: crypto.generateKeyPairSync("rsa", { modulusLength: 1024 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString() }), "key JSON field private_key is shorter than 2048 bits"],
-      ["an encrypted PEM", () => gscKeyJson({ private_key: keyA.privateKey.export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "pw" }).toString() }), "key JSON field private_key is encrypted"],
-      ["a bad private_key_id", () => gscKeyJson({ private_key_id: "XYZ" }), "key JSON field private_key_id is not 40 lowercase hex characters"],
       ["a client_email with an escape", () => gscKeyJson({ client_email: "a\u001b[31m@b.iam.gserviceaccount.com" }), "key JSON field client_email is not a service account email"],
-      ["another universe", () => gscKeyJson({ universe_domain: "example.com" }), "key JSON field universe_domain is not googleapis.com"],
       ["bad PEM bytes with a sentinel", () => gscKeyJson({ private_key: `-----BEGIN PRIVATE KEY-----\n${GSC_SENTINEL}\n-----END PRIVATE KEY-----\n` }), "key JSON field private_key is not a valid private key"],
     ])("refuses a key JSON that is %s after the verification read and writes nothing", async (_label, output, message) => {
       bindGscToken();

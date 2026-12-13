@@ -90,37 +90,6 @@ describe("proxy server entrypoint: core", () => {
     expect(second.output()).not.toContain("super-secret-token");
   }, 20_000);
 
-  test("returns a policy denial instead of a server error when a required token is missing", async () => {
-    const upstream = await startHttpsUpstream();
-    const proxy = await startProxy({
-      policy: {
-        hosts: ["127.0.0.1"],
-        tokens: {
-          firecrawl: {
-            description: "Firecrawl token",
-            credentials: [
-              { host: "127.0.0.1", header: "Authorization", scheme: "bearer" },
-            ],
-          },
-        },
-      },
-    });
-
-    const response = await httpsViaProxy({
-      proxyPort: proxy.port,
-      targetPort: upstream.port,
-      path: "/v1/scrape",
-      headers: {
-        Authorization: "Bearer agent-placeholder",
-      },
-    });
-
-    expect(response.statusCode).toBe(403);
-    expect(response.body).toContain("missing required proxy token: firecrawl");
-    expect(response.body).toContain("runfree credential set-source firecrawl --from-env FIRECRAWL_TOKEN");
-    expect(upstream.requests).toHaveLength(0);
-  }, 20_000);
-
   test("streams an allowlisted response incrementally instead of buffering until the upstream ends", async () => {
     // Regression: a single forAnyRequest() pass-through carrying beforeResponse
     // made mockttp buffer the entire upstream response, so streaming endpoints

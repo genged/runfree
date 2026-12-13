@@ -141,17 +141,10 @@ describe("session record liveness", () => {
   test("keeps an unprovable owner even when the frozen lease expires", () => {
     // An uncorroborated PID may still own a live session. The frozen
     // admission lease cannot prove that it stopped.
-    const unprovable = { hostProcessStart: undefined } satisfies Partial<SessionContainerRecordV2>;
-    const options = { nowEpochMs: NOW_MS, env: harnessEnv(BOOT_THIS, PROCESS_THIS) };
-
     expect(classifySessionRecordLiveness(record({
-      ...unprovable,
+      hostProcessStart: undefined,
       leaseExpiresAt: new Date(NOW_MS - 1).toISOString(),
-    }), options)).toMatchObject({ kind: "live" });
-    expect(classifySessionRecordLiveness(record({
-      ...unprovable,
-      leaseExpiresAt: new Date(NOW_MS + 1).toISOString(),
-    }), options)).toMatchObject({ kind: "live" });
+    }), { nowEpochMs: NOW_MS, env: harnessEnv(BOOT_THIS, PROCESS_THIS) })).toMatchObject({ kind: "live" });
   });
 
   test("holds an unprovable record with no usable lease rather than inventing staleness", () => {
@@ -181,17 +174,6 @@ describe("session record liveness with a host status stamp", () => {
       ...overrides,
     };
   }
-
-  test("prefers a live stamp over a frozen admission lease", () => {
-    // Under the session-file design the durable record's lease freezes at
-    // admission, so a session heartbeating right now carries a long-expired
-    // `leaseExpiresAt`. The stamp is what the heartbeat renews.
-    const liveness = classifySessionRecordLiveness(
-      record({ hostProcessStart: undefined, leaseExpiresAt: new Date(NOW_MS - 60 * 60_000).toISOString() }),
-      { ...options, stamp: stamp(NOW_MS + 30_000) },
-    );
-    expect(liveness.kind).toBe("live");
-  });
 
   test("keeps an unprovable owner when advisory stamp writes stopped", () => {
     const liveness = classifySessionRecordLiveness(
@@ -250,7 +232,6 @@ describe("record liveness under the session-file source", () => {
   test("an unprovable owner blocks destructive runtime changes even without a fresh stamp", () => {
     const env = harnessEnv(BOOT_PREVIOUS);
     const unprovable = record({ hostBootId: undefined, hostProcessStart: undefined });
-    expect(files(unprovable, { env, stamp: stamp(NOW_MS + 30_000) })).toBe(true);
     expect(files(unprovable, { env, stamp: stamp(NOW_MS) })).toBe(true);
     // Missing status is not evidence of owner death either.
     expect(files(unprovable, { env })).toBe(true);

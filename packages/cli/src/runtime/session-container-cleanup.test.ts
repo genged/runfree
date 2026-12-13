@@ -331,7 +331,6 @@ describe("pre-admission session-container cleanup authority", () => {
       leaseExpiresAt: "2026-08-08T12:05:00.000Z",
     });
     const forged = { ...first.receipt } as SessionContainerCreationReceipt;
-    const executor = vi.fn(() => success());
 
     for (const attempt of [
       () => creationAuthorizedSessionContainerStopCommand(provisioning, SESSION_TEST_PROJECT, forged),
@@ -340,7 +339,6 @@ describe("pre-admission session-container cleanup authority", () => {
     ]) {
       expect(attempt).toThrow();
     }
-    expect(executor).not.toHaveBeenCalled();
   });
 });
 

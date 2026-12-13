@@ -176,6 +176,7 @@ describe("readCredentialSource through a connection", () => {
     opBody: string,
     lifetime: CredentialLifetime,
     lockCheckBody?: string,
+    ref = "op://A/b/c",
   ): Promise<{ result: Awaited<ReturnType<typeof readCredentialSource>>; log: string[] }> {
     const log = path.join(tmp, "calls.log");
     const security = script("security", `echo "security $1" >> '${log}'\n${securityBody}`);
@@ -183,7 +184,7 @@ describe("readCredentialSource through a connection", () => {
     const op = script("op", `echo "op $1 token=$OP_SERVICE_ACCOUNT_TOKEN biometric=$OP_BIOMETRIC_UNLOCK_ENABLED account=$OP_ACCOUNT cwd=$(pwd -P)" >> '${log}'\n${opBody}`);
     const workDir = path.join(tmp, "op-cwd");
     fs.mkdirSync(workDir, { recursive: true });
-    const read: OnePasswordRead = { executable: op, ref: "op://A/b/c", env: Object.freeze({ ...env, OP_ACCOUNT: "personal" }), cwd: workDir, timeoutMs: 10_000, quiet: true, login: CONNECTION };
+    const read: OnePasswordRead = { executable: op, ref, env: Object.freeze({ ...env, OP_ACCOUNT: "personal" }), cwd: workDir, timeoutMs: 10_000, quiet: true, login: CONNECTION };
     let result: Awaited<ReturnType<typeof readCredentialSource>> | undefined;
     const state = createAdminState({
       env: { ...process.env, RUNFREE_TEST_FAKE_DOCKER: "1", RUNFREE_TEST_SECURITY_PATH: security, ...lockCheck },
@@ -252,6 +253,71 @@ describe("readCredentialSource through a connection", () => {
     expect(error?.safeMessage).toContain("[redacted]");
     expect(error?.safeMessage).not.toContain("sentinel-sa-token");
   });
+
+  // `op read` of a two-part reference fails as "not a field secret
+  // reference", so the reader falls back to `op document get`, whose stderr
+  // echoes the login.
+  const DOCUMENT_FALLBACK_LEAK = `if [ "$1" = read ]; then echo 'not a field secret reference' >&2; exit 1; fi; echo "[ERROR] document: $OP_SERVICE_ACCOUNT_TOKEN revoked" >&2; exit 1`;
+
+  function expectScrubbedDocumentFailure(error: unknown): void {
+    expect(error).toBeInstanceOf(TokenResolutionError);
+    const failure = error as TokenResolutionError;
+    expect(failure.code).toBe("op-document-get-failed");
+    expect(failure.safeMessage).toContain("[redacted]");
+    expect(failure.safeMessage).not.toContain("sentinel-sa-token");
+  }
+
+  test("op document get stderr that echoes the login is redacted before classification", async () => {
+    const { result, log } = await readThroughConnection(`printf '%s\\n' '${SA_TOKEN}'`, DOCUMENT_FALLBACK_LEAK, watchLifetime(), undefined, "op://A/b");
+    expect(log.map((line) => line.split(" ").slice(0, 2).join(" "))).toEqual(["security find-generic-password", "op read", "op document"]);
+    expect(result.kind).toBe("source-failure");
+    expectScrubbedDocumentFailure(result.kind === "source-failure" ? result.error : undefined);
+  });
+
+  test("the synchronous read redacts the login from op document get stderr too", async () => {
+    const security = script("security", `printf '%s\\n' '${SA_TOKEN}'`);
+    const op = script("op", DOCUMENT_FALLBACK_LEAK);
+    const state = createAdminState({
+      env: { ...process.env, RUNFREE_TEST_FAKE_DOCKER: "1", RUNFREE_TEST_SECURITY_PATH: security },
+      projectRoot: tmp,
+      packageRoot: tmp,
+      stateDir: path.join(tmp, "state"),
+    });
+    let thrown: unknown;
+    await runAdminAction(state, async () => {
+      try {
+        readOnePasswordRef(op, "op://A/b", { quiet: true }, CONNECTION);
+      } catch (error) {
+        thrown = error;
+      }
+    });
+    expectScrubbedDocumentFailure(thrown);
+  });
+
+  test("two connection logins of one reference and executable each run their own op read", async () => {
+    const log = path.join(tmp, "calls.log");
+    const security = script("security", `printf '%s\\n' '${SA_TOKEN}'`);
+    const op = script("op", `echo "op $1" >> '${log}'; echo connection-value`);
+    const other: OnePasswordLogin = Object.freeze({ kind: "connection", sourceName: "deploy", keychain: keychainItemForSource("deploy") });
+    const state = createAdminState({
+      env: { ...process.env, RUNFREE_TEST_FAKE_DOCKER: "1", RUNFREE_TEST_SECURITY_PATH: security },
+      projectRoot: tmp,
+      packageRoot: tmp,
+      stateDir: path.join(tmp, "state"),
+    });
+    const scope = createCredentialPreparationScope();
+    const lifetime = watchLifetime();
+    const results: Awaited<ReturnType<typeof readCredentialSource>>[] = [];
+    await runAdminAction(state, async () => {
+      for (const login of [CONNECTION, other]) {
+        const read: OnePasswordRead = { executable: op, ref: "op://A/b/c", env, cwd: tmp, timeoutMs: 10_000, quiet: true, login };
+        results.push(await scope.read({ tokenName: "probe", fingerprint: "f".repeat(64), plan: { kind: "1password", read } }, lifetime));
+      }
+    });
+    expect(results.map((result) => result.kind)).toEqual(["success", "success"]);
+    // The login is part of the shared-read key: a second login is never served the first one's value.
+    expect(fs.readFileSync(log, "utf8").split("\n").filter(Boolean)).toEqual(["op read", "op read"]);
+  });
 });
 
 describe("readCredentialSource under the never-ask rule", () => {
@@ -298,11 +364,6 @@ describe("readCredentialSource under the never-ask rule", () => {
     const result = await underRule(() => readCredentialSource({ tokenName: "probe", fingerprint: "f".repeat(64), plan }, watchLifetime()));
     expectForbidden(result, "a run never starts a provider that may ask (1Password app read)");
     expect(fs.existsSync(marker)).toBe(false);
-  });
-
-  test("after the rule is released the same read runs", async () => {
-    const result = await readCredentialSource(commandRead(script("cmd", "echo value")), watchLifetime());
-    expect(result).toMatchObject({ kind: "success", value: "value" });
   });
 });
 
@@ -403,17 +464,23 @@ describe("providers of a watch run at a terminal", () => {
   });
 
   // A provider that prompts (`op` asking on /dev/tty) needs the controlling
-  // terminal, which a provider in a new session does not have. Needs a pty:
-  // util-linux `script`, as on the Linux CI host.
-  const utilLinuxScript = /util-linux/.test(childProcess.spawnSync("script", ["--version"], { encoding: "utf8" }).stdout ?? "");
-  test.skipIf(!utilLinuxScript)("can open the controlling terminal only when the watch keeps them in its group", () => {
+  // terminal, which a provider in a new session does not have; 1Password also
+  // ties an app approval to it. Needs a pty: util-linux `script` (Linux) or
+  // BSD `script` (macOS).
+  const scriptKind = ((): "util-linux" | "bsd" | undefined => {
+    if (process.platform === "darwin") return fs.existsSync("/usr/bin/script") ? "bsd" : undefined;
+    return /util-linux/.test(childProcess.spawnSync("script", ["--version"], { encoding: "utf8" }).stdout ?? "") ? "util-linux" : undefined;
+  })();
+  test.skipIf(scriptKind === undefined)("can open the controlling terminal only when the watch keeps them in its group", () => {
     const readerUrl = new URL("./credential-source-reader.ts", import.meta.url).href;
     const cancellationUrl = new URL("./credential-cancellation.ts", import.meta.url).href;
+    const connectionUrl = new URL("./onepassword-connection.ts", import.meta.url).href;
     const provider = script("tty-probe", "if (exec 3</dev/tty) 2>/dev/null; then echo tty-ok; else echo no-tty; fi");
     const probe = path.join(tmp, "probe.mts");
     fs.writeFileSync(probe, `
-import { runOwnedProvider } from ${JSON.stringify(readerUrl)};
+import { readCredentialSource, runOwnedProvider } from ${JSON.stringify(readerUrl)};
 import { createCredentialLifetime, hasControllingTerminal } from ${JSON.stringify(cancellationUrl)};
+import { APP_LOGIN } from ${JSON.stringify(connectionUrl)};
 const result: Record<string, unknown> = { watchHasTerminal: hasControllingTerminal() };
 for (const providerGroup of ["terminal", "own"] as const) {
   const lifetime = createCredentialLifetime({ signals: [], providerGroup });
@@ -421,14 +488,36 @@ for (const providerGroup of ["terminal", "own"] as const) {
   result[providerGroup] = run.kind === "exited" ? run.stdout.trim() : run.kind;
   await lifetime.close();
 }
+// A session's watcher: real reads through the source reader.
+const env = { PATH: process.env.PATH ?? "/usr/bin:/bin" };
+const reads = {
+  sessionAppRead: { kind: "1password", read: { executable: ${JSON.stringify(provider)}, ref: "op://A/b/c", env, cwd: ${JSON.stringify(tmp)}, timeoutMs: 10_000, quiet: true, login: APP_LOGIN } },
+  sessionCommandSource: { kind: "command", invocation: { executable: ${JSON.stringify(provider)}, args: [], cwd: ${JSON.stringify(tmp)}, env, timeoutMs: 10_000, commandName: "tty-probe" } },
+} as const;
+for (const [name, plan] of Object.entries(reads)) {
+  const lifetime = createCredentialLifetime({ signals: [], providerGroup: "1password-app" });
+  const read = await readCredentialSource({ tokenName: "probe", fingerprint: "f".repeat(64), plan } as never, lifetime);
+  result[name] = read.kind === "success" ? read.value : read.kind;
+  await lifetime.close();
+}
 console.log("RESULT " + JSON.stringify(result));
 `);
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
     const command = [process.execPath, "--import", "tsx", probe].map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(" ");
-    const run = childProcess.spawnSync("script", ["-qec", command, "/dev/null"], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
-    const line = run.stdout.split(/\r?\n/).find((entry) => entry.startsWith("RESULT "));
-    expect(line, `${run.stdout}${run.stderr}`).toBeDefined();
-    expect(JSON.parse((line as string).slice("RESULT ".length))).toEqual({ watchHasTerminal: true, terminal: "tty-ok", own: "no-tty" });
+    const args = scriptKind === "bsd" ? ["-q", "/dev/null", "/bin/sh", "-c", command] : ["-qec", command, "/dev/null"];
+    const run = childProcess.spawnSync("script", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+    // BSD `script` may echo `^D` before the line.
+    const result = /RESULT (\{.*\})/.exec(run.stdout)?.[1];
+    expect(result, `${run.stdout}${run.stderr}`).toBeDefined();
+    // A session's watcher keeps the terminal for 1Password app reads only, so
+    // no other provider can read the terminal an attached agent session owns.
+    expect(JSON.parse(result as string)).toEqual({
+      watchHasTerminal: true,
+      terminal: "tty-ok",
+      own: "no-tty",
+      sessionAppRead: "tty-ok",
+      sessionCommandSource: "no-tty",
+    });
   }, 60_000);
 });
 

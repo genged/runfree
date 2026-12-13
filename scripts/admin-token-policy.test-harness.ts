@@ -267,6 +267,13 @@ export function readSourceRegistry(): unknown {
 
 export type TokenStatusRecordForTest = { message: string; ok: boolean; source?: string; state?: string; heldValueResolvedAt?: string; cause?: string; expiresAt?: string; syncedAt?: string };
 
+// A watcher log line starts with its ISO time when stderr is not a terminal.
+export const WATCH_LOG_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z /;
+
+export function unstampWatchLine(line: string): string {
+  return line.replace(WATCH_LOG_STAMP, "");
+}
+
 export function readTokenStatus(): Record<string, TokenStatusRecordForTest> {
   return JSON.parse(fs.readFileSync(path.join(home, ".local/state/runfree/token-sync-status.json"), "utf8")) as Record<string, TokenStatusRecordForTest>;
 }

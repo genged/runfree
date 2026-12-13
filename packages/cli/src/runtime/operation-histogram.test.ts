@@ -83,6 +83,5 @@ test("a rejected captureAsync call is still recorded and the rejection propagate
 
 test("the wrapper exposes no captureAsync when the inner IO has none", () => {
   const io = withOperationHistogram({ capture: () => ({ status: 0, stdout: "", stderr: "" }), run: () => 0 } as unknown as RuntimeIO, createOperationHistogram());
-  expect(io.captureAsync).toBeUndefined();
   expect("captureAsync" in io).toBe(false);
 });

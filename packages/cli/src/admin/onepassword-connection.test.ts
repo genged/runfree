@@ -5,8 +5,6 @@ import {
   APP_LOGIN,
   connectionOpEnv,
   loginIdentity,
-  opVaultListArgs,
-  opWhoamiArgs,
   parseServiceAccountWhoami,
   parseVaultNames,
   redactLogin,
@@ -57,10 +55,6 @@ describe("redaction", () => {
 });
 
 describe("whoami and vault list", () => {
-  test("argv", () => {
-    expect(opWhoamiArgs()).toEqual(["whoami", "--format", "json"]);
-    expect(opVaultListArgs()).toEqual(["vault", "list", "--format", "json"]);
-  });
   test("a service account passes; a person or garbage refuses with fixed text", () => {
     expect(() => parseServiceAccountWhoami(JSON.stringify({ url: "https://x.1password.com", user_type: "SERVICE_ACCOUNT" }))).not.toThrow();
     for (const stdout of [JSON.stringify({ user_type: "HUMAN" }), "not json", "[]"]) {

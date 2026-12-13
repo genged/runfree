@@ -78,11 +78,14 @@ export type CredentialLifetime = Readonly<{
   /**
    * Where providers run. `own`: each leads a process group the watch owns and
    * ends as a whole. `terminal`: a watch run by hand at a terminal keeps them
-   * in its own foreground group, so a provider can still prompt on the
-   * controlling terminal (a new session has none); there only the provider
-   * process itself is ended, and a terminal Ctrl-C reaches it directly.
+   * in its own group and session, so a provider keeps that terminal (a new
+   * session has none) and can prompt there. `1password-app`: a session's
+   * watcher keeps only 1Password app reads in the session's terminal, so they
+   * use the approval given there; every other provider is `own`, so none can
+   * read the terminal an attached agent session owns. A provider that keeps
+   * the terminal is ended alone, and a terminal Ctrl-C reaches it directly.
    */
-  providerGroup: "own" | "terminal";
+  providerGroup: ProviderGroup;
 }>;
 
 export type CredentialLifetimeOptions = Readonly<{
@@ -105,8 +108,23 @@ export type CredentialLifetimeOptions = Readonly<{
   parentAlive?: () => boolean;
   /** Process signals that stop the lifetime. */
   signals?: readonly NodeJS.Signals[];
-  providerGroup?: "own" | "terminal";
+  providerGroup?: ProviderGroup;
 }>;
+
+export type ProviderGroup = "own" | "terminal" | "1password-app";
+
+/**
+ * Where a watch runs its providers. A watch run by hand at a terminal keeps
+ * them able to prompt there. A session's watcher keeps the session's terminal
+ * for 1Password app reads only: 1Password ties an app approval to the
+ * terminal session, so an `op` in a new session would ask again on every
+ * read, while any other provider must not read the terminal the attached
+ * agent session owns. Without a terminal there is nothing to keep.
+ */
+export function watchProviderGroup(input: Readonly<{ hasTerminal: boolean; sessionWatcher: boolean }>): ProviderGroup {
+  if (!input.hasTerminal) return "own";
+  return input.sessionWatcher ? "1password-app" : "terminal";
+}
 
 /** Whether this process has a controlling terminal a provider could prompt on. */
 export function hasControllingTerminal(): boolean {
@@ -189,8 +207,8 @@ export function createCredentialLifetime(options: CredentialLifetimeOptions = {}
   // Only a parent exit is seen synchronously. A deliberate stop from a live
   // parent (pipe close + SIGTERM to the watcher alone) is seen at the next
   // event-loop turn; until then a synchronous pass may finish effects whose
-  // reads completed. That is safe: the stop never signals a provider (each
-  // leads a group the watch owns), so no read it interrupted is judged here.
+  // reads completed. That is safe: the stop signals the watcher alone, never a
+  // provider, so no read it interrupted is judged here.
   const probe = (): void => {
     if (cause !== undefined) return;
     if (options.parentAlive && !options.parentAlive()) stop("parent-gone");

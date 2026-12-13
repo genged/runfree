@@ -164,6 +164,23 @@ runfree destroy --force    # reset the project runtime if it keeps failing
 `destroy --force` ends live sessions. See
 [Ephemeral Helpers](architecture.md#ephemeral-helpers) for the mechanism.
 
+## A container lacks session identity proof
+
+```text
+runfree error: session-container reconciliation refused untrusted-container: container lacks exact Runfree session identity proof; run `runfree sessions` to inspect sessions, or `runfree destroy --force` to clear residue whose owner cannot be proved (this destroys the whole project runtime and ends all of its sessions)
+```
+
+A container carries this project's labels and looks like a session, but its
+labels do not prove which session it is. Runfree will not admit a session
+next to it, and will not remove it, because it may be a live session whose
+record was lost. Leftover helper containers no longer cause this refusal;
+startup removes them.
+
+```bash
+runfree sessions           # check for a session you still need
+runfree destroy --force    # remove the unproved container with the runtime
+```
+
 ## No free helper address
 
 ```text

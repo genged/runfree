@@ -462,15 +462,15 @@ describe("discoverMcpOAuthHosts", () => {
   });
 
   test("request count and issuer count are bounded", async () => {
-    const issuers = Array.from({ length: 8 }, (_, index) => `https://as${index}.example.com`);
-    const routes: Record<string, Route> = { [PRM_PATH]: { resource: ENDPOINT, authorization_servers: issuers } };
-    for (const issuer of issuers) {
-      routes[`${issuer}/.well-known/oauth-authorization-server`] = { issuer, token_endpoint: `${issuer}/token` };
-    }
-    const net = fakeNetwork(routes);
+    // Path-style issuers each have three metadata candidates, and every one
+    // 404s, so the four kept issuers ask for 12 documents after the one
+    // protected-resource request: the 13th is refused by the request cap.
+    const issuers = Array.from({ length: 8 }, (_, index) => `https://as${index}.example.com/tenant`);
+    const net = fakeNetwork({ [PRM_PATH]: { resource: ENDPOINT, authorization_servers: issuers } });
     const result = await discoverMcpOAuthHosts(input(), net.deps);
-    expect(result.hosts).toHaveLength(DISCOVERY_LIMITS.maxIssuers);
-    expect(net.requested.length).toBeLessThanOrEqual(DISCOVERY_LIMITS.maxRequests);
+    expect(net.requested).toHaveLength(DISCOVERY_LIMITS.maxRequests);
+    expect(new Set(net.requested.slice(1).map((url) => new URL(url).hostname))).toEqual(new Set(["as0.example.com", "as1.example.com", "as2.example.com", "as3.example.com"]));
+    expect(result.contacted.at(-1)).toEqual({ url: "https://as3.example.com/tenant/.well-known/openid-configuration", outcome: "skipped: request limit reached" });
     expect(result.rejected.join("\n")).toContain(`more than ${DISCOVERY_LIMITS.maxIssuers} authorization servers`);
   });
 
@@ -535,11 +535,19 @@ describe("discovery claim rules", () => {
     expect(result.wellKnownRefusals.map((entry) => entry.host)).toEqual(["github.com"]);
   });
 
-  test("every curated service host is refused as a token host", () => {
+  test("every curated service host is refused as a token host", async () => {
     // The fixed refuse list is the registry itself, not a copy of it.
     const curated = curatedServiceHosts();
     for (const host of ["api.anthropic.com", "api.openai.com", "auth.openai.com", "github.com", "api.github.com", "gitlab.com", "oauth2.googleapis.com"]) {
       expect(curated.has(host), host).toBe(true);
+    }
+    for (const host of curated) {
+      const token = `https://${host}/oauth/token`;
+      const result = await discoverMcpOAuthHosts(input({ claimRules: rules() }), crossHostNetwork(token).deps);
+      expect(result.hosts, host).toEqual([]);
+      expect(result.endpoints, host).toEqual([]);
+      expect(result.wellKnownRefusals, host).toEqual([{ kind: "token", url: token, host }]);
+      expect(result.rejected.join("\n"), host).toContain(`${host} is a well-known host`);
     }
   });
 
@@ -744,8 +752,9 @@ describe("pinnedHttpsGet against a local TLS server", () => {
   test("verifies the certificate even when NODE_TLS_REJECT_UNAUTHORIZED=0", async () => {
     vi.stubEnv("NODE_TLS_REJECT_UNAUTHORIZED", "0");
     try {
+      // Without the test CA the self-signed certificate must still fail.
       const result = await get("/json", { testCa: undefined });
-      expect(result.kind).toBe("error");
+      expect(result).toEqual({ kind: "error", reason: "request failed (DEPTH_ZERO_SELF_SIGNED_CERT)" });
     } finally {
       vi.unstubAllEnvs();
     }
@@ -765,7 +774,13 @@ describe("pinnedHttpsGet parses HTTP/1.1 strictly", () => {
     "/two-lengths": "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\ncontent-length: 3\r\n\r\n{} ",
     "/huge-head": `HTTP/1.1 200 OK\r\nx-pad: ${"a".repeat(DISCOVERY_LIMITS.maxHeaderBytes)}\r\n\r\n`,
     "/http2": "HTTP/2 200\r\n\r\n",
+    // No length and no chunking: the body ends when the connection closes.
+    "/close-big": `HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n${" ".repeat(DISCOVERY_LIMITS.maxBodyBytes + 10)}`,
   };
+  // A close-delimited body that keeps growing and never closes: only the
+  // overall raw-size cap ends it before the deadline.
+  const ENDLESS = "/endless";
+  const ENDLESS_RAW_BYTES = DISCOVERY_LIMITS.maxHeaderBytes + DISCOVERY_LIMITS.maxBodyBytes * 2 + 1024;
 
   beforeAll(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-mcp-discovery-raw-"));
@@ -778,6 +793,10 @@ describe("pinnedHttpsGet parses HTTP/1.1 strictly", () => {
     server = tls.createServer({ cert, key: fs.readFileSync(path.join(dir, "k"), "utf8") }, (socket) => {
       socket.once("data", (data: Buffer) => {
         const requestPath = /^GET (\S+) HTTP\/1\.1\r\n/.exec(data.toString("latin1"))?.[1] ?? "";
+        if (requestPath === ENDLESS) {
+          socket.write(`HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n${" ".repeat(ENDLESS_RAW_BYTES)}`);
+          return;
+        }
         socket.end(RESPONSES[requestPath] ?? "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n");
       });
       socket.on("error", () => {});
@@ -791,8 +810,8 @@ describe("pinnedHttpsGet parses HTTP/1.1 strictly", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  const get = (pathName: string) => pinnedHttpsGet(new URL(`https://${HOST}${pathName}`), [{ address: "127.0.0.1", family: 4 }], {
-    timeoutMs: 3_000,
+  const get = (pathName: string, timeoutMs = 3_000) => pinnedHttpsGet(new URL(`https://${HOST}${pathName}`), [{ address: "127.0.0.1", family: 4 }], {
+    timeoutMs,
     maxBodyBytes: DISCOVERY_LIMITS.maxBodyBytes,
     testCa: cert,
     testPort: port,
@@ -805,7 +824,12 @@ describe("pinnedHttpsGet parses HTTP/1.1 strictly", () => {
     ["/two-lengths", "conflicting content-length headers"],
     ["/huge-head", "response headers too large"],
     ["/http2", "malformed HTTP status line"],
+    ["/close-big", `response larger than ${DISCOVERY_LIMITS.maxBodyBytes} bytes`],
   ])("%s is refused: %s", async (pathName, reason) => {
     expect(await get(pathName)).toEqual({ kind: "error", reason });
+  });
+
+  test("an open-ended response is cut off at the raw-size cap, not the deadline", async () => {
+    expect(await get(ENDLESS, 10_000)).toEqual({ kind: "error", reason: `response larger than ${DISCOVERY_LIMITS.maxBodyBytes} bytes` });
   });
 });

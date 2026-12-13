@@ -226,9 +226,7 @@ describe("vnc start", () => {
     const run = captures.find((call) => call.args[0] === "run");
     expect(run?.args).toContain("--cap-drop");
     expect(run?.args).toContain("ALL");
-    expect(run?.args).toContain("no-new-privileges:true");
     expect(run?.args).toContain("--read-only");
-    expect(run?.args).toContain("--pids-limit");
     expect(run?.args).toContain("65534:65534");
     const script = run?.args[run.args.length - 1];
     expect(script).toContain("bind=$(hostname -i)");

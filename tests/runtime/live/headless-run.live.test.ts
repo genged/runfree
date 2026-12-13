@@ -874,12 +874,15 @@ describe("headless runs (runfree run) on the real backend", () => {
     const dockerfile = path.join(fixture.projectRoot, ".runfree", "image", "Dockerfile");
     const approved = fs.readFileSync(dockerfile);
     const since = nowSeconds() - 2;
+    // The window opens before this test, so it can hold the container the
+    // previous test created. Those are named here and not counted below.
+    const earlier = new Set(sessionContainerCreates(project, since, nowSeconds() + 1));
     try {
       fs.appendFileSync(dockerfile, "\n# headless live tranche: an unapproved change\n");
       const outcome = await finishRun(startRun(fixture, writePrompt(fixture, { tag })), RUN_REFUSAL_TIMEOUT_MS, "pending-approval run");
       expect(outcome.status, `a pending approval did not refuse with 65: ${describeOutput(outcome.output, 4000)}`).toBe(65);
       expect(outcome.output, "the refusal does not name the approval").toMatch(/approv/iu);
-      expect(sessionContainerCreates(project, since, nowSeconds()), "a session container was created before the refusal").toEqual([]);
+      expect(sessionContainerCreates(project, since, nowSeconds() + 1).filter((id) => !earlier.has(id)), "a session container was created before the refusal").toEqual([]);
       expect(fs.existsSync(stubDir(fixture, tag)), "the agent ran despite the refusal").toBe(false);
       const recorded = readRunJson(outcome);
       expect(recorded, "pending-approval run.json").toMatchObject({ outcome: "refused", exitCode: 65, agentStatus: null });

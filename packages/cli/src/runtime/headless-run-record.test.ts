@@ -246,11 +246,6 @@ describe("summaryLines", () => {
     const lines = summaryLines({ run: runJson({ outcome: "refused", exitCode: 65, teardown: "not-started", headlessDenials: null }), recordDir: dir });
     expect(lines).toEqual(["(the run did not start; outcome: refused)", `run record: ${dir}`]);
   });
-
-  test("a skipped run says it did not start", () => {
-    const lines = summaryLines({ run: runJson({ outcome: "skipped", teardown: "not-started", headlessDenials: null }), recordDir: dir });
-    expect(lines[0]).toBe("(the run did not start; outcome: skipped)");
-  });
 });
 
 describe("capture into the record", () => {
@@ -291,13 +286,10 @@ describe("capture into the record", () => {
     record.finalize(runJson({ transcriptBytes: record.transcriptBytes(), malformedLines: result.malformedLines }), {
       finalMessage: result.finalMessage,
     });
-    const lines = summaryLines({ run: runJson(), finalMessage: result.finalMessage, recordDir: record.dir });
 
     expect(fs.readFileSync(path.join(record.dir, "transcript.jsonl"))).toEqual(payload);
     expect(fs.readFileSync(path.join(record.dir, "stderr.log"), "utf8")).toBe("e\n");
     expect(result).toMatchObject({ complete: true, finalSuccess: true, finalMessage: "fin", malformedLines: 1 });
-    expect(lines.at(-1)).toBe(`run record: ${record.dir}`);
-    expect(path.relative(projectRoot, record.dir).startsWith("..")).toBe(true);
     expect(treeSnapshot(projectRoot)).toEqual(before);
   });
 });

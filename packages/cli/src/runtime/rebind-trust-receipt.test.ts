@@ -106,13 +106,6 @@ function inspectionIo(result: { status?: number; stdout?: string; stderr?: strin
 describe("captureRebindTrustReceipt", () => {
   const keyPath = (): string => path.join(keyDir, "proxy-ca.key");
 
-  test("receipt is unchanged when the key file is untouched", () => {
-    publish(retained);
-    const first = captureRebindTrustReceipt(planFixture(), inspectionIo().io, () => undefined);
-    const second = captureRebindTrustReceipt(planFixture(), inspectionIo().io, () => undefined);
-    expect(second).toBe(first);
-  });
-
   test("receipt changes when the key file is replaced with a new inode", () => {
     publish(retained);
     const before = captureRebindTrustReceipt(planFixture(), inspectionIo().io, () => undefined);

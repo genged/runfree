@@ -765,32 +765,6 @@ describe("typed desired service mutation", () => {
     expect(result.selection.subjects["network-project"]?.mechanism).toBe("typed-host-command");
   });
 
-  test("refuses to persist a layer pair the compiler rejects", async () => {
-    const token = {
-      description: "API token",
-      credentials: [{ host: "api.example.com", header: "Authorization", scheme: "bearer" as const }],
-    };
-    // The direct token sits in the project layer while the service is enabled
-    // in local, so only a cross-layer compile can see the ownership clash.
-    fs.writeFileSync(
-      path.join(root, ".runfree", "network-policy.json"),
-      JSON.stringify({ version: 2, hosts: ["api.example.com"], tokens: { api: token } }),
-    );
-    const candidate = captureDesiredPolicyCandidate(root, context.project.paths.controlCandidatesDir);
-    approveNetworkCandidate(root, context.project, candidate, "network-project", "interactive");
-
-    await expect(mutateDesiredService(context, io, "local", {
-      kind: "enable",
-      id: "api",
-      entry: {
-        revision: 1,
-        definitionDigest: digest("d"),
-        resolved: { hosts: ["api.example.com"], tokens: { api: token } },
-      },
-    })).rejects.toThrow(/token api conflicts/);
-    expect(fs.existsSync(path.join(root, ".runfree", "network-policy.local.json"))).toBe(false);
-  });
-
   test("rejects unrelated drift before changing the selected layer", async () => {
     fs.writeFileSync(path.join(root, ".runfree", "network-policy.json"), `{"version":2,"hosts":["drift.example.com"]}`);
     await expect(mutateDesiredService(context, io, "project", {

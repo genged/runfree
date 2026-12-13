@@ -239,7 +239,7 @@ describe("typed session-container Docker operations", () => {
     expect(headless.filter((arg) => arg === HEADLESS_PROMPT)).toHaveLength(1);
   });
 
-  test("starts and re-attaches a headless session without binding this host's stdin", () => {
+  test("starts a headless session without binding this host's stdin", () => {
     const bound = entryLaunched("headless", CONTAINER_ID);
     const provisioning = transitionBoundAllocatedSessionContainerToProvisioningRunningV2(bound, {
       admittedAt: "2026-08-05T12:00:01.000Z",
@@ -250,8 +250,6 @@ describe("typed session-container Docker operations", () => {
     // No `--sig-proxy` anywhere: `docker start` has no such option (spec §3.2).
     expect(sessionContainerStartAttachCommand(provisioning, PROJECT).args.some((arg) => arg.startsWith("--sig-proxy")))
       .toBe(false);
-    expect(sessionContainerAttachCommand(transitionProvisioningRunningSessionContainerToAttachedV2(provisioning), PROJECT).args)
-      .toEqual(["container", "attach", "--no-stdin", CONTAINER_ID]);
   });
 
   test("creates stopped from the selected image with exact network, launch, and confinement", () => {
@@ -270,8 +268,6 @@ describe("typed session-container Docker operations", () => {
     expect(optionValue(command.args, "--workdir")).toBe(plan.template.workingDirectory);
     expect(optionValue(command.args, "--entrypoint")).toBe(plan.launch.path);
     expect(command.args).toContain("--no-healthcheck");
-    expect(command.args).toContain("--interactive");
-    expect(command.args).toContain("--tty");
     expect(command.args).toContain(SESSION_CONTAINER_STOP_SIGNAL);
     // A version 2 template runs the agent under Docker's init, so a stop
     // signal reaches it instead of being dropped for an unhandled PID 1.

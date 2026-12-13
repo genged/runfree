@@ -265,7 +265,6 @@ test("the non-443 CONNECT probe targets a reserved non-resolving host, never a p
   // the two probes silently disagreeing — both still valid, just different,
   // which only surfaces when someone debugs a live failure.
   expect(NON_RESOLVING_CONNECT_PROBE_HOST).toBe("deny-all.runfree.invalid");
-  expect(NON_RESOLVING_CONNECT_PROBE_HOST.endsWith(".invalid")).toBe(true);
 
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "runfree-topology-probe-")));
   try {

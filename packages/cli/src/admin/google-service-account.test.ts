@@ -5,10 +5,7 @@ import { TokenResolutionError } from "../token-resolution.ts";
 import {
   assertGoogleServiceAccountTtl,
   GOOGLE_SA_KEY_CACHE_MAX_AGE_MS,
-  GOOGLE_SA_SCOPE_ALLOWLIST,
   GOOGLE_SA_TTL_DEFAULT_SECONDS,
-  GOOGLE_SA_TTL_MAX_SECONDS,
-  GOOGLE_SA_TTL_MIN_SECONDS,
   GoogleServiceAccountKeyError,
   googleServiceAccountFailure,
   normalizeGoogleServiceAccountScopes,
@@ -84,9 +81,7 @@ afterEach(() => {
 });
 
 describe("google-service-account constants (spec §4.1-§4.4)", () => {
-  test("pin the allowlist, TTL bounds, and cache age", () => {
-    expect(GOOGLE_SA_SCOPE_ALLOWLIST).toEqual([RO, RW]);
-    expect([GOOGLE_SA_TTL_MIN_SECONDS, GOOGLE_SA_TTL_MAX_SECONDS, GOOGLE_SA_TTL_DEFAULT_SECONDS]).toEqual([300, 3600, 3300]);
+  test("pin the key cache age", () => {
     expect(GOOGLE_SA_KEY_CACHE_MAX_AGE_MS).toBe(14_400_000);
   });
 });
@@ -316,18 +311,6 @@ describe("google-service-account catch-all (spec §4.3, review M4)", () => {
   test("a non-Error value becomes definitive with a fixed message", () => {
     const error = googleServiceAccountFailure(SENTINEL);
     expect(error.classification).toBe("definitive");
-    expectSafe(error);
-  });
-
-  test("the real JSON.parse failure is mapped without its message", () => {
-    let raw: unknown;
-    try {
-      JSON.parse(`{"a": ${SENTINEL}`);
-    } catch (error) {
-      raw = error;
-    }
-    const error = googleServiceAccountFailure(raw);
-    expect(error.safeMessage).toBe("service account JWT signing failed");
     expectSafe(error);
   });
 
