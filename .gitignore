@@ -20,8 +20,8 @@ local/
 
 # Local agent tooling state. These are per-developer choices, not project
 # configuration: a contributor's plugin set, MCP servers, and permission
-# allowlists are theirs. The security-architect skill and agent are the
-# exception — they are tracked project guidance that AGENTS.md points at.
+# allowlists are theirs. The runfree-* skills are the exception: they are
+# tracked project guidance.
 .claude/settings.json
 .claude/settings.local.json
 .claude/projects/
@@ -31,10 +31,8 @@ local/
 .superpowers/
 .mcp.json
 .agents/skills/*
-!.agents/skills/security-architect/
 !.agents/skills/runfree-*
 .claude/skills/*
-!.claude/skills/security-architect
 !.claude/skills/runfree-*
 
 # Editor and OS metadata.

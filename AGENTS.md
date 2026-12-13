@@ -30,9 +30,8 @@ project policy lives under `.runfree/`.
   files and docs over copying details here.
 - Before any runtime, proxy, network, mount, credential, or sandbox edit, read
   `docs/project-brief.md`, `docs/architecture.md`, `docs/security.md`, and
-  `docs/security-rules.md` (rule IDs such as `NET-1`). They and the
-  `runfree-source-map` skill are canonical for security reviews; do not
-  substitute plans or shared skill references.
+  `docs/security-rules.md` (rule IDs such as `NET-1`). They are canonical for
+  security reviews; do not substitute plans or shared skill references.
 - Before editing public docs, follow `docs/writing-docs.md`; `make test-static`
   checks its mechanical rules.
 - Check recent commits before assuming a design is finished.
@@ -81,9 +80,9 @@ project policy lives under `.runfree/`.
 
 Before implementing or reviewing changes involving `.runfree`, `RUNFREE_*`,
 Docker/Compose topology, firewalls, proxy egress, credentials, token sync, CA
-material, dependency isolation, or runtime startup, use `security-architect`.
-Review the actual trust boundary: assets, attackers, trusted components, data
-paths, lifecycle failures, and proof.
+material, dependency isolation, or runtime startup, review the actual trust
+boundary: assets, attackers, trusted components, data paths, lifecycle
+failures, and proof.
 
 Security-sensitive changes need negative tests that prove rejection before a
 sensitive side effect: before DNS lookup, upstream connection, credential

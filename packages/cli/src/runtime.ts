@@ -27,6 +27,7 @@ import {
   captureQuiescedDesiredPolicyCandidate,
   requireUsableApprovalSelection,
 } from "./control/workflow.ts";
+import { commandExistsArgv } from "./command-exists.ts";
 import { die } from "./errors.ts";
 import { hostStdoutIsTty, hostStreamIsTty, hostTerminalInteractive } from "./terminal-mode.ts";
 import { hostServiceOwnerWarnings, probeHostPortOwner } from "./host-service-port-owner.ts";
@@ -130,8 +131,8 @@ function capture(command: string, args: string[], rawOptions: childProcess.Spawn
 }
 
 function commandExists(command: string, options: childProcess.SpawnSyncOptions = {}): boolean {
-  return childProcess.spawnSync("command", ["-v", command], {
-    shell: true,
+  const [shell, args] = commandExistsArgv(command);
+  return childProcess.spawnSync(shell, args, {
     stdio: "ignore",
     ...options,
   }).status === 0;
