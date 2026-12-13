@@ -11,6 +11,7 @@
 
 import childProcess from "node:child_process";
 
+import { commandExistsArgv } from "../../packages/cli/src/command-exists.ts";
 import { captureAsync } from "../../packages/cli/src/runtime/async-capture.ts";
 import { failClosedSpawnStatus } from "../../packages/cli/src/runtime/spawn-status.ts";
 import type { RuntimeIO } from "../../packages/cli/src/runtime/types.ts";
@@ -48,8 +49,8 @@ export function createMatrixRuntimeIO(): RuntimeIO {
       return captureAsync(command, args, { maxBuffer: CAPTURE_MAX_BYTES, ...options });
     },
     commandExists(command, options = {}) {
-      return childProcess.spawnSync("command", ["-v", command], {
-        shell: true,
+      const [shell, args] = commandExistsArgv(command);
+      return childProcess.spawnSync(shell, args, {
         stdio: "ignore",
         ...options,
       }).status === 0;
