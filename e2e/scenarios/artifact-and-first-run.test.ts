@@ -82,7 +82,7 @@ describe("packaged artifact and first run", () => {
       const help = await world.runfree(["help"]);
       assertExit(help, 0);
       for (const contract of [
-        "runfree [--workspace <project-dir>] [claude|codex|pi]",
+        "runfree [--workspace <project-dir>] [claude|codex|pi|antigravity]",
         "runfree [--workspace <project-dir>] init [--yes]",
         "runfree up",
         "runfree service enable <id>",

@@ -32,6 +32,11 @@ ARG RUNFREE_GH_LINUX_AMD64_DEB_URL
 ARG RUNFREE_GH_LINUX_AMD64_DEB_SHA256
 ARG RUNFREE_GH_LINUX_ARM64_DEB_URL
 ARG RUNFREE_GH_LINUX_ARM64_DEB_SHA256
+ARG RUNFREE_AGY_VERSION
+ARG RUNFREE_AGY_LINUX_AMD64_TARBALL_URL
+ARG RUNFREE_AGY_LINUX_AMD64_TARBALL_SHA512
+ARG RUNFREE_AGY_LINUX_ARM64_TARBALL_URL
+ARG RUNFREE_AGY_LINUX_ARM64_TARBALL_SHA512
 ARG RUNFREE_PNPM_VERSION
 
 COPY --from=uv /uv /uvx /usr/local/bin/
@@ -68,6 +73,11 @@ RUN set -eu \
       "$RUNFREE_GH_LINUX_AMD64_DEB_SHA256" \
       "$RUNFREE_GH_LINUX_ARM64_DEB_URL" \
       "$RUNFREE_GH_LINUX_ARM64_DEB_SHA256" \
+      "$RUNFREE_AGY_VERSION" \
+      "$RUNFREE_AGY_LINUX_AMD64_TARBALL_URL" \
+      "$RUNFREE_AGY_LINUX_AMD64_TARBALL_SHA512" \
+      "$RUNFREE_AGY_LINUX_ARM64_TARBALL_URL" \
+      "$RUNFREE_AGY_LINUX_ARM64_TARBALL_SHA512" \
       "$RUNFREE_PNPM_VERSION"; do \
         test -n "$value"; \
     done
@@ -129,6 +139,24 @@ RUN set -eu \
  && rm -rf /var/lib/apt/lists/* \
  && gh --version | grep -F "gh version $RUNFREE_GH_VERSION" >/dev/null
 
+# Antigravity CLI: a single prebuilt binary. The sha512 pin is the integrity
+# boundary; Google's install script is not used because it cannot pin a
+# version. Its self-updater is disabled by the agent env (AGY_CLI_DISABLE_AUTO_UPDATE).
+RUN set -eu \
+ && arch="$(dpkg --print-architecture)" \
+ && case "$arch" in \
+      amd64) agy_url="$RUNFREE_AGY_LINUX_AMD64_TARBALL_URL"; agy_sha="$RUNFREE_AGY_LINUX_AMD64_TARBALL_SHA512" ;; \
+      arm64) agy_url="$RUNFREE_AGY_LINUX_ARM64_TARBALL_URL"; agy_sha="$RUNFREE_AGY_LINUX_ARM64_TARBALL_SHA512" ;; \
+      *) echo "unsupported Antigravity CLI architecture: $arch" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSLo /tmp/agy.tar.gz "$agy_url" \
+ && printf '%s  /tmp/agy.tar.gz\n' "$agy_sha" | sha512sum -c - \
+ && install -d -m 0755 /opt/antigravity-cli \
+ && tar -xzf /tmp/agy.tar.gz -C /opt/antigravity-cli --no-same-owner antigravity \
+ && rm -f /tmp/agy.tar.gz \
+ && chmod 0755 /opt/antigravity-cli/antigravity \
+ && ln -s /opt/antigravity-cli/antigravity /usr/local/bin/agy
+
 COPY agent-tools/package.json agent-tools/package-lock.json /opt/runfree-agent-tools/
 RUN node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 22 || (major === 22 && minor < 19)) { console.error("Pi requires Node >=22.19.0"); process.exit(1); }'
 RUN npm ci --prefix /opt/runfree-agent-tools --omit=dev --ignore-scripts \
@@ -180,6 +208,7 @@ RUN set -eu \
       "/home/${USERNAME}/.bun" \
       "/home/${USERNAME}/.bun/install" \
       "/home/${USERNAME}/.cache" \
+      "/home/${USERNAME}/.config" \
       "/home/${USERNAME}/.local" \
       "/home/${USERNAME}/.local/bin" \
       "/home/${USERNAME}/.local/share" \

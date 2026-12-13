@@ -76,6 +76,31 @@ export const RUNTIME_INPUT_BUILD_ARGUMENTS = [
     owner: "agent-image",
     lockPaths: ["releaseArtifacts.githubCli.linuxArm64Deb.sha256"],
   },
+  {
+    name: "RUNFREE_AGY_VERSION",
+    owner: "agent-image",
+    lockPaths: ["releaseArtifacts.antigravityCli.version"],
+  },
+  {
+    name: "RUNFREE_AGY_LINUX_AMD64_TARBALL_URL",
+    owner: "agent-image",
+    lockPaths: ["releaseArtifacts.antigravityCli.linuxAmd64Tarball.url"],
+  },
+  {
+    name: "RUNFREE_AGY_LINUX_AMD64_TARBALL_SHA512",
+    owner: "agent-image",
+    lockPaths: ["releaseArtifacts.antigravityCli.linuxAmd64Tarball.sha512"],
+  },
+  {
+    name: "RUNFREE_AGY_LINUX_ARM64_TARBALL_URL",
+    owner: "agent-image",
+    lockPaths: ["releaseArtifacts.antigravityCli.linuxArm64Tarball.url"],
+  },
+  {
+    name: "RUNFREE_AGY_LINUX_ARM64_TARBALL_SHA512",
+    owner: "agent-image",
+    lockPaths: ["releaseArtifacts.antigravityCli.linuxArm64Tarball.sha512"],
+  },
   { name: "RUNFREE_PNPM_VERSION", owner: "agent-image", lockPaths: ["npm.pnpmVersion"] },
 ] as const satisfies readonly {
   name: `RUNFREE_${string}`;
@@ -126,6 +151,8 @@ const REQUIRED_APT_PACKAGES = [
 
 const IMAGE_REF_PATTERN = /@sha256:[a-f0-9]{64}$/;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
+const SHA512_PATTERN = /^[a-f0-9]{128}$/;
+const AGY_VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
 const PACKAGE_VERSION_PATTERN = /^[0-9A-Za-z:.+~\-]+$/;
 const PNPM_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 const APT_SIGNED_BY = "/usr/share/keyrings/ubuntu-archive-keyring.gpg";
@@ -192,6 +219,14 @@ function requiredSha(value: unknown, label: string): string {
   return sha;
 }
 
+function requiredSha512(value: unknown, label: string): string {
+  const sha = requiredString(value, label);
+  if (!SHA512_PATTERN.test(sha)) {
+    die(`runtime input ${label} must be a 128-character sha512`);
+  }
+  return sha;
+}
+
 function requiredUrlWithProtocol(value: unknown, label: string, protocol: "http:" | "https:"): URL {
   const url = requiredString(value, label);
   let parsed: URL;
@@ -221,6 +256,32 @@ function requiredGithubCliDebUrl(value: unknown, label: string, version: string,
   const expectedPath = `/cli/cli/releases/download/v${version}/gh_${version}_linux_${arch}.deb`;
   if (parsed.hostname !== "github.com" || parsed.pathname !== expectedPath) {
     die(`runtime input ${label} must point at ${expectedPath}`);
+  }
+  return parsed.toString();
+}
+
+// Google publishes each Antigravity CLI build under a version-and-build
+// directory; the build id is opaque, so only its shape is held here. The
+// sha512 pin, not the URL, is the integrity boundary.
+function requiredAntigravityCliTarballUrl(
+  value: unknown,
+  label: string,
+  version: string,
+  arch: "amd64" | "arm64",
+): string {
+  const parsed = requiredUrl(value, label);
+  const directory = arch === "amd64" ? "linux-x64" : "linux-arm";
+  const file = arch === "amd64" ? "cli_linux_x64.tar.gz" : "cli_linux_arm64.tar.gz";
+  const segments = parsed.pathname.split("/");
+  const build = segments[3] ?? "";
+  const expected = ["", "antigravity-public", "antigravity-cli", build, directory, file];
+  if (
+    parsed.hostname !== "storage.googleapis.com"
+    || !new RegExp(`^${version.replaceAll(".", "\\.")}-\\d+$`).test(build)
+    || segments.length !== expected.length
+    || segments.some((segment, index) => segment !== expected[index])
+  ) {
+    die(`runtime input ${label} must point at storage.googleapis.com/antigravity-public/antigravity-cli/${version}-<build>/${directory}/${file}`);
   }
   return parsed.toString();
 }
@@ -332,7 +393,7 @@ export function runtimeInputBuildEnvironment(runtimeRoot: string): NodeJS.Proces
   );
   const packages = requireOnlyFields(apt.packages, "apt.packages", REQUIRED_APT_PACKAGES);
 
-  const releaseArtifacts = requireOnlyFields(lock.releaseArtifacts, "releaseArtifacts", ["githubCli"]);
+  const releaseArtifacts = requireOnlyFields(lock.releaseArtifacts, "releaseArtifacts", ["githubCli", "antigravityCli"]);
   const githubCli = requireOnlyFields(releaseArtifacts.githubCli, "releaseArtifacts.githubCli", [
     "version",
     "linuxAmd64Deb",
@@ -341,6 +402,25 @@ export function runtimeInputBuildEnvironment(runtimeRoot: string): NodeJS.Proces
   const ghVersion = requiredString(githubCli.version, "releaseArtifacts.githubCli.version");
   const githubCliAmd64 = requireOnlyFields(githubCli.linuxAmd64Deb, "releaseArtifacts.githubCli.linuxAmd64Deb", ["url", "sha256"]);
   const githubCliArm64 = requireOnlyFields(githubCli.linuxArm64Deb, "releaseArtifacts.githubCli.linuxArm64Deb", ["url", "sha256"]);
+  const antigravityCli = requireOnlyFields(releaseArtifacts.antigravityCli, "releaseArtifacts.antigravityCli", [
+    "version",
+    "linuxAmd64Tarball",
+    "linuxArm64Tarball",
+  ]);
+  const agyVersion = requiredString(antigravityCli.version, "releaseArtifacts.antigravityCli.version");
+  if (!AGY_VERSION_PATTERN.test(agyVersion)) {
+    die("runtime input releaseArtifacts.antigravityCli.version must be an exact version");
+  }
+  const antigravityCliAmd64 = requireOnlyFields(
+    antigravityCli.linuxAmd64Tarball,
+    "releaseArtifacts.antigravityCli.linuxAmd64Tarball",
+    ["url", "sha512"],
+  );
+  const antigravityCliArm64 = requireOnlyFields(
+    antigravityCli.linuxArm64Tarball,
+    "releaseArtifacts.antigravityCli.linuxArm64Tarball",
+    ["url", "sha512"],
+  );
   const npm = requireOnlyFields(lock.npm, "npm", ["agentToolsPackageLock", "proxyPackageLock", "pnpmVersion"]);
   const pnpmVersion = requiredString(npm.pnpmVersion, "npm.pnpmVersion");
   if (!PNPM_VERSION_PATTERN.test(pnpmVersion)) {
@@ -399,6 +479,27 @@ export function runtimeInputBuildEnvironment(runtimeRoot: string): NodeJS.Proces
     RUNFREE_GH_LINUX_ARM64_DEB_SHA256: requiredSha(
       githubCliArm64.sha256,
       "releaseArtifacts.githubCli.linuxArm64Deb.sha256",
+    ),
+    RUNFREE_AGY_VERSION: agyVersion,
+    RUNFREE_AGY_LINUX_AMD64_TARBALL_URL: requiredAntigravityCliTarballUrl(
+      antigravityCliAmd64.url,
+      "releaseArtifacts.antigravityCli.linuxAmd64Tarball.url",
+      agyVersion,
+      "amd64",
+    ),
+    RUNFREE_AGY_LINUX_AMD64_TARBALL_SHA512: requiredSha512(
+      antigravityCliAmd64.sha512,
+      "releaseArtifacts.antigravityCli.linuxAmd64Tarball.sha512",
+    ),
+    RUNFREE_AGY_LINUX_ARM64_TARBALL_URL: requiredAntigravityCliTarballUrl(
+      antigravityCliArm64.url,
+      "releaseArtifacts.antigravityCli.linuxArm64Tarball.url",
+      agyVersion,
+      "arm64",
+    ),
+    RUNFREE_AGY_LINUX_ARM64_TARBALL_SHA512: requiredSha512(
+      antigravityCliArm64.sha512,
+      "releaseArtifacts.antigravityCli.linuxArm64Tarball.sha512",
     ),
     RUNFREE_PNPM_VERSION: pnpmVersion,
   };

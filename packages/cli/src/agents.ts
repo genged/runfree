@@ -46,6 +46,11 @@ export type BuiltinAgentDescriptor = {
   resume?: {
     exactArgvPrefix?: string[];
     pickerArgv?: string[];
+    /**
+     * Printed before a resume that falls back to `pickerArgv`, for an agent
+     * whose fallback does not let the user choose the conversation.
+     */
+    pickerWarning?: string;
   };
   requiredServices: string[];
   stateMounts: AgentStateMount[];
@@ -203,6 +208,52 @@ const DESCRIPTORS: BuiltinAgentDescriptor[] = [
       pickerArgv: ["pi", "--resume"],
     },
   },
+  {
+    id: "antigravity",
+    label: "Antigravity CLI",
+    directLaunch: {
+      path: "/usr/local/bin/agy",
+      args: ["--dangerously-skip-permissions"],
+    },
+    defaultCommand: "agy --dangerously-skip-permissions",
+    env: {
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      // The CLI keeps its Google login in the OS keyring, which a container
+      // has none of; this keeps it in a file under the project-scoped
+      // ~/.gemini mount instead (verified against 1.5.25 with a real login).
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+    },
+    stateMounts: [
+      {
+        id: "gemini-dir",
+        hostSubdir: "antigravity-gemini",
+        containerPath: AGENT_HOME_TARGETS.antigravityGeminiDir,
+        kind: "directory",
+        mode: 0o700,
+        bootstrap: { type: "empty-directory" },
+      },
+      {
+        id: "config-dir",
+        hostSubdir: "antigravity-config",
+        containerPath: AGENT_HOME_TARGETS.antigravityConfigDir,
+        kind: "directory",
+        mode: 0o700,
+        bootstrap: { type: "empty-directory" },
+      },
+    ],
+    // No headless argv yet: the agent-tool contract gate needs a stub model
+    // endpoint, and a Google-account login has none, so `runfree run` stays
+    // unavailable for this agent until that gate exists.
+    requiredServices: ["agent-antigravity"],
+    processNames: ["agy", "antigravity"],
+    resume: {
+      // No launch-time id flag, so the host never learns a conversation id
+      // and has no exact resume. Resume continues the workspace's latest
+      // conversation; `/resume` in the TUI picks another.
+      pickerArgv: ["agy", "--dangerously-skip-permissions", "--continue"],
+      pickerWarning: "Antigravity CLI resume continues the latest conversation in this workspace, which may not be the interrupted one; use /resume inside agy to pick another",
+    },
+  },
 ];
 
 function assertIdentifier(value: string, label: string): void {
@@ -310,6 +361,11 @@ export function validateBuiltinAgentDescriptors(descriptors: readonly BuiltinAge
       if (argv.includes("--session-id")) {
         throw new Error(`built-in agent ${descriptor.id} resume argv must not carry --session-id`);
       }
+    }
+    const pickerWarning = descriptor.resume?.pickerWarning;
+    if (pickerWarning !== undefined
+      && (pickerWarning.trim() === "" || /[\u0000-\u001f\u007f]/.test(pickerWarning) || !descriptor.resume?.pickerArgv)) {
+      throw new Error(`built-in agent ${descriptor.id} resume picker warning must be one non-empty line next to a picker argv`);
     }
     for (const mount of descriptor.stateMounts) {
       const label = `built-in agent ${descriptor.id} state mount ${mount.id}`;

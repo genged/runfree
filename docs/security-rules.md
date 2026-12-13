@@ -1502,6 +1502,7 @@ credential is a security decision.
 | --- | --- | --- |
 | `runfree forward` and VNC show agent content on your host. | Hostile content hits your browser or viewer. | Use a maintained viewer and the random password. |
 | Any agent process can use an enabled operational service. | Agent code reaches the service's hosts within its request rules, not just through the named agent CLI. | Confirm them at launch. They carry no proxy credential; see `runfree service explain <id>`. |
+| An agent's own subscription login lives in per-project agent state (the `FILE-2` exception), which every agent and shell session in that project can read. | A copied login token works outside the sandbox with that login's full reach. Some reach past the model: the Antigravity CLI's Google login carries the `cloud-platform` scope. | Read `runfree service explain <id>` for the login's reach. Revoke the login when you stop using it. |
 
 ### MCP risks
 
