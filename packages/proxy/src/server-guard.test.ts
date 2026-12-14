@@ -21,7 +21,10 @@ import {
   tmp,
   type ProxyResponse,
   type RunningProxy,
+  installProxyServerTestFixture,
 } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 // `Basic metadata:<base64url({"tags":[...]})>` — the exact shape mockttp
 // ingests into request metadata.

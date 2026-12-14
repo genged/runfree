@@ -11,7 +11,10 @@ import {
   selectCurrentDesiredControlsForTsCliProject,
   tmp,
   tmpBase,
+  installCliTestFixture,
 } from "./installable-cli.test-harness.ts";
+
+installCliTestFixture();
 
 /**
  * The direct children of a top-level Compose mapping, in file order.

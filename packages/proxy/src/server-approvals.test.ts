@@ -21,7 +21,10 @@ import {
   waitUntil,
   type RunningProxy,
   SHORT_WRITE_APPROVAL_HOLD_ENV,
+  installProxyServerTestFixture,
 } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 const OWN_UID = String(process.getuid?.() ?? 0);
 

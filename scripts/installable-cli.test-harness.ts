@@ -1,7 +1,9 @@
-// Shared harness for the installable-cli test files. Importing this module
-// registers the per-test temp-project hooks, so it must only be imported from
-// Vitest test files. The tests are split across several files so their CLI
-// subprocess spawns run on parallel worker threads.
+// Shared harness for the installable-cli test files. A test file calls
+// `installCliTestFixture()` once at its top to register the per-test
+// temp-project hooks: a hook registered when this module loads would reach
+// only the first file that imports it wherever files share one module cache.
+// The tests are split across several files so their CLI subprocess spawns run
+// on parallel workers.
 //
 // `runCli`/`runTsCli`/`runCliInProject` spawn the prebuilt CLI bundle when the
 // globalSetup produced one (tests/support/prebuilt-entry.ts), replicating the
@@ -260,26 +262,29 @@ export function dockerSecurityContractProbeShell(): string {
 `;
 }
 
-beforeEach(() => {
-  tmpBase = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "runfree-cli-tests-")));
-  tmp = path.join(tmpBase, "project");
-  hostHome = path.join(tmpBase, "home");
-  defaultFakeBin = path.join(tmpBase, "runfree-default-bin");
-  fs.mkdirSync(tmp, { recursive: true });
-  fs.mkdirSync(hostHome, { recursive: true });
-  fs.mkdirSync(defaultFakeBin, { recursive: true });
-  const dockerPath = path.join(defaultFakeBin, "docker");
-  fs.writeFileSync(dockerPath, [
-    "#!/bin/sh",
-    "case \"$1\" in",
-    "  info|ps) exit 0 ;;",
-    "esac",
-    "exit 1",
-    "",
-  ].join("\n"));
-  fs.chmodSync(dockerPath, 0o755);
-});
+/** Registers the per-test temp project, home and default fake Docker. Call once at the top of a test file. */
+export function installCliTestFixture(): void {
+  beforeEach(() => {
+    tmpBase = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "runfree-cli-tests-")));
+    tmp = path.join(tmpBase, "project");
+    hostHome = path.join(tmpBase, "home");
+    defaultFakeBin = path.join(tmpBase, "runfree-default-bin");
+    fs.mkdirSync(tmp, { recursive: true });
+    fs.mkdirSync(hostHome, { recursive: true });
+    fs.mkdirSync(defaultFakeBin, { recursive: true });
+    const dockerPath = path.join(defaultFakeBin, "docker");
+    fs.writeFileSync(dockerPath, [
+      "#!/bin/sh",
+      "case \"$1\" in",
+      "  info|ps) exit 0 ;;",
+      "esac",
+      "exit 1",
+      "",
+    ].join("\n"));
+    fs.chmodSync(dockerPath, 0o755);
+  });
 
-afterEach(() => {
-  fs.rmSync(tmpBase, { recursive: true, force: true });
-});
+  afterEach(() => {
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  });
+}

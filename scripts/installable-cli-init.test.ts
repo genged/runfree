@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
 
-import { tmp, tmpBase, repoRoot, runTsCli, runCliInProject } from "./installable-cli.test-harness.ts";
+import { tmp, tmpBase, repoRoot, runTsCli, runCliInProject, installCliTestFixture } from "./installable-cli.test-harness.ts";
+
+installCliTestFixture();
 
 describe("installable runfree CLI: init and image", () => {
   test("initializes the current project with runfree config and state", () => {

@@ -17,7 +17,10 @@ import {
   waitUntil,
   writeHarnessSessionFiles,
   type RunningProxy,
+  installProxyServerTestFixture,
 } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 type EchoServer = {
   port: number;

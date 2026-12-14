@@ -1,6 +1,7 @@
 import { defineConfig, type TestProjectConfiguration } from "vitest/config";
 
 import { LIVE_RUNTIME_PROJECT, selectLiveProjects } from "./tests/runtime/live/backends.ts";
+import { moduleReplacingTestFiles } from "./tests/support/module-replacing-tests.ts";
 import { CORE_LIVE_FILES, MIXED_LIVE_FILES, selectedLiveTier } from "./tests/runtime/live/tiers.ts";
 import {
   describeMemoryLimit,
@@ -17,6 +18,23 @@ const repoMutatingTests = [
   "scripts/build-runtime.test.ts",
   "scripts/update-runtime-input-lock.test.ts",
 ];
+
+// The parallel group runs its files in one module cache per worker: each
+// worker loads a product module once, not once per test file. Loading the same
+// modules again for every one of ~350 files took about a fifth of the run
+// (measured on two cores: 52 s of imports, 10 s shared). Files still run one
+// at a time inside a worker, each with its own hooks and its own tests.
+//
+// A file that replaces a module (`vi.mock`, `vi.doMock`) cannot share: the
+// fake would stay loaded for the files after it. Those files run in a second
+// project, each with a module cache of its own, as every file did before. The
+// split is read from the sources (`tests/support/module-replacing-tests.ts`).
+//
+// `RUNFREE_TEST_ISOLATE=1` gives every file its own module cache again. CI
+// sets it: a file that passes only because an earlier file left something
+// loaded fails there. `make test-unit-isolated` is the same run by hand.
+const moduleReplacingTests = moduleReplacingTestFiles(import.meta.dirname);
+const isolateEveryFile = process.env.RUNFREE_TEST_ISOLATE === "1";
 
 // The installable-cli files spawn the prebuilt CLI bundle 15-26 times each
 // from synchronous test bodies. Under Vitest 3 a worker blocked in those
@@ -212,7 +230,11 @@ export default defineConfig({
         test: {
           name: "parallel",
           include: ["**/*.test.ts"],
-          exclude: [...commonExclude, ...repoMutatingTests, ...binWrapperTests],
+          exclude: [...commonExclude, ...repoMutatingTests, ...binWrapperTests, ...moduleReplacingTests],
+          isolate: isolateEveryFile,
+          // Gives each file the clean process-wide product state a module
+          // cache of its own gave it.
+          setupFiles: ["tests/support/shared-worker-setup.ts"],
           // Prebuilds the CLI and proxy-server bundles the spawn harnesses run
           // (tests/support/prebuilt-entry.ts). Historically the raw tsx spawns
           // took ~1.5s each, and the installable-cli files had to run
@@ -229,6 +251,21 @@ export default defineConfig({
           sequence: { groupOrder: 0 },
         },
       },
+      ...(moduleReplacingTests.length > 0
+        ? [{
+          extends: true as const,
+          test: {
+            name: "parallel-isolated",
+            include: moduleReplacingTests,
+            exclude: [...commonExclude, ...repoMutatingTests, ...binWrapperTests],
+            // Same bundles and same sequence group as `parallel`: the two
+            // projects share the workers, and the setup builds once.
+            globalSetup: [pinnedGitSetup, "tests/support/build-test-bundles.ts"],
+            maxWorkers: "50%",
+            sequence: { groupOrder: 0 },
+          },
+        }]
+        : []),
       {
         extends: true,
         test: {

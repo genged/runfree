@@ -4,7 +4,9 @@ import { describe, expect, test } from "vitest";
 
 import { RUNFREE_VERSION } from "../packages/cli/src/embedded-assets.generated.ts";
 import { projectHash } from "../packages/cli/src/project-identity.ts";
-import { tmp, runTsCli, runCliInProject } from "./installable-cli.test-harness.ts";
+import { tmp, runTsCli, runCliInProject, installCliTestFixture } from "./installable-cli.test-harness.ts";
+
+installCliTestFixture();
 
 describe("installable runfree CLI: help and usage", () => {
   test("help and --help default to the full hierarchical command reference", () => {

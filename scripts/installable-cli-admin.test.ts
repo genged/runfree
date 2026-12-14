@@ -13,7 +13,10 @@ import {
   selectCurrentDesiredControlsForTsCliProject,
   tmp,
   tsCliEnv,
+  installCliTestFixture,
 } from "./installable-cli.test-harness.ts";
+
+installCliTestFixture();
 
 describe("installable runfree CLI: admin policy", () => {
   function parameterService(revision: number, envVar: string): void {

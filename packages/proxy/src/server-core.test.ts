@@ -3,7 +3,9 @@ import path from "node:path";
 import { validateNetworkPolicy } from "@runfree/runtime-contracts/network-policy";
 import { describe, expect, test } from "vitest";
 import { writeResolvedHostsFile } from "./resolved-hosts.ts";
-import { tmp, readJson, replaceJson, unusedTcpPort, startProxy, startHttpsUpstream, startSseUpstream, readUntilWithTimeout, proxyRequestEvents, httpsViaProxy, openConnectTunnel, rawConnectViaProxy, tlsHandshakeOverTunnel } from "./server.test-harness.ts";
+import { tmp, readJson, replaceJson, unusedTcpPort, startProxy, startHttpsUpstream, startSseUpstream, readUntilWithTimeout, proxyRequestEvents, httpsViaProxy, openConnectTunnel, rawConnectViaProxy, tlsHandshakeOverTunnel, installProxyServerTestFixture } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 describe("proxy server entrypoint: core", () => {
   test("accepts denied 443 CONNECTs for in-tunnel denial; rejects non-HTTPS ports and malformed CONNECTs before TLS", async () => {

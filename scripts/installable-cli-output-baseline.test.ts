@@ -9,7 +9,9 @@
 import { describe, expect, test } from "vitest";
 
 import { DENIAL_REASONS, syntheticDenialBody, type DenialReason } from "../packages/proxy/src/denial.ts";
-import { runCliInProject, tmp, tmpBase } from "./installable-cli.test-harness.ts";
+import { runCliInProject, tmp, tmpBase, installCliTestFixture } from "./installable-cli.test-harness.ts";
+
+installCliTestFixture();
 
 type Transcript = { status: number | null; stdout: string; stderr: string };
 

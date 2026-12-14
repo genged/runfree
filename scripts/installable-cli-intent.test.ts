@@ -14,7 +14,10 @@ import {
   tmp,
   tmpBase,
   tsCliEnv,
+  installCliTestFixture,
 } from "./installable-cli.test-harness.ts";
+
+installCliTestFixture();
 
 describe("installable runfree CLI: sources and intent wiring", () => {
   test("typescript cli reports command source validation failures without stacks", () => {

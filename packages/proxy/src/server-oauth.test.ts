@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
-import { tmp, writeJson, replaceJson, waitUntil, startProxy, startMcpOAuthUpstream, httpsViaProxy } from "./server.test-harness.ts";
+import { tmp, writeJson, replaceJson, waitUntil, startProxy, startMcpOAuthUpstream, httpsViaProxy, installProxyServerTestFixture } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 describe("proxy server entrypoint: OAuth mediation", () => {
   test("substitutes OAuth token handles while keeping real tokens proxy-side", async () => {

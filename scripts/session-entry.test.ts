@@ -36,8 +36,11 @@ import {
   harnessSessionFile,
   startProxy,
   writeHarnessSessionFiles,
+  installProxyServerTestFixture,
 } from "../packages/proxy/src/server.test-harness.ts";
 import { SESSION_ADMISSION_PROVISIONING_REQUEST } from "../packages/runtime-contracts/src/session-admission.ts";
+
+installProxyServerTestFixture();
 
 const AGENT_PACKAGE = path.resolve("packages/agent-runtime");
 const ENTRY_SOURCE = path.join(AGENT_PACKAGE, "agent", "session-entry.sh");

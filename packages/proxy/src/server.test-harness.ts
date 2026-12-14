@@ -1,7 +1,9 @@
-// Shared harness for the proxy server test files. Importing this module
-// registers the per-test temp-dir and child/server cleanup hooks, so it must
-// only be imported from Vitest test files. The tests are split across several
-// files so their proxy subprocess spawns run on parallel worker threads.
+// Shared harness for the proxy server test files. A test file calls
+// `installProxyServerTestFixture()` once at its top to register the per-test
+// temp-dir and child/server cleanup hooks: a hook registered when this module
+// loads would reach only the first file that imports it wherever files share
+// one module cache. The tests are split across several files so their proxy
+// subprocess spawns run on parallel workers.
 import childProcess from "node:child_process";
 import fs from "node:fs";
 import type { ServerResponse } from "node:http";
@@ -899,18 +901,21 @@ export async function httpsRequestOverTunnel(tlsSocket: tls.TLSSocket, options: 
   return parseHttpResponse(Buffer.concat(chunks));
 }
 
-beforeEach(() => {
-  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "runfree-proxy-server-tests-")));
-});
+/** Registers the per-test temp dir and the child and server cleanup. Call once at the top of a test file. */
+export function installProxyServerTestFixture(): void {
+  beforeEach(() => {
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "runfree-proxy-server-tests-")));
+  });
 
-afterEach(async () => {
-  for (const child of Array.from(children)) {
-    await stopChild(child);
-    children.delete(child);
-  }
-  for (const server of Array.from(servers)) {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    servers.delete(server);
-  }
-  fs.rmSync(tmp, { recursive: true, force: true });
-});
+  afterEach(async () => {
+    for (const child of Array.from(children)) {
+      await stopChild(child);
+      children.delete(child);
+    }
+    for (const server of Array.from(servers)) {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      servers.delete(server);
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+}

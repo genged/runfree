@@ -61,6 +61,9 @@ test("effective policy inspection fails explicitly when no generation is selecte
     expect(rendered).toContain("runfree up");
     expect(rendered).toContain("runfree policy status");
   } finally {
+    // Files share a worker's console: a spy left in place would swallow every
+    // later file's errors.
+    error.mockRestore();
     fs.rmSync(root, { recursive: true });
     fs.rmSync(stateRoot, { recursive: true });
   }

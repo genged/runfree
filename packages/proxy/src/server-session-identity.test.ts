@@ -33,7 +33,10 @@ import {
   tmp,
   waitUntil,
   type RunningProxy,
+  installProxyServerTestFixture,
 } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 const OWN_UID = String(process.getuid?.() ?? 0);
 const DIGEST = `sha256:${"c".repeat(64)}`;

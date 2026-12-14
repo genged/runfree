@@ -16,7 +16,10 @@ import {
   tlsHandshakeOverTunnel,
   tmp,
   type ProxyResponse,
+  installProxyServerTestFixture,
 } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 // Like httpsViaProxy, but resolves as soon as a complete HTTP response
 // (headers plus content-length bytes) has arrived instead of waiting for the
