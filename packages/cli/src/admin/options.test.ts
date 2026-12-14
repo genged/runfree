@@ -31,6 +31,7 @@ import { domainList, reloadProxy, runAdminAction, takeLastTokenSyncReceipts, cre
 import { ensureClaudeMcpConfigFile, mcpOAuthCallbackPort } from "../runtime/mcp.ts";
 import { projectHash } from "../project-identity.ts";
 import { commandExistsTarget } from "../command-exists.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 let consoleLogSpy: ReturnType<typeof vi.spyOn> | undefined;
 let consoleErrorSpy: ReturnType<typeof vi.spyOn> | undefined;
@@ -109,15 +110,19 @@ function prepareSelectedAdminControls(
     version: 2,
   };
   fs.writeFileSync(policyPath, `${JSON.stringify(desiredPolicy, null, 2)}\n`);
-  try {
-    const candidate = captureDesiredPolicyCandidate(projectRoot, project.paths.controlCandidatesDir);
-    approveNetworkCandidate(projectRoot, project, candidate, "network-project", "interactive");
-    approveNetworkCandidate(projectRoot, project, candidate, "network-local", "interactive");
-    approveRuntimeIsolationControl(projectRoot, project, "interactive");
-  } finally {
-    fs.writeFileSync(policyPath, legacyPolicy);
-  }
-  publishEffectivePolicyGeneration(projectRoot, project);
+  // Fixture state only: the selected controls an admin action starts from.
+  // The admin action under test runs outside this, with real fsync.
+  withoutFsync(() => {
+    try {
+      const candidate = captureDesiredPolicyCandidate(projectRoot, project.paths.controlCandidatesDir);
+      approveNetworkCandidate(projectRoot, project, candidate, "network-project", "interactive");
+      approveNetworkCandidate(projectRoot, project, candidate, "network-local", "interactive");
+      approveRuntimeIsolationControl(projectRoot, project, "interactive");
+    } finally {
+      fs.writeFileSync(policyPath, legacyPolicy);
+    }
+    publishEffectivePolicyGeneration(projectRoot, project);
+  });
 }
 
 function expectedAdminTarget(options: {

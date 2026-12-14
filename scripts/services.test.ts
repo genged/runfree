@@ -5,26 +5,7 @@ import path from "node:path";
 import util from "node:util";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-// `service configure` drives clack prompts on a TTY. A test that sets
-// `clack.answer` accepts each prompt's initial value and confirms; every other
-// test gets the real clack.
-const clack = vi.hoisted(() => ({ answer: false }));
-vi.mock("@clack/prompts", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@clack/prompts")>();
-  return {
-    ...actual,
-    multiselect: ((options: Parameters<typeof actual.multiselect>[0]) => clack.answer
-      ? Promise.resolve(options.initialValues ?? [])
-      : actual.multiselect(options)) as typeof actual.multiselect,
-    select: ((options: Parameters<typeof actual.select>[0]) => clack.answer
-      ? Promise.resolve(options.initialValue)
-      : actual.select(options)) as typeof actual.select,
-    confirm: ((options: Parameters<typeof actual.confirm>[0]) => clack.answer
-      ? Promise.resolve(true)
-      : actual.confirm(options)) as typeof actual.confirm,
-  };
-});
-
+import * as clack from "@clack/prompts";
 import {
   normalizeHostname,
   normalizePathPrefix,
@@ -65,6 +46,7 @@ import {
   type ServiceRecords,
 } from "../packages/cli/src/admin/options.ts";
 import { createAdminState } from "../packages/cli/src/admin/context.ts";
+import { CLACK_SERVICE_CONFIGURE_PROMPTS, type ServiceConfigurePrompts } from "../packages/cli/src/admin/service-policy.ts";
 import { projectInfo } from "../packages/cli/src/config.ts";
 import { approveNetworkCandidate } from "../packages/cli/src/control/approvals.ts";
 import { captureDesiredPolicyCandidate } from "../packages/cli/src/control/candidates.ts";
@@ -75,7 +57,9 @@ import { RUNFREE_RUNTIME_DIGEST } from "../packages/cli/src/embedded-assets.gene
 import { loadUserServiceCatalog, validateUserServiceDefinitionObject } from "../packages/cli/src/user-services.ts";
 import { flushWarnings } from "../packages/cli/src/warnings.ts";
 import { ProxyPolicyDenialError, beforeAllowedRequest, classifyWrite, hostFromUrl } from "../packages/proxy/src/policy.ts";
+import { runCliInProcess, spawnCli } from "../tests/support/in-process-cli.ts";
 import { cliEntryArgv } from "../tests/support/prebuilt-entry.ts";
+import { withoutFsync } from "../tests/support/without-fsync.ts";
 
 const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
 
@@ -1077,9 +1061,12 @@ function writeApprovedDesiredFixture(policy: DesiredNetworkPolicyJson): void {
   });
   const env = adminTestEnv();
   const project = projectInfo(tmp, env);
-  const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
-  approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
-  approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
+  // Fixture state: the approved bases a service command starts from.
+  withoutFsync(() => {
+    const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
+    approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
+    approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
+  });
 }
 
 function userServicesDir(): string {
@@ -1160,25 +1147,21 @@ function adminTestEnv(extraEnv: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   };
 }
 
-// Run a command through the typed runfree CLI subprocess. Used for tests that
-// need real stdin (interactive confirm prompts, --from-stdin secrets).
-function runAdminCli(
+// Run a command through the typed runfree CLI entry, inside this worker
+// (tests/support/in-process-cli.ts). A call that pipes stdin runs as a real
+// subprocess of the prebuilt bundle.
+async function runAdminCli(
   args: string[],
   options: { input?: string; extraEnv?: NodeJS.ProcessEnv } = {},
-): AdminRunResult {
+): Promise<AdminRunResult> {
   fs.mkdirSync(home, { recursive: true });
-  const env = adminTestEnv(options.extraEnv);
-  const result = childProcess.spawnSync(process.execPath, [...cliEntryArgv(), "--workspace", tmp, ...args], {
+  const run = options.input === undefined ? runCliInProcess : spawnCli;
+  const result = await run(["--workspace", tmp, ...args], {
     cwd: repoRoot,
-    encoding: "utf8",
+    env: adminTestEnv(options.extraEnv),
     input: options.input,
-    env,
   });
-  return {
-    status: result.status ?? 1,
-    stderr: result.stderr,
-    stdout: result.stdout,
-  };
+  return { status: result.status ?? 1, stderr: result.stderr, stdout: result.stdout };
 }
 
 // Run typed admin enforcement in-process within a fresh admin state.
@@ -1318,7 +1301,7 @@ describe("runfree service CLI: user-defined services", () => {
     ]);
   });
 
-  test("service diff replaces stale self-contained user-service semantics", () => {
+  test("service diff replaces stale self-contained user-service semantics", async () => {
     writeUserServiceFile("user-acme", userAcmeDefinition({
       hosts: [
         { host: "api.acme.example" },
@@ -1351,7 +1334,7 @@ describe("runfree service CLI: user-defined services", () => {
       },
     }));
 
-    const result = runAdminCli(["service", "diff", "--apply", "--no-reload"]);
+    const result = await runAdminCli(["service", "diff", "--apply", "--no-reload"]);
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("user-acme (project): revision 1 -> 2");
@@ -1365,9 +1348,9 @@ describe("runfree service CLI: user-defined services", () => {
     expect(readRawConfig().services).toBeUndefined();
   });
 
-  test("enabling agent-pi persists a read-only catalog service without adding a model provider", () => {
+  test("enabling agent-pi persists a read-only catalog service without adding a model provider", async () => {
     writeApprovedDesiredFixture({ version: 2, hosts: [] });
-    const result = runAdminCli(["service", "enable", "agent-pi", "--no-reload"]);
+    const result = await runAdminCli(["service", "enable", "agent-pi", "--no-reload"]);
     expect(result.status, result.stderr).toBe(0);
     const policy = readDesiredPolicy();
     expect(Object.keys(policy.services ?? {})).toEqual(["agent-pi"]);
@@ -1390,6 +1373,15 @@ describe("runfree service CLI: user-defined services", () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("service configure requires an interactive TTY");
     expect(fs.existsSync(path.join(tmp, ".runfree/network-policy.json"))).toBe(false);
+  });
+
+  test("configure asks with the clack prompts unless the caller answers them", () => {
+    expect(CLACK_SERVICE_CONFIGURE_PROMPTS).toEqual({
+      multiselect: clack.multiselect,
+      select: clack.select,
+      text: clack.text,
+      confirm: clack.confirm,
+    });
   });
 
   test("configure keeps a saved hostRules setting when it re-enables the service", async () => {
@@ -1415,12 +1407,18 @@ describe("runfree service CLI: user-defined services", () => {
     const tty = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
     Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
     Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: true });
-    clack.answer = true;
+    // Accept each prompt's initial value and confirm.
+    const prompts: Partial<ServiceConfigurePrompts> = {
+      multiselect: async (options) => options.initialValues ?? [],
+      select: async (options) => options.initialValue ?? "",
+      confirm: async () => true,
+    };
     try {
       // The apply mirrors `service configure`'s enableDesired: plan, then the
       // typed desired mutation.
       const result = await runAdmin(() => serviceConfigureIntent({ id: "node", reloadProxy: false }, {
         currentEntry: saved,
+        prompts,
         apply: async (input) => {
           const plan = planDesiredServiceEnable(input);
           await mutateDesiredService(context, io, "project", { kind: "enable", id: plan.id, entry: plan.entry });
@@ -1428,7 +1426,6 @@ describe("runfree service CLI: user-defined services", () => {
       }));
       expect(result.status, result.stderr).toBe(0);
     } finally {
-      clack.answer = false;
       Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: tty.stdin });
       Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: tty.stdout });
     }
@@ -1436,16 +1433,16 @@ describe("runfree service CLI: user-defined services", () => {
     expect(readDesiredPolicy().services?.node).toEqual(saved);
   });
 
-  test("custom add --from-file requires review unless --yes, then imports to the id-derived XDG path", () => {
+  test("custom add --from-file requires review unless --yes, then imports to the id-derived XDG path", async () => {
     writeFixtureRepo({ hosts: [], tokens: {} });
     const source = path.join(tmpBase, "downloaded-definition.json");
     fs.writeFileSync(source, JSON.stringify(userAcmeDefinition(), null, 2));
 
-    const rejected = runAdminCli(["service", "custom", "add", "user-acme", "--from-file", source]);
+    const rejected = await runAdminCli(["service", "custom", "add", "user-acme", "--from-file", source]);
     expect(rejected.status).toBe(1);
     expect(fs.existsSync(path.join(userServicesDir(), "user-acme.json"))).toBe(false);
 
-    const imported = runAdminCli(["service", "custom", "add", "user-acme", "--from-file", source, "--yes"]);
+    const imported = await runAdminCli(["service", "custom", "add", "user-acme", "--from-file", source, "--yes"]);
     expect(imported.status, imported.stderr).toBe(0);
     expect(imported.stdout).toContain("definition contents:");
     expect(imported.stdout).toContain("api.acme.example");
@@ -1486,14 +1483,14 @@ describe("runfree service CLI: user-defined git-http credentials (O-8)", () => {
     ["basic without a username", { host: "git.forge.example", header: "Authorization", scheme: "basic" }, "username is required with scheme basic"],
     ["a username with bearer", { host: "git.forge.example", header: "Authorization", scheme: "bearer", username: "oauth2" }, "username is valid only with scheme basic"],
     ["an unknown protocol", { ...basicGit, protocol: "git-ssh" }, "protocol must be one of: git-http"],
-  ])("custom add --from-file refuses %s before writing anything", (_name, credential, message) => {
+  ])("custom add --from-file refuses %s before writing anything", async (_name, credential, message) => {
     writeFixtureRepo({ hosts: [], tokens: {} });
     const source = path.join(tmpBase, "forge.json");
     fs.writeFileSync(source, JSON.stringify(forgeDefinition(credential), null, 2));
     const sourceBefore = fs.readFileSync(source);
     const policyBefore = fs.readFileSync(path.join(tmp, ".runfree/network-policy.json"));
 
-    const result = runAdminCli(["service", "custom", "add", "user-forge", "--from-file", source, "--yes"]);
+    const result = await runAdminCli(["service", "custom", "add", "user-forge", "--from-file", source, "--yes"]);
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(message);
@@ -1502,12 +1499,12 @@ describe("runfree service CLI: user-defined git-http credentials (O-8)", () => {
     expect(fs.readFileSync(path.join(tmp, ".runfree/network-policy.json"))).toEqual(policyBefore);
   });
 
-  test("custom add previews basic username and protocol, and enabling the service writes desired v3", () => {
+  test("custom add previews basic username and protocol, and enabling the service writes desired v3", async () => {
     writeApprovedDesiredFixture({ version: 2, hosts: [] });
     const source = path.join(tmpBase, "forge.json");
     fs.writeFileSync(source, JSON.stringify(forgeDefinition(basicGit), null, 2));
 
-    const imported = runAdminCli(["service", "custom", "add", "user-forge", "--from-file", source, "--yes"]);
+    const imported = await runAdminCli(["service", "custom", "add", "user-forge", "--from-file", source, "--yes"]);
     expect(imported.status, imported.stderr).toBe(0);
     expect(imported.stdout).toContain("credential: git.forge.example -> Authorization (basic:oauth2, protocol=git-http)");
     const stored = JSON.parse(fs.readFileSync(path.join(userServicesDir(), "user-forge.json"), "utf8")) as {
@@ -1517,7 +1514,7 @@ describe("runfree service CLI: user-defined git-http credentials (O-8)", () => {
     expect(stored.schemaVersion).toBe(1);
     expect(stored.credential.credentials).toEqual([basicGit]);
 
-    const enabled = runAdminCli(["service", "enable", "user-forge", "--no-reload"]);
+    const enabled = await runAdminCli(["service", "enable", "user-forge", "--no-reload"]);
     expect(enabled.status, enabled.stderr).toBe(0);
     const policy = readDesiredPolicy();
     expect(policy.version).toBe(3);
@@ -1526,10 +1523,10 @@ describe("runfree service CLI: user-defined git-http credentials (O-8)", () => {
 });
 
 describe("runfree service CLI: desired disable", () => {
-  test("disable removes compiled credential exposure, keeps the host-owned source, and refuses a null repeat", () => {
+  test("disable removes compiled credential exposure, keeps the host-owned source, and refuses a null repeat", async () => {
     writeApprovedDesiredFixture({ version: 2, hosts: [] });
 
-    const enabled = runAdminCli(
+    const enabled = await runAdminCli(
       ["service", "enable", "github", "--from-env", "MY_GH_TOKEN", "--no-reload"],
       { extraEnv: { MY_GH_TOKEN: "host-secret" } },
     );
@@ -1543,7 +1540,7 @@ describe("runfree service CLI: desired disable", () => {
     expect(compiledEnabled.agentEnv).toEqual(["GH_TOKEN", "GITHUB_TOKEN"]);
     expect(readTokenConfig().github).toEqual({ source: "env", env: "MY_GH_TOKEN" });
 
-    const disabled = runAdminCli(["service", "disable", "github", "--no-reload"]);
+    const disabled = await runAdminCli(["service", "disable", "github", "--no-reload"]);
     expect(disabled.status, disabled.stderr).toBe(0);
     expect(disabled.stdout).toContain("service github: disabled in project desired policy");
     expect(disabled.stdout).toContain("host-owned credential sources: unchanged");
@@ -1558,7 +1555,7 @@ describe("runfree service CLI: desired disable", () => {
 
     const policyBeforeRepeat = fs.readFileSync(path.join(tmp, ".runfree/network-policy.json"), "utf8");
     const sourcesBeforeRepeat = JSON.stringify(readTokenConfig());
-    const repeated = runAdminCli(["service", "disable", "github", "--no-reload"]);
+    const repeated = await runAdminCli(["service", "disable", "github", "--no-reload"]);
     expect(repeated.status).toBe(1);
     expect(repeated.stderr).toContain("github service is not enabled in the selected desired policy layer");
     expect(fs.readFileSync(path.join(tmp, ".runfree/network-policy.json"), "utf8")).toBe(policyBeforeRepeat);
@@ -1568,30 +1565,30 @@ describe("runfree service CLI: desired disable", () => {
 
 describe("runfree service CLI: list, explain, diff", () => {
 
-  test("explain prints a curated definition's notes without approved controls and writes nothing", () => {
+  test("explain prints a curated definition's notes without approved controls and writes nothing", async () => {
     writeFixtureRepo({ version: 2, hosts: [] }, { version: 4, agents: { default: "claude" }, runtime: {} });
     const before = fs.readFileSync(path.join(tmp, ".runfree/network-policy.json"), "utf8");
 
-    const explained = runAdminCli(["service", "explain", "google-search-console"]);
+    const explained = await runAdminCli(["service", "explain", "google-search-console"]);
     expect(explained.status, explained.stderr).toBe(0);
     expect(explained.stdout).toContain("state: not enabled; current revision 1");
     for (const note of SERVICES["google-search-console"].explanations) expect(explained.stdout).toContain(note);
     expect(fs.readFileSync(path.join(tmp, ".runfree/network-policy.json"), "utf8")).toBe(before);
 
-    const json = runAdminCli(["service", "explain", "google-search-console", "--json"]);
+    const json = await runAdminCli(["service", "explain", "google-search-console", "--json"]);
     expect(json.status, json.stderr).toBe(0);
     const parsed = JSON.parse(json.stdout) as { state: string; definition: { explanations: string[] } };
     expect(parsed.state).toBe("available");
     expect(parsed.definition.explanations).toEqual(SERVICES["google-search-console"].explanations);
 
-    const unknown = runAdminCli(["service", "explain", "no-such-service"]);
+    const unknown = await runAdminCli(["service", "explain", "no-such-service"]);
     expect(unknown.status).toBe(1);
     expect(unknown.stderr).toContain("unknown service: no-such-service");
   });
 
-  test("explain of an enabled service shows its layer, approved entry, and parameter state", () => {
+  test("explain of an enabled service shows its layer, approved entry, and parameter state", async () => {
     writeApprovedDesiredFixture({ version: 2, hosts: [] });
-    const enabled = runAdminCli(
+    const enabled = await runAdminCli(
       ["service", "enable", "github", "--from-env", "MY_GH_TOKEN", "--skip-broad", "--no-reload"],
       { extraEnv: { MY_GH_TOKEN: "host-secret" } },
     );
@@ -1599,14 +1596,14 @@ describe("runfree service CLI: list, explain, diff", () => {
     // `service enable` writes desired policy only; explain reads approved state.
     writeApprovedDesiredFixture(readDesiredPolicy());
 
-    const explained = runAdminCli(["service", "explain", "github"]);
+    const explained = await runAdminCli(["service", "explain", "github"]);
     expect(explained.status, explained.stderr).toBe(0);
     expect(explained.stdout).toContain("state: enabled (project layer), approved revision 3");
     expect(explained.stdout).toContain("objects.githubusercontent.com (broad, skipped)");
     expect(explained.stdout).toContain("github.com -> Authorization (basic:x-access-token, protocol=git-lfs)");
     expect(explained.stdout).not.toContain("host-secret");
 
-    const json = JSON.parse(runAdminCli(["service", "explain", "github", "--json"]).stdout) as {
+    const json = JSON.parse((await runAdminCli(["service", "explain", "github", "--json"])).stdout) as {
       layer: string;
       revision: number;
       selection: { skippedHosts?: string[] };
@@ -1616,7 +1613,7 @@ describe("runfree service CLI: list, explain, diff", () => {
     expect(json.selection.skippedHosts).toEqual(["objects.githubusercontent.com"]);
   });
 
-  test("diff reports approved service drift, retains unavailable definitions, and applies exact replacements", () => {
+  test("diff reports approved service drift, retains unavailable definitions, and applies exact replacements", async () => {
     const unavailable: DesiredServiceEntry = {
       definitionDigest: `sha256:${"b".repeat(64)}`,
       revision: 2,
@@ -1632,7 +1629,7 @@ describe("runfree service CLI: list, explain, diff", () => {
     });
     const before = readDesiredPolicy();
 
-    const diff = runAdminCli(["service", "diff", "--no-reload"]);
+    const diff = await runAdminCli(["service", "diff", "--no-reload"]);
     expect(diff.status, diff.stderr).toBe(0);
     expect(diff.stdout).toContain("mystery (project): definition unavailable; approved semantics retained");
     expect(diff.stdout).toContain("node (project): revision 1 -> 2");
@@ -1640,7 +1637,7 @@ describe("runfree service CLI: list, explain, diff", () => {
     expect(diff.stdout).toContain("apply with: runfree service diff --apply");
     expect(readDesiredPolicy()).toEqual(before);
 
-    const applied = runAdminCli(["service", "diff", "--apply", "--no-reload"]);
+    const applied = await runAdminCli(["service", "diff", "--apply", "--no-reload"]);
     expect(applied.status, applied.stderr).toBe(0);
     expect(applied.stdout).toContain("effective policy: unchanged (--no-reload)");
     const policy = readDesiredPolicy();
@@ -1649,7 +1646,7 @@ describe("runfree service CLI: list, explain, diff", () => {
     expect(readRawConfig().services).toBeUndefined();
   });
 
-  test("diff upgrades a pinned github revision 2 entry to revision 3, keeps its selection, and emits desired v3", () => {
+  test("diff upgrades a pinned github revision 2 entry to revision 3, keeps its selection, and emits desired v3", async () => {
     // The revision 2 definition as shipped before git-http mediation: no
     // github.com credential mapping.
     const githubCredential = SERVICES.github.credential;
@@ -1668,14 +1665,14 @@ describe("runfree service CLI: list, explain, diff", () => {
     writeApprovedDesiredFixture({ version: 2, hosts: [], services: { github: pinned } });
     const before = fs.readFileSync(path.join(tmp, ".runfree/network-policy.json"), "utf8");
 
-    const diff = runAdminCli(["service", "diff", "--no-reload"]);
+    const diff = await runAdminCli(["service", "diff", "--no-reload"]);
     expect(diff.status, diff.stderr).toBe(0);
     expect(diff.stdout).toContain("github (project): revision 2 -> 3");
     expect(diff.stdout).toContain('"username":"x-access-token"');
     expect(diff.stdout).toContain("apply with: runfree service diff --apply");
     expect(fs.readFileSync(path.join(tmp, ".runfree/network-policy.json"), "utf8")).toBe(before);
 
-    const applied = runAdminCli(["service", "diff", "--apply", "--no-reload"]);
+    const applied = await runAdminCli(["service", "diff", "--apply", "--no-reload"]);
     expect(applied.status, applied.stderr).toBe(0);
     const policy = readDesiredPolicy();
     expect(policy.version).toBe(3);
@@ -1685,7 +1682,7 @@ describe("runfree service CLI: list, explain, diff", () => {
     expect(policy.services?.github?.resolved.requests?.["github.com"]).toEqual({ writeAction: "deny", gitPush: "write" });
   });
 
-  test("diff rejects unapproved desired-policy drift before applying a replacement", () => {
+  test("diff rejects unapproved desired-policy drift before applying a replacement", async () => {
     writeApprovedDesiredFixture({
       version: 2,
       hosts: [],
@@ -1700,32 +1697,32 @@ describe("runfree service CLI: list, explain, diff", () => {
       `${JSON.stringify(drifted, null, 2)}\n`,
     );
 
-    const result = runAdminCli(["service", "diff", "--apply", "--no-reload"]);
+    const result = await runAdminCli(["service", "diff", "--apply", "--no-reload"]);
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("project desired policy changed outside a trusted Runfree transaction");
     expect(readDesiredPolicy()).toEqual(drifted);
   });
 
-  test("diff replaces the stale Node service classifier with the exact curated rule", () => {
+  test("diff replaces the stale Node service classifier with the exact curated rule", async () => {
     writeApprovedDesiredFixture({
       version: 2,
       hosts: [],
       services: { node: staleNodeDesiredEntry() },
     });
 
-    const diff = runAdminCli(["service", "diff", "--no-reload"]);
+    const diff = await runAdminCli(["service", "diff", "--no-reload"]);
     expect(diff.status, diff.stderr).toBe(0);
     expect(diff.stdout).toContain('"readPathPrefixes":["/-/npm/v1/security/"]');
     expect(diff.stdout).toContain('"readPathPrefixes":["/-/npm/v1/security/advisories/bulk"]');
 
-    const applied = runAdminCli(["service", "diff", "--apply", "--no-reload"]);
+    const applied = await runAdminCli(["service", "diff", "--apply", "--no-reload"]);
     expect(applied.status, applied.stderr).toBe(0);
     expect(readDesiredPolicy().services?.node?.resolved.requests?.["registry.npmjs.org"]?.readPathPrefixes)
       .toEqual(["/-/npm/v1/security/advisories/bulk"]);
   });
 
-  test("diff preserves an unrelated direct classifier while replacing service-owned semantics", () => {
+  test("diff preserves an unrelated direct classifier while replacing service-owned semantics", async () => {
     const nearMatch = ["/-/npm/v1/security/", "/custom"];
     writeApprovedDesiredFixture({
       version: 2,
@@ -1734,14 +1731,14 @@ describe("runfree service CLI: list, explain, diff", () => {
       services: { node: staleNodeDesiredEntry() },
     });
 
-    const result = runAdminCli(["service", "diff", "--apply", "--no-reload"]);
+    const result = await runAdminCli(["service", "diff", "--apply", "--no-reload"]);
     expect(result.status, result.stderr).toBe(0);
     const desired = readDesiredPolicy();
     expect(desired.requests?.["registry.npmjs.org"]?.readPathPrefixes).toEqual(nearMatch);
     expect(desired.services?.node).toEqual(desiredServiceEntry(SERVICES.node));
   });
 
-  test("diff --apply keeps a saved hostRules setting through a revision change", () => {
+  test("diff --apply keeps a saved hostRules setting through a revision change", async () => {
     const stale = staleNodeDesiredEntry();
     const hostRules = { "registry.npmjs.org": { writeAction: "deny" as const } };
     writeApprovedDesiredFixture(withRequiredDesiredNetworkPolicyVersion({
@@ -1750,7 +1747,7 @@ describe("runfree service CLI: list, explain, diff", () => {
       services: { node: { ...stale, selection: { hostRules } } },
     }));
 
-    const applied = runAdminCli(["service", "diff", "--apply", "--no-reload"]);
+    const applied = await runAdminCli(["service", "diff", "--apply", "--no-reload"]);
 
     expect(applied.status, applied.stderr).toBe(0);
     const policy = readDesiredPolicy();
@@ -1758,10 +1755,10 @@ describe("runfree service CLI: list, explain, diff", () => {
     expect(policy.services?.node).toEqual(desiredServiceEntry(SERVICES.node, { hostRules }));
     const compiled = compileDesiredPolicies({ project: policy, local: { version: 2, hosts: [] } });
     expect(compiled.policy.requests?.["registry.npmjs.org"]?.writeAction).toBe("deny");
-    expect(runAdminCli(["service", "diff", "--no-reload"]).stdout).toContain("node (project): current");
+    expect((await runAdminCli(["service", "diff", "--no-reload"])).stdout).toContain("node (project): current");
   });
 
-  test("diff refuses the whole batch while a saved setting is on a host the new revision removes", () => {
+  test("diff refuses the whole batch while a saved setting is on a host the new revision removes", async () => {
     const githubCredential = SERVICES.github.credential;
     if (!githubCredential) throw new Error("github credential missing");
     // Project: a github revision 2 entry that upgrades cleanly.
@@ -1793,20 +1790,20 @@ describe("runfree service CLI: list, explain, diff", () => {
     const localBefore = fs.readFileSync(path.join(tmp, ".runfree/network-policy.local.json"), "utf8");
     const refusal = `service node revision ${SERVICES.node.revision} no longer allows gone.npm.example, which has a host rule setting; remove it first with: runfree host rules gone.npm.example --clear --service node --local`;
 
-    const shown = runAdminCli(["service", "diff", "--no-reload"]);
+    const shown = await runAdminCli(["service", "diff", "--no-reload"]);
     expect(shown.status, shown.stderr).toBe(0);
     expect(shown.stdout).toContain("github (project): revision 2 -> 3");
     expect(shown.stdout).toContain(`  refuses: ${refusal}`);
     expect(shown.stdout).not.toContain("apply with:");
 
-    const applied = runAdminCli(["service", "diff", "--apply", "--no-reload"]);
+    const applied = await runAdminCli(["service", "diff", "--apply", "--no-reload"]);
     expect(applied.status).toBe(1);
     expect(applied.stderr).toContain(refusal);
     expect(fs.readFileSync(path.join(tmp, ".runfree/network-policy.json"), "utf8")).toBe(projectBefore);
     expect(fs.readFileSync(path.join(tmp, ".runfree/network-policy.local.json"), "utf8")).toBe(localBefore);
   });
 
-  test("diff --apply keeps an identical direct rule that restricts, with the warning (S1)", () => {
+  test("diff --apply keeps an identical direct rule that restricts, with the warning (S1)", async () => {
     const selection = { writeMode: "read-only" as const };
     const fresh = desiredServiceEntry(SERVICES.node, selection);
     const npmRule = fresh.resolved.requests?.["registry.npmjs.org"];
@@ -1818,7 +1815,7 @@ describe("runfree service CLI: list, explain, diff", () => {
       services: { node: { ...staleNodeDesiredEntry(), selection } },
     });
 
-    const applied = runAdminCli(["service", "diff", "--apply", "--no-reload"]);
+    const applied = await runAdminCli(["service", "diff", "--apply", "--no-reload"]);
 
     expect(applied.status, applied.stderr).toBe(0);
     expect(applied.stdout).not.toContain("now belongs to the service");
@@ -1828,7 +1825,7 @@ describe("runfree service CLI: list, explain, diff", () => {
     expect(readDesiredPolicy().requests).toEqual({ "registry.npmjs.org": npmRule });
   });
 
-  test("diff --apply takes over an identical classification-only direct rule", () => {
+  test("diff --apply takes over an identical classification-only direct rule", async () => {
     const fresh = desiredServiceEntry(SERVICES.node);
     const npmRule = fresh.resolved.requests?.["registry.npmjs.org"];
     expect(npmRule).toEqual({ readPathPrefixes: ["/-/npm/v1/security/advisories/bulk"] });
@@ -1841,7 +1838,7 @@ describe("runfree service CLI: list, explain, diff", () => {
       services: { node: staleNodeDesiredEntry() },
     });
 
-    const applied = runAdminCli(["service", "diff", "--apply", "--no-reload"]);
+    const applied = await runAdminCli(["service", "diff", "--apply", "--no-reload"]);
 
     expect(applied.status, applied.stderr).toBe(0);
     expect(applied.stdout).toContain(

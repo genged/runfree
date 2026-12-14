@@ -16,7 +16,10 @@ import {
   startProxy,
   tmp,
   waitUntil,
+  installProxyServerTestFixture,
 } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 function digest(source: string): string {
   return `sha256:${crypto.createHash("sha256").update(source).digest("hex")}`;

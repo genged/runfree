@@ -11,6 +11,7 @@ import {
 } from "./component-state.ts";
 import { activeRuntimePlanFromContext, type ActiveRuntimePlan } from "./plan.ts";
 import type { RuntimeContext } from "./types.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 /**
  * Publishes and selects the runtime generation a startup would record for this
@@ -21,6 +22,11 @@ import type { RuntimeContext } from "./types.ts";
  */
 export function selectEffectiveRuntimeGenerationForTest(context: RuntimeContext): ActiveRuntimePlan {
   const plan = activeRuntimePlanFromContext(context);
+  // Already resolved from a selected generation: its digest is the one this
+  // would select again, so the pointer and the plan read back from it would
+  // both come out unchanged. Callers ask once per faked Docker call, and the
+  // repeat cost a second plan and two fsyncs each time.
+  if (plan.activeRuntime.state === "effective") return plan;
   const { stateDir } = context.project.paths;
   const digest = plan.components.materializationDigest;
   const manifest: RuntimeGenerationManifest = {
@@ -45,6 +51,7 @@ export function selectEffectiveRuntimeGenerationForTest(context: RuntimeContext)
     fs.writeFileSync(path.join(root, "agent", "compose.yaml"), plan.renderedCompose);
     fs.writeFileSync(runtimeGenerationManifestPath(stateDir, digest), serializeRuntimeGenerationManifest(manifest), { mode: 0o600 });
   }
-  selectEffectiveRuntimeGeneration(stateDir, digest);
+  // Fixture state: the pointer write is not what any caller tests.
+  withoutFsync(() => selectEffectiveRuntimeGeneration(stateDir, digest));
   return activeRuntimePlanFromContext(context);
 }

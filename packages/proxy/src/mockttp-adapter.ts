@@ -1,8 +1,13 @@
 import { createRequire } from "node:module";
 import net from "node:net";
 import tls from "node:tls";
-import * as mockttp from "mockttp";
-import { getCA } from "mockttp/dist/util/certificates";
+import type { CompletedRequest, RequestRuleBuilder, WebSocketRuleBuilder } from "mockttp";
+// The server class and certificate helpers come from their own modules, not
+// the package root: the root also loads mockttp's remote admin API, GraphQL
+// schema, and admin client, which the proxy never uses, at about a third of
+// mockttp's load time. `getLocal()` is exactly `new MockttpServer(options)`.
+import { MockttpServer } from "mockttp/dist/server/mockttp-server";
+import { generateCACertificate, getCA } from "mockttp/dist/util/certificates";
 
 import { AdmissionRegistry, type AdmissionRecord, type AdmissionObservation } from "./admission.js";
 import type { ProxyRequest } from "./policy.js";
@@ -16,6 +21,7 @@ type TrustedSocketMetadata = Record<PropertyKey, unknown> & {
 };
 
 type SocketExtensionsModule = { SocketMetadata: symbol };
+type MockttpServerModule = { MockttpServer?: unknown };
 type SocketMetadataModule = {
   getSocketMetadataFromProxyAuth: (socket: unknown, proxyAuth: string | undefined) => unknown;
 };
@@ -56,6 +62,7 @@ export class MockttpAdapterContractError extends Error {}
 function loadMockttpInternals(): {
   metadata: SocketMetadataModule;
   requestUtils: RequestUtilsModule;
+  server: MockttpServerModule;
   socketExtensions: SocketExtensionsModule;
   webSocketSteps: WebSocketStepImplsModule;
 } {
@@ -63,6 +70,7 @@ function loadMockttpInternals(): {
     return {
       metadata: require("mockttp/dist/util/socket-metadata") as SocketMetadataModule,
       requestUtils: require("mockttp/dist/util/request-utils") as RequestUtilsModule,
+      server: require("mockttp/dist/server/mockttp-server") as MockttpServerModule,
       socketExtensions: require("mockttp/dist/util/socket-extensions") as SocketExtensionsModule,
       webSocketSteps: require("mockttp/dist/rules/websockets/websocket-step-impls") as WebSocketStepImplsModule,
     };
@@ -93,7 +101,15 @@ function attachTrustedSerial(request: object, serial: number | undefined): objec
 }
 
 function installSecurityPatches(): void {
-  const { metadata, requestUtils, socketExtensions, webSocketSteps } = loadMockttpInternals();
+  const { metadata, requestUtils, server, socketExtensions, webSocketSteps } = loadMockttpInternals();
+  // The patches below reach the server only if they land in the module
+  // instances the server itself loaded. The internals come from this
+  // module's `require`; the server class from a static import. Both must be
+  // one mockttp copy, or a patched internal would be one the server never
+  // calls.
+  if (server.MockttpServer !== MockttpServer) {
+    throw new MockttpAdapterContractError("mockttp server class is not the instance the pinned internals belong to");
+  }
   if (typeof metadata.getSocketMetadataFromProxyAuth !== "function") {
     throw new MockttpAdapterContractError("mockttp proxy-auth metadata parser has an unexpected shape");
   }
@@ -195,7 +211,7 @@ function installSecurityPatches(): void {
 }
 
 export async function generateProxyCA(): Promise<{ cert: string; key: string }> {
-  return await mockttp.generateCACertificate();
+  return await generateCACertificate();
 }
 
 export async function generateProxyLeaf(
@@ -258,13 +274,13 @@ export async function runMockttpAdapterSelfTest(options: {
   installSecurityPatches();
   const hostname = "runfree-adapter-self-test.invalid";
   const registry = new AdmissionRegistry();
-  const raw = mockttp.getLocal({ https: { cert: options.cert, key: options.key } });
+  const raw = new MockttpServer({ https: { cert: options.cert, key: options.key } });
   let socket: net.Socket | undefined;
   let tlsSocket: tls.TLSSocket | undefined;
   let listeningPort: number | undefined;
   try {
     await raw.forAnyRequest().thenReply(204, "");
-    const observedRequest = new Promise<mockttp.CompletedRequest>((resolve) => {
+    const observedRequest = new Promise<CompletedRequest>((resolve) => {
       void raw.on("request", resolve);
     });
     await raw.start();
@@ -399,14 +415,14 @@ export async function createMockttpAdapter(options: {
   onSniObservation: (observation: AdmissionObservation) => void;
 }): Promise<MockttpAdapter> {
   installSecurityPatches();
-  const raw = mockttp.getLocal({ https: { cert: options.cert, key: options.key } });
+  const raw = new MockttpServer({ https: { cert: options.cert, key: options.key } });
   let registeredPort: number | undefined;
 
   const resolveAdmission = (request: ProxyRequest): AdmissionRecord | undefined => {
     return options.admissions.resolveRequest(request.remotePort, requestSerial(request));
   };
 
-  const wrapRequestBuilder = (builder: mockttp.RequestRuleBuilder): AdmittedRequestRuleBuilder => {
+  const wrapRequestBuilder = (builder: RequestRuleBuilder): AdmittedRequestRuleBuilder => {
     const wrapped: AdmittedRequestRuleBuilder = {
       matching(matcher) {
         builder.matching((request) => {
@@ -433,7 +449,7 @@ export async function createMockttpAdapter(options: {
     return wrapped;
   };
 
-  const wrapWebSocketBuilder = (builder: mockttp.WebSocketRuleBuilder): AdmittedWebSocketRuleBuilder => {
+  const wrapWebSocketBuilder = (builder: WebSocketRuleBuilder): AdmittedWebSocketRuleBuilder => {
     const wrapped: AdmittedWebSocketRuleBuilder = {
       matching(matcher) {
         builder.matching((request) => {

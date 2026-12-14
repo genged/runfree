@@ -2,12 +2,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { defaultConfig, projectControlPaths, type ProjectInfo } from "../config.ts";
 import { approveNetworkCandidate, approveRuntimeIsolationControl } from "../control/approvals.ts";
 import { captureDesiredPolicyCandidate } from "../control/candidates.ts";
+import { desiredServiceEntry } from "../admin/service-policy.ts";
 import { publishEffectivePolicyGeneration } from "../control/effective.ts";
+import { service } from "../../../../scripts/services.ts";
 import {
   bindSessionAgentImageV2,
   createSessionAgentMaterializationManifestV2,
@@ -24,35 +26,35 @@ import { createAllocatedSessionContainerRecordV2 } from "./session-containers.ts
 import { createSessionLaunchTarget } from "./session-launch.ts";
 import { createSessionImageDeclarationProof } from "./session-image-declarations.ts";
 import type { RuntimeContext } from "./types.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 let tmp: string;
 
 beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-plan-"));
-  // Control publication fsyncs every state file; against a temp dir that is
-  // pure disk latency. Durability is proven in component-state-v2.test.ts.
-  vi.spyOn(fs, "fsyncSync").mockImplementation(() => {});
 });
 
 afterEach(() => {
-  vi.restoreAllMocks();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
 
 // Runtime environment generation requires a selected effective control
 // generation; publish a minimal one per fixture state dir (idempotent).
+// Fixture state only, so it is published without fsync.
 function ensureSelectedControls(projectRoot: string, project: ProjectInfo): void {
   if (fs.existsSync(path.join(project.paths.controlProxyDir, "active.json"))) return;
   fs.mkdirSync(path.dirname(project.paths.policyPath), { recursive: true });
   if (!fs.existsSync(project.paths.policyPath)) {
     fs.writeFileSync(project.paths.policyPath, '{"version":2,"hosts":[]}\n');
   }
-  const candidate = captureDesiredPolicyCandidate(projectRoot, project.paths.controlCandidatesDir);
-  approveNetworkCandidate(projectRoot, project, candidate, "network-project", "interactive");
-  approveNetworkCandidate(projectRoot, project, candidate, "network-local", "interactive");
-  approveRuntimeIsolationControl(projectRoot, project, "interactive");
-  publishEffectivePolicyGeneration(projectRoot, project);
+  withoutFsync(() => {
+    const candidate = captureDesiredPolicyCandidate(projectRoot, project.paths.controlCandidatesDir);
+    approveNetworkCandidate(projectRoot, project, candidate, "network-project", "interactive");
+    approveNetworkCandidate(projectRoot, project, candidate, "network-local", "interactive");
+    approveRuntimeIsolationControl(projectRoot, project, "interactive");
+    publishEffectivePolicyGeneration(projectRoot, project);
+  });
 }
 
 function projectInfo(projectRoot: string): ProjectInfo {
@@ -253,6 +255,79 @@ test("createRuntimePlan computes but does not select a schema-v2 generation targ
   expect(parseRuntimeGenerationTargetV2(plan.generationV2)).toEqual(plan.generationV2);
   expect(runtimeContextFromPlan(plan).runtimeGenerationV2).toEqual(plan.generationV2);
   expect(fs.existsSync(path.join(project.paths.stateDir, "runtime", "v2"))).toBe(false);
+});
+
+test("every plan reads the selected effective policy generation again", () => {
+  // One plan builds its two Compose environments and its session template
+  // from a single read of the selection. That read is never kept for the
+  // next plan: a generation selected between two plans must show in the
+  // second one, in the environment and in the template alike.
+  const projectRoot = path.join(tmp, "project");
+  const runtimeRoot = path.join(tmp, "runtime");
+  const project = projectInfo(projectRoot);
+  writeRuntimeCompose(runtimeRoot);
+  const context = { projectRoot, project, runtimeRoot, env: {} } as RuntimeContext;
+
+  const first = createRuntimePlan(context, { dockerSubnets: [], persistNetwork: false });
+
+  fs.writeFileSync(project.paths.policyPath, JSON.stringify({
+    version: 2,
+    hosts: [],
+    hostServices: { idb: { target: "host-loopback", port: 10882 } },
+  }));
+  const selected = withoutFsync(() => {
+    const candidate = captureDesiredPolicyCandidate(projectRoot, project.paths.controlCandidatesDir);
+    approveNetworkCandidate(projectRoot, project, candidate, "network-project", "interactive");
+    approveNetworkCandidate(projectRoot, project, candidate, "network-local", "interactive");
+    return publishEffectivePolicyGeneration(projectRoot, project);
+  });
+
+  const second = createRuntimePlan(context, { dockerSubnets: [], persistNetwork: false });
+
+  const firstEnv = first.execution.composeEnv;
+  const secondEnv = second.execution.composeEnv;
+  expect(secondEnv.RUNFREE_NETWORK_POLICY_FILE).toBe(selected.networkPolicyPath);
+  expect(secondEnv.RUNFREE_AGENT_ENV_FILE).toBe(selected.agentEnvPath);
+  expect(firstEnv.RUNFREE_NETWORK_POLICY_FILE).not.toBe(selected.networkPolicyPath);
+  expect(firstEnv.RUNFREE_AGENT_ENV_FILE).not.toBe(selected.agentEnvPath);
+  expect(Object.hasOwn(first.sessionContainerTemplate.environment, "RUNFREE_HOST_SERVICES")).toBe(false);
+  expect(Object.hasOwn(second.sessionContainerTemplate.environment, "RUNFREE_HOST_SERVICES")).toBe(true);
+  // The child environment is resolved when asked, not when the plan was
+  // made: the first plan's provider names the generation selected now.
+  expect(first.execution.adminEnvProvider.resolveChildEnv().RUNFREE_NETWORK_POLICY_FILE).toBe(selected.networkPolicyPath);
+});
+
+test("a declared service parameter passes through only in a plan made from the generation that declares it", () => {
+  // The parameter names come from the same selection read as the agent
+  // environment file. Names kept from an earlier generation would turn the
+  // recorded value into a placeholder, so the second plan proves they follow
+  // the selection.
+  const projectRoot = path.join(tmp, "project");
+  const runtimeRoot = path.join(tmp, "runtime");
+  const project = projectInfo(projectRoot);
+  writeRuntimeCompose(runtimeRoot);
+  const context = { projectRoot, project, runtimeRoot, env: {} } as RuntimeContext;
+
+  const before = createRuntimePlan(context, { dockerSubnets: [], persistNetwork: false });
+  expect(Object.hasOwn(before.sessionContainerTemplate.environment, "ACME_REGION")).toBe(false);
+
+  const rust = service("rust");
+  if (!rust) throw new Error("rust service missing");
+  const entry = structuredClone(desiredServiceEntry(rust));
+  entry.resolved.parameters = [{ key: "region", envVar: "ACME_REGION", description: "Acme region" }];
+  entry.resolved.agentEnv = [...(entry.resolved.agentEnv ?? []), "ACME_REGION"];
+  fs.writeFileSync(project.paths.policyPath, JSON.stringify({ version: 2, hosts: [], services: { rust: entry } }));
+  const selected = withoutFsync(() => {
+    const candidate = captureDesiredPolicyCandidate(projectRoot, project.paths.controlCandidatesDir);
+    approveNetworkCandidate(projectRoot, project, candidate, "network-project", "interactive");
+    approveNetworkCandidate(projectRoot, project, candidate, "network-local", "interactive");
+    return publishEffectivePolicyGeneration(projectRoot, project, { agentEnvValues: { ACME_REGION: "eu-west-1" } });
+  });
+
+  const after = createRuntimePlan(context, { dockerSubnets: [], persistNetwork: false });
+  expect(after.execution.composeEnv.RUNFREE_AGENT_ENV_FILE).toBe(selected.agentEnvPath);
+  expect(fs.readFileSync(selected.agentEnvPath, "utf8")).toContain("ACME_REGION=eu-west-1\n");
+  expect(after.sessionContainerTemplate.environment.ACME_REGION).toBe("eu-west-1");
 });
 
 test("stores and reuses the exact session template snapshot despite post-plan agent-env drift", () => {

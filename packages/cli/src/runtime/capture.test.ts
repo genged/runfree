@@ -16,11 +16,13 @@ const captures = [
   ["admin runCapture", (script: string, options: object) => runCapture(process.execPath, ["-e", script], { env: process.env, ...options })],
 ] as const;
 
-test.each(captures)("%s: a timed-out child that ignores SIGTERM and exits 0 is not success", (_name, capture) => {
+// A timed-out child's own exit status is never read: exit 0 and exit 1 after
+// the timeout take the same path (the failClosedSpawnStatus table below pins
+// both), so one real child proves it end to end.
+test.each(captures)("%s: a timed-out child that ignores SIGTERM and exits 0 is a timeout, not success", (_name, capture) => {
   const result = capture(IGNORE_TERM_THEN_EXIT_ZERO, { timeout: 400 });
   expect(result.stdout).toBe("");
-  expect(result.status).not.toBe(0);
-  expect(result).toMatchObject({ timedOut: true });
+  expect(result).toMatchObject({ status: 124, timedOut: true });
 });
 
 test.each(captures)("%s: an output flood past maxBuffer (ENOBUFS) is not success", (_name, capture) => {
@@ -31,11 +33,6 @@ test.each(captures)("%s: an output flood past maxBuffer (ENOBUFS) is not success
     expect(result.status).not.toBe(0);
     expect(result.status).not.toBe(1);
   }
-});
-
-test.each(captures)("%s: a timed-out child that later exits 1 is a timeout, not a definite no", (_name, capture) => {
-  const result = capture("process.on('SIGTERM', () => {}); setTimeout(() => process.exit(1), 800);", { timeout: 400 });
-  expect(result).toMatchObject({ status: 124, timedOut: true });
 });
 
 test.each([

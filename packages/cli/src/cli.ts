@@ -127,10 +127,14 @@ export function verboseRequested(argv: readonly string[]): boolean {
 }
 
 // `run` and `argv` are injectable so the error channel is unit-testable
-// without spawning the CLI.
+// without spawning the CLI. `signalTarget` is where the signal exit installs
+// its handlers: a caller that runs the CLI inside a process it does not own
+// (the in-process test runner) passes a private emitter, so that process
+// keeps its own signal behaviour.
 export async function main(
   run: (argv: string[]) => Promise<number> = runCli,
   argv: string[] = process.argv.slice(2),
+  signalTarget: Pick<NodeJS.Process, "once"> = process,
 ): Promise<void> {
   const command = commandNameFromArgv(argv);
   const keepsTerminal = command !== undefined && TERMINAL_MODE_EXEMPT_COMMANDS.has(command);
@@ -138,7 +142,7 @@ export async function main(
   const restore = onceOnly(() => {
     if (!keepsTerminal) restoreTerminal(terminalMode);
   });
-  installSignalExit({ flush: flushWarnings, restore, exit: (code) => process.exit(code) });
+  installSignalExit({ flush: flushWarnings, restore, exit: (code) => process.exit(code) }, signalTarget);
   try {
     process.exitCode = await run(argv);
   } catch (error) {

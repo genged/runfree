@@ -22,6 +22,7 @@ import { mutateDesiredCredential } from "./credential-mutation.ts";
 import { mutateDesiredHost, readDesiredHostRules } from "./local-host-mutation.ts";
 import { formatDesiredPolicyFile } from "./project-json.ts";
 import { mutateDesiredService } from "./service-mutation.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 // One seam per capture: slot 0 is the first capture (T1), slot 1 the re-read
 // (T4). Arming slot 1 is how the two post-write refusals are reached.
@@ -110,9 +111,12 @@ describe("typed desired-policy transaction refusals", () => {
     };
     const project = projectInfo(root, env);
     context = { projectRoot: root, project, runtimeRoot: path.join(root, "runtime"), env };
-    const candidate = captureDesiredPolicyCandidate(root, project.paths.controlCandidatesDir);
-    approveNetworkCandidate(root, project, candidate, "network-project", "interactive");
-    approveNetworkCandidate(root, project, candidate, "network-local", "interactive");
+    // Fixture state: the approved bases a transaction starts from.
+    withoutFsync(() => {
+      const candidate = captureDesiredPolicyCandidate(root, project.paths.controlCandidatesDir);
+      approveNetworkCandidate(root, project, candidate, "network-project", "interactive");
+      approveNetworkCandidate(root, project, candidate, "network-local", "interactive");
+    });
   });
 
   afterEach(() => {

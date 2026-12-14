@@ -30,7 +30,11 @@ import {
   tmp,
   waitUntil,
   writeJson,
+  SHORT_WRITE_APPROVAL_HOLD_ENV,
+  installProxyServerTestFixture,
 } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 const OWN_UID = String(process.getuid?.() ?? 0);
 const RECORD_ONLY = "ahrefs.com";
@@ -95,6 +99,8 @@ type Started = {
 };
 
 async function startOAuthProxy(options: {
+  // For the test that waits the hold out (SHORT_WRITE_APPROVAL_HOLD_ENV).
+  holdEnv?: NodeJS.ProcessEnv;
   oauthPolicy: unknown;
   writeApproval: "allow" | "ask";
 }): Promise<Started> {
@@ -125,6 +131,7 @@ async function startOAuthProxy(options: {
       RUNFREE_APPROVALS_DECISIONS_DIR: decisionsDir,
       RUNFREE_APPROVALS_DECISION_OWNER_UID: OWN_UID,
       RUNFREE_WRITE_APPROVAL_HOLD_SECONDS: "5",
+      ...options.holdEnv,
     },
     policy: { hosts: HOSTS, tokens: {}, writeApproval: options.writeApproval },
   });
@@ -240,6 +247,7 @@ async function webSocketUpgrade(started: Started, host: string, pathName: string
 describe("proxy server: unmediated OAuth grants are refused before upstream", () => {
   test("every grant shape to a record-only host is refused with no connect, no hold, and no state write", async () => {
     const started = await startOAuthProxy({
+      holdEnv: SHORT_WRITE_APPROVAL_HOLD_ENV,
       oauthPolicy: { recordOnlyHosts: [RECORD_ONLY], providers: { "mcp:claude-ahrefs": { kind: "mcp", resourceHost: ENDPOINT_HOST, bindingHosts: [RECORD_ONLY] } } },
       writeApproval: "ask",
     });

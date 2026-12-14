@@ -12,9 +12,10 @@
 //     authority on what the readiness request is answered in each session
 //     state, so the probe's classification is proven against it rather than
 //     against a transcript of what the proxy is believed to send;
-//   - a scripted loopback fake, for the entry's own loop behavior, which needs
-//     answer sequences (unreachable, then active) and timing the real proxy
-//     cannot be made to produce on cue.
+//   - a scripted loopback fake, for the wait's own behavior (the probe's
+//     `--wait-ms` loop and the entry around it), which needs answer sequences
+//     (unreachable, then active) and timing the real proxy cannot be made to
+//     produce on cue.
 // The probe's fixed proxy port is overridden through its test seam; the
 // session environment never renders that name, so a real session always
 // probes the proxy port.
@@ -36,8 +37,11 @@ import {
   harnessSessionFile,
   startProxy,
   writeHarnessSessionFiles,
+  installProxyServerTestFixture,
 } from "../packages/proxy/src/server.test-harness.ts";
 import { SESSION_ADMISSION_PROVISIONING_REQUEST } from "../packages/runtime-contracts/src/session-admission.ts";
+
+installProxyServerTestFixture();
 
 const AGENT_PACKAGE = path.resolve("packages/agent-runtime");
 const ENTRY_SOURCE = path.join(AGENT_PACKAGE, "agent", "session-entry.sh");
@@ -50,6 +54,9 @@ type ProbeModule = Readonly<{
   EXIT_UNEXPECTED: number;
   EXIT_UNREACHABLE: number;
   EXIT_USAGE: number;
+  EXIT_WAIT_ELAPSED: number;
+  NOTICE_AFTER_MS: number;
+  WAIT_NOTICE: string;
   PROXY_PORT: number;
   READINESS_REQUEST: string;
   ATTEMPT_CONNECT_TIMEOUT_MS: number;
@@ -59,6 +66,15 @@ type ProbeModule = Readonly<{
     host: string;
     port: number;
     connect?: (options: Readonly<{ host: string; port: number; family: 4 }>) => net.Socket;
+    totalTimeoutMs?: number;
+  }>) => Promise<number>;
+  waitUntilActive: (options: Readonly<{
+    host: string;
+    port: number;
+    waitMs: number;
+    notice: () => void;
+    connect?: (options: Readonly<{ host: string; port: number; family: 4 }>) => net.Socket;
+    totalTimeoutMs?: number;
   }>) => Promise<number>;
 }>;
 
@@ -77,7 +93,7 @@ beforeAll(() => {
   probeModule = createRequire(import.meta.url)(PROBE_SOURCE) as ProbeModule;
 }, 60_000);
 
-// Scripted answers for the entry's loop tests. Their shape mirrors the proxy's
+// Scripted answers for the wait tests. Their shape mirrors the proxy's
 // answers only loosely on purpose: what the real proxy sends is proven below
 // against the real proxy, and these exist to sequence the entry through
 // states, not to specify the proxy.
@@ -88,6 +104,8 @@ type FakeProxy = Readonly<{
   port: number;
   /** Every request head the fake proxy received, in order. */
   requests: readonly string[];
+  /** When each of those request heads was complete (`performance.now()`). */
+  requestTimes: readonly number[];
   connections: () => number;
   close: () => Promise<void>;
 }>;
@@ -107,6 +125,7 @@ type Run = Readonly<{
  */
 async function startFakeProxy(responses: readonly string[]): Promise<FakeProxy> {
   const requests: string[] = [];
+  const requestTimes: number[] = [];
   let connections = 0;
   const server = net.createServer((socket) => {
     connections += 1;
@@ -115,6 +134,7 @@ async function startFakeProxy(responses: readonly string[]): Promise<FakeProxy> 
       buffered = Buffer.concat([buffered, chunk]);
       if (!buffered.includes("\r\n\r\n")) return;
       requests.push(buffered.toString("latin1"));
+      requestTimes.push(performance.now());
       const response = responses[Math.min(requests.length - 1, responses.length - 1)];
       socket.end(response, "latin1");
     });
@@ -126,6 +146,7 @@ async function startFakeProxy(responses: readonly string[]): Promise<FakeProxy> 
   return Object.freeze({
     port: address.port,
     requests,
+    requestTimes,
     connections: () => connections,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   });
@@ -136,6 +157,23 @@ async function startFakeProxy(responses: readonly string[]): Promise<FakeProxy> 
 // probe; a released ephemeral port can be reused by a parallel test, which
 // then answers and the probe reads EXIT_UNEXPECTED instead of unreachable.
 const CLOSED_PORT = 1;
+
+// The probe's test seam for one run's budget. A run that is never answered
+// `active` spends the whole budget, 2 s as shipped; the tests that only need
+// such a run to end pass this instead. It still leaves room for a full
+// connect timeout and several retries. The shipped budget itself is proven by
+// "a run that is never answered spends exactly its one total budget".
+// The entry's wait needs no such seam: its bound is enforced in milliseconds,
+// so a test that only needs "the bound elapsed" renders a short
+// `RUNFREE_SESSION_ENTRY_TIMEOUT_MS` (`SHORT_ENTRY_BOUND_MS`).
+const SHORT_PROBE_RUN_MS = 400;
+const SHORT_PROBE_RUN = { RUNFREE_SESSION_READY_PROBE_TOTAL_TIMEOUT_MS: String(SHORT_PROBE_RUN_MS) } as const;
+
+// A wait bound for the tests that only need the entry to give up. Long enough
+// for a full connect timeout and a retry on a loaded host, far below the
+// notice threshold.
+const SHORT_ENTRY_BOUND_MS = 300;
+const SHORT_ENTRY_BOUND = { RUNFREE_SESSION_ENTRY_TIMEOUT_MS: String(SHORT_ENTRY_BOUND_MS) } as const;
 
 async function unusedPort(): Promise<number> {
   const server = net.createServer();
@@ -270,16 +308,40 @@ function runEntry(
   return run(entryPath, args, env, options);
 }
 
-function runProbe(env: NodeJS.ProcessEnv): Promise<Run> {
-  return run(probePath, [], { PATH: process.env.PATH, ...env }, { timeoutMs: 10_000 });
+function runProbe(
+  env: NodeJS.ProcessEnv,
+  args: readonly string[] = [],
+  options: Readonly<{ onSpawn?: (child: childProcess.ChildProcess) => void }> = {},
+): Promise<Run> {
+  return run(probePath, args, { PATH: process.env.PATH, ...env }, { timeoutMs: 10_000, ...options });
+}
+
+/** Whether any process still runs this test's own copy of the probe. */
+function probeProcessRunning(): boolean {
+  const ps = childProcess.spawnSync("ps", ["-eo", "pid,args"], { encoding: "utf8" });
+  return ps.stdout.split("\n").some((line) => line.includes(probePath));
+}
+
+/**
+ * Replaces the probe with a shell stand-in that records its arguments and
+ * exits with `status`: an older probe, which ignored its arguments and made
+ * one run, or a project image's replacement.
+ */
+function stageProbeStandIn(status: number): string {
+  const argsPath = path.join(tmp, "probe-args");
+  fs.writeFileSync(probePath, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${argsPath}"\nexit ${status}\n`, { mode: 0o755 });
+  return argsPath;
 }
 
 /** Runs the compiled probe against a proxy port until it returns `expected` or the attempts run out. */
 async function probeUntil(port: number, expected: number, attempts = 40): Promise<Run> {
-  let last = await runProbe({ PROXY_IP: "127.0.0.1", RUNFREE_SESSION_READY_PROBE_PORT: String(port) });
+  // Short runs: this helper does the retrying, so a run that is refused need
+  // not also wait out the shipped budget before reporting it.
+  const env = { PROXY_IP: "127.0.0.1", RUNFREE_SESSION_READY_PROBE_PORT: String(port), ...SHORT_PROBE_RUN };
+  let last = await runProbe(env);
   for (let attempt = 1; attempt < attempts && last.status !== expected; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 100));
-    last = await runProbe({ PROXY_IP: "127.0.0.1", RUNFREE_SESSION_READY_PROBE_PORT: String(port) });
+    last = await runProbe(env);
   }
   return last;
 }
@@ -409,7 +471,7 @@ describe("session readiness probe against the real request proxy", () => {
     ] as const;
     const results = await Promise.all(cases.map(async ([label, response]) => {
       const proxy = await fakeProxy([response]);
-      return { label, result: await runProbe({ PROXY_IP: "127.0.0.1", RUNFREE_SESSION_READY_PROBE_PORT: String(proxy.port) }) };
+      return { label, result: await runProbe({ PROXY_IP: "127.0.0.1", RUNFREE_SESSION_READY_PROBE_PORT: String(proxy.port), ...SHORT_PROBE_RUN }) };
     }));
     for (const { label, result } of results) {
       expect(result.status, `${label}: ${result.stderr}`).toBe(probeModule.EXIT_UNEXPECTED);
@@ -501,6 +563,7 @@ describe("session readiness probe against the real request proxy", () => {
           calls += 1;
           return net.connect(calls === 1 ? options : { ...options, port: stallAddress.port });
         },
+        totalTimeoutMs: SHORT_PROBE_RUN_MS,
       });
       expect(code).toBe(probeModule.EXIT_UNEXPECTED);
       expect(calls).toBe(2);
@@ -512,7 +575,7 @@ describe("session readiness probe against the real request proxy", () => {
 
   test("a refusal that never clears ends the run refused, every connection sending only the readiness bytes", async () => {
     const proxy = await fakeProxy([REFUSED_RESPONSE]);
-    const result = await runProbe({ PROXY_IP: "127.0.0.1", RUNFREE_SESSION_READY_PROBE_PORT: String(proxy.port) });
+    const result = await runProbe({ PROXY_IP: "127.0.0.1", RUNFREE_SESSION_READY_PROBE_PORT: String(proxy.port), ...SHORT_PROBE_RUN });
 
     expect(result.status, result.stderr).toBe(probeModule.EXIT_REFUSED);
     expect(proxy.requests.length).toBeGreaterThan(1);
@@ -521,7 +584,7 @@ describe("session readiness probe against the real request proxy", () => {
   });
 
   test("exits unreachable when the proxy port is closed", async () => {
-    const result = await runProbe({ PROXY_IP: "127.0.0.1", RUNFREE_SESSION_READY_PROBE_PORT: String(CLOSED_PORT) });
+    const result = await runProbe({ PROXY_IP: "127.0.0.1", RUNFREE_SESSION_READY_PROBE_PORT: String(CLOSED_PORT), ...SHORT_PROBE_RUN });
     expect(result.status, result.stderr).toBe(probeModule.EXIT_UNREACHABLE);
   });
 
@@ -540,14 +603,34 @@ describe("session readiness probe against the real request proxy", () => {
     if (address === null || typeof address === "string") throw new Error("stall server did not bind");
     try {
       const startedAt = Date.now();
-      const result = await runProbe({ PROXY_IP: "127.0.0.1", RUNFREE_SESSION_READY_PROBE_PORT: String(address.port) });
+      const result = await runProbe({ PROXY_IP: "127.0.0.1", RUNFREE_SESSION_READY_PROBE_PORT: String(address.port), ...SHORT_PROBE_RUN });
       expect(result.status, result.stderr).toBe(probeModule.EXIT_UNREACHABLE);
-      // One run's budget, plus the Node start of the probe process.
-      expect(Date.now() - startedAt).toBeLessThan(probeModule.TOTAL_TIMEOUT_MS + 2_000);
+      // One run's budget, plus the Node start of the probe process. A
+      // connected attempt that is never answered is cut at the run's budget,
+      // not left to wait: the shipped budget alone would not end this soon.
+      expect(Date.now() - startedAt).toBeLessThan(SHORT_PROBE_RUN_MS + 1_500);
     } finally {
       for (const socket of stalled) socket.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  test.each([
+    ["zero", "0"],
+    ["longer than the shipped budget", "2001"],
+    ["a fraction", "1.5"],
+    ["not a number", "soon"],
+  ])("refuses a run budget of %s before connecting: the seam shortens a run, never lengthens it", async (_label, value) => {
+    const proxy = await fakeProxy([ACTIVE_RESPONSE]);
+    const result = await runProbe({
+      PROXY_IP: "127.0.0.1",
+      RUNFREE_SESSION_READY_PROBE_PORT: String(proxy.port),
+      RUNFREE_SESSION_READY_PROBE_TOTAL_TIMEOUT_MS: value,
+    });
+
+    expect(result.status).toBe(probeModule.EXIT_USAGE);
+    expect(result.stderr).toContain("RUNFREE_SESSION_READY_PROBE_TOTAL_TIMEOUT_MS must be a whole number of milliseconds from 1 to 2000");
+    expect(proxy.connections()).toBe(0);
   });
 
   test.each([
@@ -565,6 +648,146 @@ describe("session readiness probe against the real request proxy", () => {
 
     expect(result.status).toBe(probeModule.EXIT_USAGE);
     expect(result.stderr).toContain("PROXY_IP must be an IPv4 literal");
+    expect(proxy.connections()).toBe(0);
+  });
+});
+
+// The entry's wait, `session-ready-probe --wait-ms <bound>`: one process that
+// makes run after run until the proxy answers active or the bound elapses.
+describe("session readiness probe: --wait-ms (the entry's wait)", () => {
+  const probeEnv = (port: number, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
+    PROXY_IP: "127.0.0.1",
+    RUNFREE_SESSION_READY_PROBE_PORT: String(port),
+    ...extra,
+  });
+
+  test("waits through refusals in one process and exits active, printing nothing", async () => {
+    const proxy = await fakeProxy([REFUSED_RESPONSE, REFUSED_RESPONSE, REFUSED_RESPONSE, ACTIVE_RESPONSE]);
+    const result = await runProbe(probeEnv(proxy.port), ["--wait-ms", "60000"]);
+
+    expect(result.status, result.stderr).toBe(probeModule.EXIT_ACTIVE);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toBe("");
+    expect(proxy.requests).toHaveLength(4);
+    expect(new Set(proxy.requests)).toEqual(new Set([SESSION_ADMISSION_PROVISIONING_REQUEST]));
+    expect(proxy.connections()).toBe(4);
+  });
+
+  test("ends on the bound in milliseconds with its own exit code, never a run's code and never early", async () => {
+    const proxy = await fakeProxy([REFUSED_RESPONSE]);
+    const waitMs = 200;
+    let notices = 0;
+    const startedAt = performance.now();
+    const code = await probeModule.waitUntilActive({
+      host: "127.0.0.1",
+      port: proxy.port,
+      waitMs,
+      notice: () => {
+        notices += 1;
+      },
+    });
+    const elapsed = performance.now() - startedAt;
+
+    expect(code).toBe(probeModule.EXIT_WAIT_ELAPSED);
+    expect(elapsed).toBeGreaterThanOrEqual(waitMs);
+    // Not rounded up to a whole second, as the entry's old shell clock did.
+    // Generous, for a loaded host; the lower bound is the proof.
+    expect(elapsed).toBeLessThan(waitMs + 1_000);
+    // A bound at or under the notice threshold ends the wait first.
+    expect(notices).toBe(0);
+    // No attempt after the bound: the count is final once the wait returned.
+    const sent = proxy.connections();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(proxy.connections()).toBe(sent);
+    expect(new Set(proxy.requests)).toEqual(new Set([SESSION_ADMISSION_PROVISIONING_REQUEST]));
+    expect(proxy.connections()).toBe(proxy.requests.length);
+  });
+
+  test("starts the next run after a run's budget is spent, so a stalled answer does not hold the whole wait", async () => {
+    // Accepts and never answers: each run's one attempt is cut at the run's
+    // budget, and only a new run opens a new connection.
+    const stalled = new Set<net.Socket>();
+    const server = net.createServer((socket) => {
+      stalled.add(socket);
+      socket.on("data", () => {});
+      socket.on("error", () => {});
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (address === null || typeof address === "string") throw new Error("stall server did not bind");
+    try {
+      const code = await probeModule.waitUntilActive({
+        host: "127.0.0.1",
+        port: address.port,
+        waitMs: 300,
+        totalTimeoutMs: 60,
+        notice: () => {},
+      });
+      expect(code).toBe(probeModule.EXIT_WAIT_ELAPSED);
+      expect(stalled.size).toBeGreaterThanOrEqual(3);
+      expect(stalled.size).toBeLessThanOrEqual(6);
+    } finally {
+      for (const socket of stalled) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  test.each([
+    ["SIGTERM"],
+    ["SIGINT"],
+  ] as const)("%s ends a waiting probe at once: it installs no handler and does not linger", async (signal) => {
+    const proxy = await fakeProxy([REFUSED_RESPONSE]);
+    let signalledAt = 0;
+    const result = await runProbe(probeEnv(proxy.port), ["--wait-ms", "60000"], {
+      onSpawn: (child) => {
+        const started = Date.now();
+        const tick = () => {
+          if (proxy.requests.length === 0 && Date.now() - started < 5_000) {
+            setTimeout(tick, 10);
+            return;
+          }
+          signalledAt = Date.now();
+          child.kill(signal);
+        };
+        tick();
+      },
+    });
+
+    expect(proxy.requests.length).toBeGreaterThan(0);
+    expect({ status: result.status, signal: result.signal }).toEqual({ status: null, signal });
+    expect(Date.now() - signalledAt).toBeLessThan(1_000);
+  });
+
+  test.each([
+    ["zero", ["--wait-ms", "0"]],
+    ["a negative number", ["--wait-ms", "-5"]],
+    ["a fraction", ["--wait-ms", "1.5"]],
+    ["a leading zero", ["--wait-ms", "0300"]],
+    ["not a number", ["--wait-ms", "soon"]],
+    ["an empty value", ["--wait-ms", ""]],
+    ["more than a safe integer", ["--wait-ms", "99999999999999999999"]],
+    ["a missing value", ["--wait-ms"]],
+    ["a trailing argument", ["--wait-ms", "300", "extra"]],
+    ["an unknown option", ["--forever"]],
+    ["a bare value", ["300"]],
+  ])("refuses %s before connecting", async (_label, args) => {
+    const proxy = await fakeProxy([ACTIVE_RESPONSE]);
+    const result = await runProbe(probeEnv(proxy.port), args);
+
+    expect(result.status).toBe(probeModule.EXIT_USAGE);
+    expect(result.stderr).toContain("usage: session-ready-probe [--wait-ms");
+    expect(proxy.connections()).toBe(0);
+  });
+
+  test("the run-budget seam stays shorten-only in a wait, and PROXY_IP is still checked first", async () => {
+    const proxy = await fakeProxy([ACTIVE_RESPONSE]);
+    const longer = await runProbe(probeEnv(proxy.port, { RUNFREE_SESSION_READY_PROBE_TOTAL_TIMEOUT_MS: "2001" }), ["--wait-ms", "300"]);
+    expect(longer.status).toBe(probeModule.EXIT_USAGE);
+    expect(longer.stderr).toContain("RUNFREE_SESSION_READY_PROBE_TOTAL_TIMEOUT_MS must be a whole number of milliseconds from 1 to 2000");
+
+    const hostname = await runProbe({ PROXY_IP: "proxy.runfree.invalid", RUNFREE_SESSION_READY_PROBE_PORT: String(proxy.port) }, ["--wait-ms", "300"]);
+    expect(hostname.status).toBe(probeModule.EXIT_USAGE);
+    expect(hostname.stderr).toContain("PROXY_IP must be an IPv4 literal");
     expect(proxy.connections()).toBe(0);
   });
 });
@@ -601,9 +824,9 @@ describe("session entry", () => {
   });
 
   test("passes the agent's own exit status through after exec, printing nothing on the fast path", async () => {
-    // An immediately active proxy ends the loop on its first poll, before the
-    // waiting notice is ever considered, so silence here is deterministic
-    // regardless of how slowly the polls themselves run.
+    // An immediately active proxy ends the wait on its first attempt. The
+    // notice is a 2 s timer in the probe, so the silence here holds unless
+    // this one attempt takes two seconds.
     const proxy = await fakeProxy([ACTIVE_RESPONSE]);
     const result = await runEntry([fakeAgentPath], entryEnv(proxy.port, { RUNFREE_TEST_EXIT_STATUS: "23" }));
     expect(result.status, result.stderr).toBe(23);
@@ -611,46 +834,194 @@ describe("session entry", () => {
   });
 
   test("starts the next probe run within a few tens of milliseconds of the last (launch plan Task 7)", async () => {
-    // A probe stand-in that records when it ran and fails at once, so the only
-    // thing between two runs is the entry's own loop and pause. The median gap
-    // is well under the old 250 ms pause even on a loaded host.
-    const runsPath = path.join(tmp, "probe-runs");
-    fs.writeFileSync(probePath, `#!/bin/sh\ndate +%s%N >> "${runsPath}"\nexit 4\n`, { mode: 0o755 });
-    const proxy = await fakeProxy([ACTIVE_RESPONSE]);
-    // Whole seconds in the entry: a 2 s bound runs it for 1-2 s, dozens of runs.
-    const result = await runEntry([fakeAgentPath], entryEnv(proxy.port, { RUNFREE_SESSION_ENTRY_TIMEOUT_MS: "2000" }));
+    // Runs cut to 60 ms, so a 400 ms wait holds several: the gap between two
+    // polls, inside a run or across two, is the probe's 20 ms pause and no
+    // longer a Node start. The median is well under the old 250 ms pause even
+    // on a loaded host.
+    const proxy = await fakeProxy([REFUSED_RESPONSE]);
+    const result = await runEntry([fakeAgentPath], entryEnv(proxy.port, {
+      RUNFREE_SESSION_ENTRY_TIMEOUT_MS: "400",
+      RUNFREE_SESSION_READY_PROBE_TOTAL_TIMEOUT_MS: "60",
+    }));
 
     expect(result.status, result.stderr).toBe(111);
-    const stamps = fs.readFileSync(runsPath, "utf8").split("\n").filter(Boolean).map((line) => Number(BigInt(line) / 1_000_000n));
+    const stamps = proxy.requestTimes;
     expect(stamps.length).toBeGreaterThan(5);
-    const gaps = stamps.slice(1).map((stamp, index) => stamp - stamps[index]).sort((left, right) => left - right);
+    const gaps = stamps.slice(1).map((stamp, index) => stamp - (stamps[index] ?? 0)).sort((left, right) => left - right);
     const median = gaps[Math.floor(gaps.length / 2)];
     expect(median).toBeLessThan(200);
   });
 
   test("prints the waiting notice once after two seconds, then exits 111 naming the bound", async () => {
-    // One run past the notice: each probe run against a refusal spends its
-    // 2 s budget, so the notice prints after the first run and the bound ends
-    // the second. The fast path's silence is proven above.
+    // The shipped notice threshold, at its real 2 s, then the bound 200 ms
+    // later. Both are timed by the probe on a millisecond clock; the
+    // clock under test starts after this one, so neither can read as early.
     const proxy = await fakeProxy([REFUSED_RESPONSE]);
-    const startedAt = Date.now();
-    const result = await runEntry([fakeAgentPath], entryEnv(proxy.port, { RUNFREE_SESSION_ENTRY_TIMEOUT_MS: "3500" }));
+    const startedAt = performance.now();
+    let noticeAt = 0;
+    const result = await runEntry([fakeAgentPath], entryEnv(proxy.port, { RUNFREE_SESSION_ENTRY_TIMEOUT_MS: "2200", ...SHORT_PROBE_RUN }), {
+      onSpawn: (child) => {
+        child.stderr?.once("data", () => {
+          noticeAt = performance.now();
+        });
+      },
+    });
+    const elapsed = performance.now() - startedAt;
 
     expect(result.status, result.stderr).toBe(111);
-    expect(Date.now() - startedAt).toBeLessThan(10_000);
-    expect(result.stderr.split("\n").filter((line) => line === "runfree: waiting for session admission")).toHaveLength(1);
-    expect(result.stderr).toContain("not activated within 3500 ms");
-    expect(result.stderr).toContain("RUNFREE_SESSION_ENTRY_TIMEOUT_MS");
+    expect(probeModule.NOTICE_AFTER_MS).toBe(2_000);
+    // The notice is the first thing on stderr, once, and the give-up message
+    // is the only other line.
+    expect(result.stderr).toBe(
+      "runfree: waiting for session admission\nrunfree: session was not activated within 2200 ms (RUNFREE_SESSION_ENTRY_TIMEOUT_MS); giving up\n",
+    );
+    expect(noticeAt - startedAt).toBeGreaterThanOrEqual(probeModule.NOTICE_AFTER_MS);
+    expect(noticeAt - startedAt).toBeLessThan(elapsed);
+    expect(elapsed).toBeGreaterThanOrEqual(2_200);
+    expect(elapsed).toBeLessThan(2_200 + 1_500);
     expect(fs.existsSync(argvPath)).toBe(false);
     expect(proxy.requests.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("enforces a bound of a few hundred milliseconds as rendered, with no notice", async () => {
+    // The shell's whole-second clock used to round this bound up to a second
+    // and fire up to a second late.
+    const proxy = await fakeProxy([REFUSED_RESPONSE]);
+    const startedAt = performance.now();
+    const result = await runEntry([fakeAgentPath], entryEnv(proxy.port, SHORT_ENTRY_BOUND));
+    const elapsed = performance.now() - startedAt;
+
+    expect(result.status, result.stderr).toBe(111);
+    expect(result.stderr).toBe(
+      `runfree: session was not activated within ${SHORT_ENTRY_BOUND_MS} ms (RUNFREE_SESSION_ENTRY_TIMEOUT_MS); giving up\n`,
+    );
+    expect(elapsed).toBeGreaterThanOrEqual(SHORT_ENTRY_BOUND_MS);
+    // The bound plus the shell's and one Node start; generous, for a loaded
+    // host. The lower bound is the proof.
+    expect(elapsed).toBeLessThan(SHORT_ENTRY_BOUND_MS + 3_000);
+    expect(fs.existsSync(argvPath)).toBe(false);
+    expect(new Set(proxy.requests)).toEqual(new Set([SESSION_ADMISSION_PROVISIONING_REQUEST]));
   });
 
   test("keeps polling across an unreachable proxy within the bound", async () => {
     // Registration precedes reachability: before the firewall admits the
     // session's address the probe cannot connect at all. That must read as
     // "not yet", not as a failure.
-    const result = await runEntry([fakeAgentPath], entryEnv(CLOSED_PORT, { RUNFREE_SESSION_ENTRY_TIMEOUT_MS: "1200" }));
+    const result = await runEntry([fakeAgentPath], entryEnv(CLOSED_PORT, { ...SHORT_ENTRY_BOUND, ...SHORT_PROBE_RUN }));
     expect(result.status, result.stderr).toBe(111);
+    expect(fs.existsSync(argvPath)).toBe(false);
+  });
+
+  test("an unreachable proxy that becomes active inside the wait releases the agent", async () => {
+    // The ordinary launch: nothing answers until the session file lands.
+    const port = await unusedPort();
+    let server: net.Server | undefined;
+    const opener = setTimeout(() => {
+      server = net.createServer((socket) => {
+        socket.on("data", () => socket.end(ACTIVE_RESPONSE, "latin1"));
+        socket.on("error", () => {});
+      });
+      server.listen(port, "127.0.0.1");
+    }, 150);
+    try {
+      const result = await runEntry([fakeAgentPath], entryEnv(port));
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toBe("");
+      expect(recordedAgentRun().pid).toBe(result.pid);
+    } finally {
+      clearTimeout(opener);
+      await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+    }
+  });
+
+  test("hands the probe the whole wait as one `--wait-ms` run: the rendered bound, or the shipped 60 s default", async () => {
+    // The shipped default is read off the entry's own probe argv, so proving
+    // it needs no 60 s wait.
+    const argsPath = stageProbeStandIn(6);
+    const proxy = await fakeProxy([ACTIVE_RESPONSE]);
+    const rendered = await runEntry([fakeAgentPath], entryEnv(proxy.port, { RUNFREE_SESSION_ENTRY_TIMEOUT_MS: "1234" }));
+    const absent = await runEntry([fakeAgentPath], entryEnv(proxy.port));
+
+    expect(rendered.status, rendered.stderr).toBe(111);
+    expect(rendered.stderr).toContain("not activated within 1234 ms");
+    expect(absent.status, absent.stderr).toBe(111);
+    expect(absent.stderr).toContain("not activated within 60000 ms");
+    expect(fs.readFileSync(argsPath, "utf8")).toBe("--wait-ms 1234\n--wait-ms 60000\n");
+    expect(BASE_AGENT_ENVIRONMENT.RUNFREE_SESSION_ENTRY_TIMEOUT_MS).toBe("60000");
+    expect(fs.existsSync(argvPath)).toBe(false);
+  });
+
+  test.each([
+    ["refused (3)", 3],
+    ["unreachable (4)", 4],
+    ["an unexpected answer (5)", 5],
+    ["a crash (1)", 1],
+    ["a kill (137)", 137],
+  ])("a mismatched probe that ends its wait with %s stops the entry with 112, once, and never starts the agent", async (_label, status) => {
+    // An older probe ignored its arguments, made one run, and exited 3, 4 or
+    // 5; the old entry polled it. This entry runs the probe once, so a probe
+    // that does not wait cannot be polled: only status 0 reaches the exec.
+    const argsPath = stageProbeStandIn(status);
+    const proxy = await fakeProxy([ACTIVE_RESPONSE]);
+    const startedAt = Date.now();
+    const result = await runEntry([fakeAgentPath], entryEnv(proxy.port));
+
+    expect(result.status, result.stderr).toBe(112);
+    expect(result.stderr).toBe(
+      `runfree: session readiness probe ended its wait without an answer (exit ${status}): ${probePath}; the agent image's session entry and probe do not match\n`,
+    );
+    expect(fs.readFileSync(argsPath, "utf8")).toBe("--wait-ms 60000\n");
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    expect(fs.existsSync(argvPath)).toBe(false);
+  });
+
+  test("a probe killed by a signal while it waits stops the entry with 112 and never starts the agent", async () => {
+    // A real kill, not a stand-in that exits 137: the shell's `wait` must
+    // read a signal death as a failure.
+    fs.writeFileSync(probePath, "#!/bin/sh\nkill -9 $$\n", { mode: 0o755 });
+    const proxy = await fakeProxy([ACTIVE_RESPONSE]);
+    const result = await runEntry([fakeAgentPath], entryEnv(proxy.port));
+
+    expect(result.status, result.stderr).toBe(112);
+    expect(result.stderr).toContain("ended its wait without an answer (exit 137)");
+    expect(fs.existsSync(argvPath)).toBe(false);
+    expect(proxy.connections()).toBe(0);
+  });
+
+  test("a probe whose stderr reader went away keeps waiting instead of dying on the notice", async () => {
+    // The 2 s notice is written to stderr. A broken pipe there must not end
+    // the wait: the probe ignores stderr write errors.
+    const proxy = await fakeProxy([REFUSED_RESPONSE]);
+    const child = childProcess.spawn(probePath, ["--wait-ms", "2600"], {
+      env: { PATH: process.env.PATH, PROXY_IP: "127.0.0.1", RUNFREE_SESSION_READY_PROBE_PORT: String(proxy.port) },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    // Close the read end before the notice is due.
+    child.stderr?.destroy();
+    const status = await new Promise<number | null>((resolve) => child.once("close", (code) => resolve(code)));
+
+    // It waited out its bound past the notice instead of dying on EPIPE.
+    expect(status).toBe(probeModule.EXIT_WAIT_ELAPSED);
+  }, 15_000);
+
+  test("a mismatched probe's active status is still the only one that starts the agent", async () => {
+    // The other half of the mismatch: an older probe that is answered active
+    // inside its one run exits 0, and the entry hands off as before.
+    stageProbeStandIn(0);
+    const proxy = await fakeProxy([REFUSED_RESPONSE]);
+    const result = await runEntry([fakeAgentPath], entryEnv(proxy.port));
+    expect(result.status, result.stderr).toBe(0);
+    expect(recordedAgentRun().pid).toBe(result.pid);
+  });
+
+  test("a probe that refuses its own argv ends the entry with 112 and the cannot-run message", async () => {
+    // 64 is the probe's usage exit: a host-pinned PROXY_IP it cannot use.
+    const proxy = await fakeProxy([ACTIVE_RESPONSE]);
+    const result = await runEntry([fakeAgentPath], entryEnv(proxy.port, { PROXY_IP: "proxy.runfree.invalid" }));
+
+    expect(result.status, result.stderr).toBe(112);
+    expect(result.stderr).toContain("session readiness probe could not run (exit 64)");
+    expect(proxy.connections()).toBe(0);
     expect(fs.existsSync(argvPath)).toBe(false);
   });
 
@@ -662,7 +1033,7 @@ describe("session entry", () => {
     let signalledAt = 0;
     const result = await runEntry([fakeAgentPath], entryEnv(proxy.port), {
       onSpawn: (child) => {
-        // Let the entry reach its poll loop before signalling.
+        // Let the entry's probe reach its wait before signalling.
         const started = Date.now();
         const tick = () => {
           if (proxy.requests.length === 0 && Date.now() - started < 5_000) {
@@ -680,6 +1051,14 @@ describe("session entry", () => {
     expect({ status: result.status, signal: result.signal }).toEqual({ status: code, signal: null });
     expect(Date.now() - signalledAt).toBeLessThan(1_500);
     expect(fs.existsSync(argvPath)).toBe(false);
+    // The one probe process waits for up to the whole bound (60 s here), so
+    // the entry's handler must have ended it: nothing is left polling.
+    const probeGoneBy = Date.now() + 1_000;
+    while (probeProcessRunning() && Date.now() < probeGoneBy) await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(probeProcessRunning()).toBe(false);
+    const sent = proxy.connections();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(proxy.connections()).toBe(sent);
   });
 
   test.each([
@@ -694,7 +1073,7 @@ describe("session entry", () => {
     expect(proxy.connections()).toBe(0);
   });
 
-  test.each(["abc", "0", "-5", "1.5"])("refuses the host-rendered bound %j before probing", async (bound) => {
+  test.each(["abc", "0", "-5", "1.5", "1".repeat(16)])("refuses the host-rendered bound %j before probing", async (bound) => {
     const proxy = await fakeProxy([ACTIVE_RESPONSE]);
     const result = await runEntry([fakeAgentPath], entryEnv(proxy.port, { RUNFREE_SESSION_ENTRY_TIMEOUT_MS: bound }));
 
@@ -721,7 +1100,7 @@ describe("session entry: host-service relay (T6)", () => {
       releaseActive = resolve;
     });
     // A proxy that only answers the readiness request once released, so the
-    // probe stays in its "not yet" loop for as long as the test needs.
+    // probe stays in its wait for as long as the test needs.
     const server = net.createServer((socket) => {
       let buffered = Buffer.alloc(0);
       socket.on("data", (chunk: Buffer) => {
@@ -837,10 +1216,14 @@ describe("session entry: host-service relay (T6)", () => {
   test("the relay's argv never names the session-entry path", async () => {
     const relayPort = await unusedPort();
     const proxy = await fakeProxy([REFUSED_RESPONSE]);
-    const runPromise = runEntry([fakeAgentPath], entryEnv(proxy.port, {
-      RUNFREE_HOST_SERVICES: `svc:${relayPort}`,
-      RUNFREE_SESSION_ENTRY_TIMEOUT_MS: "1500",
-    }));
+    // The default bound: the entry is still waiting when the relay is read,
+    // and the stop below ends it.
+    let entry: childProcess.ChildProcess | undefined;
+    const runPromise = runEntry([fakeAgentPath], entryEnv(proxy.port, { RUNFREE_HOST_SERVICES: `svc:${relayPort}` }), {
+      onSpawn: (child) => {
+        entry = child;
+      },
+    });
 
     expect(await waitForConnect(relayPort, 1_000)).toBe(true);
     const relayLine = relayProcessLine();
@@ -851,11 +1234,12 @@ describe("session entry: host-service relay (T6)", () => {
     // that; the exact entry path is the precise, correct check.)
     expect(relayLine).not.toContain(entryPath);
 
-    // The entry's own activation-timeout exit (111) now kills the relay too
-    // (fix round 1, item 6), so `runPromise`'s `close`-based resolution no
-    // longer needs a manual `killRelayProcess()` push here; the next test
-    // proves that cleanup directly.
-    await runPromise;
+    // A stop ends the entry, its probe, and the relay (proven by the stop
+    // tests above), so `runPromise`'s `close`-based resolution needs no
+    // manual `killRelayProcess()` here and no wait for the bound.
+    entry?.kill("SIGTERM");
+    const result = await runPromise;
+    expect({ status: result.status, signal: result.signal }).toEqual({ status: 143, signal: null });
   }, 10_000);
 
   test("the relay is gone after the entry's own activation-timeout exit (111)", async () => {
@@ -863,7 +1247,8 @@ describe("session entry: host-service relay (T6)", () => {
     const proxy = await fakeProxy([REFUSED_RESPONSE]);
     const result = await runEntry([fakeAgentPath], entryEnv(proxy.port, {
       RUNFREE_HOST_SERVICES: `svc:${relayPort}`,
-      RUNFREE_SESSION_ENTRY_TIMEOUT_MS: "1200",
+      ...SHORT_ENTRY_BOUND,
+      ...SHORT_PROBE_RUN,
     }));
     expect(result.status, result.stderr).toBe(111);
     expect(await waitForRefusal(relayPort, 1_500)).toBe(true);

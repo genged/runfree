@@ -14,7 +14,9 @@ import {
   parsePendingApprovalRecord,
   type PendingApprovalRecord,
 } from "@runfree/runtime-contracts/write-approvals";
-import { httpsViaProxy, startHttpsUpstream, startProxy, tmp, waitUntil } from "./server.test-harness.ts";
+import { httpsViaProxy, startHttpsUpstream, startProxy, tmp, waitUntil, installProxyServerTestFixture } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 const OWN_UID = String(process.getuid?.() ?? 0);
 const LFS_TYPE = "application/vnd.git-lfs+json";

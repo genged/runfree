@@ -79,6 +79,7 @@ import {
 } from "./session-template-artifact.ts";
 import type { ProjectLifecycleLock } from "./sessions.ts";
 import type { RuntimeContext } from "./types.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 // Every test works at the same path so the approved-controls state, built
 // once per file, can be copied in instead of re-approved (the slowest step).
@@ -185,7 +186,13 @@ function lifecycleLock(): ProjectLifecycleLock & { assertHeld: Mock<() => void> 
   };
 }
 
+// Everything a preflight starts from. Fixture state only: the preflight under
+// test is built and run by the caller, outside this, with real fsync.
 function fixture() {
+  return withoutFsync(buildFixture);
+}
+
+function buildFixture() {
   const projectRoot = path.join(tmp, "project");
   const sourceRuntimeRoot = path.join(tmp, "runtime-source");
   fs.mkdirSync(projectRoot, { recursive: true });

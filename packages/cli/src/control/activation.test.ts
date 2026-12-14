@@ -26,6 +26,7 @@ import {
   readConvergedPolicyReceipt,
   verifyEffectivePolicyGeneration,
 } from "./effective.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 describe("post-mutation control activation", () => {
   let root: string;
@@ -57,11 +58,16 @@ describe("post-mutation control activation", () => {
     admin: async () => 0,
   };
 
+  // The three helpers below build the approved and selected state an
+  // activation starts from. Fixture state only: the activation under test
+  // runs outside them, with real fsync.
   function approveAll(): void {
-    const candidate = captureDesiredPolicyCandidate(root, context.project.paths.controlCandidatesDir);
-    approveNetworkCandidate(root, context.project, candidate, "network-project", "interactive");
-    approveNetworkCandidate(root, context.project, candidate, "network-local", "interactive");
-    approveRuntimeIsolationControl(root, context.project, "interactive");
+    withoutFsync(() => {
+      const candidate = captureDesiredPolicyCandidate(root, context.project.paths.controlCandidatesDir);
+      approveNetworkCandidate(root, context.project, candidate, "network-project", "interactive");
+      approveNetworkCandidate(root, context.project, candidate, "network-local", "interactive");
+      approveRuntimeIsolationControl(root, context.project, "interactive");
+    });
   }
 
   function approveChangedProject(hosts: string[]): void {
@@ -69,13 +75,19 @@ describe("post-mutation control activation", () => {
       path.join(root, ".runfree", "network-policy.json"),
       `${JSON.stringify({ version: 2, hosts })}\n`,
     );
-    const candidate = captureDesiredPolicyCandidate(root, context.project.paths.controlCandidatesDir);
-    approveNetworkCandidate(root, context.project, candidate, "network-project", "typed-host-command");
+    withoutFsync(() => {
+      const candidate = captureDesiredPolicyCandidate(root, context.project.paths.controlCandidatesDir);
+      approveNetworkCandidate(root, context.project, candidate, "network-project", "typed-host-command");
+    });
+  }
+
+  function publishStartingGeneration() {
+    return withoutFsync(() => publishEffectivePolicyGeneration(root, context.project));
   }
 
   test("selects an approved generation without claiming convergence when no proxy is live", async () => {
     approveAll();
-    const previous = publishEffectivePolicyGeneration(root, context.project);
+    const previous = publishStartingGeneration();
     approveChangedProject(["example.com", "new.example.com"]);
 
     const result = await activateApprovedControlsAfterMutation(context, unusedIo, {
@@ -89,7 +101,7 @@ describe("post-mutation control activation", () => {
 
   test("requires both live proxy consumers to acknowledge before reporting convergence", async () => {
     approveAll();
-    publishEffectivePolicyGeneration(root, context.project);
+    publishStartingGeneration();
     approveChangedProject(["example.com", "new.example.com"]);
 
     const result = await activateApprovedControlsAfterMutation(context, unusedIo, {
@@ -128,7 +140,7 @@ describe("post-mutation control activation", () => {
 
   test("restores the prior selection when live-consumer discovery cannot be proved", async () => {
     approveAll();
-    const previous = publishEffectivePolicyGeneration(root, context.project);
+    const previous = publishStartingGeneration();
     approveChangedProject(["example.com", "new.example.com"]);
     const failingIo: RuntimeIO = {
       ...unusedIo,
@@ -142,7 +154,7 @@ describe("post-mutation control activation", () => {
 
   test("a timed-out live-proxy discovery is not an absent proxy; a retry once Docker answers selects", async () => {
     approveAll();
-    const previous = publishEffectivePolicyGeneration(root, context.project);
+    const previous = publishStartingGeneration();
     approveChangedProject(["example.com", "new.example.com"]);
     // What capture returns for a Docker call that timed out even when the
     // client itself exited 0: a non-zero status with empty output.
@@ -168,7 +180,7 @@ describe("post-mutation control activation", () => {
 
   test("can recover an invalid active selection only when explicitly requested", async () => {
     approveAll();
-    const generation = publishEffectivePolicyGeneration(root, context.project);
+    const generation = publishStartingGeneration();
     fs.chmodSync(context.project.paths.controlProxyActivePath, 0o600);
     fs.writeFileSync(context.project.paths.controlProxyActivePath, "not-json\n");
 
@@ -224,7 +236,7 @@ describe("post-mutation control activation", () => {
     // approved: activation would write a different active selection.
     function pendingChange(): Snapshot {
       approveAll();
-      publishEffectivePolicyGeneration(root, context.project);
+      publishStartingGeneration();
       approveChangedProject(["example.com", "new.example.com"]);
       // An mtime that a same-millisecond rewrite could not reproduce.
       fs.utimesSync(context.project.paths.controlProxyActivePath, new Date(1_000_000), new Date(1_000_000));
@@ -441,7 +453,7 @@ describe("post-mutation control activation", () => {
       ["a normal start rolls back to the last converged generation", true],
     ])("failed startup convergence with a stale receipt: %s", async (_name, rollback) => {
       approveAll();
-      const stale = publishEffectivePolicyGeneration(root, context.project);
+      const stale = publishStartingGeneration();
       // Converge B, leaving its receipt.
       await convergeEffectivePolicyGeneration(context.project, {
         probe: async () => convergedProbe(),
@@ -449,7 +461,7 @@ describe("post-mutation control activation", () => {
         timeoutMs: 0,
       });
       approveChangedProject(["example.com", "new.example.com"]);
-      const selected = publishEffectivePolicyGeneration(root, context.project);
+      const selected = publishStartingGeneration();
       expect(readConvergedPolicyReceipt(context.project)?.controlGeneration).toBe(stale.controlGeneration);
       fs.utimesSync(context.project.paths.controlProxyActivePath, new Date(1_000_000), new Date(1_000_000));
       const before = activeSnapshot();
@@ -532,7 +544,7 @@ describe("post-mutation control activation", () => {
 
   test.each([false, true])("containment rechecks a replacement under the lock (already converged: %s)", async (converged) => {
     approveAll();
-    publishEffectivePolicyGeneration(root, context.project);
+    publishStartingGeneration();
     approveChangedProject(["example.com", "new.example.com"]);
     const oldProxyId = "a".repeat(64);
     const replacementId = "b".repeat(64);

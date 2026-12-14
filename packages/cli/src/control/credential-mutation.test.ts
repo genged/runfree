@@ -14,6 +14,7 @@ import {
 import { approveNetworkCandidate } from "./approvals.ts";
 import { captureDesiredPolicyCandidate } from "./candidates.ts";
 import { mutateDesiredHost } from "./local-host-mutation.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 describe("desired credential mutations", () => {
   let root: string;
@@ -201,9 +202,12 @@ describe("desired credential mutations", () => {
       const file = context.project.paths.policyPath;
       fs.writeFileSync(file, `${JSON.stringify({ version: credentials.length > 1 ? 3 : 2, hosts: ["git.example.com"],
         tokens: { git: { description: "Git token", credentials } } })}\n`);
-      const candidate = captureDesiredPolicyCandidate(root, context.project.paths.controlCandidatesDir);
-      approveNetworkCandidate(root, context.project, candidate, "network-project", "interactive");
-      approveNetworkCandidate(root, context.project, candidate, "network-local", "interactive");
+      // Fixture state: the approved policy a mutation starts from.
+      withoutFsync(() => {
+        const candidate = captureDesiredPolicyCandidate(root, context.project.paths.controlCandidatesDir);
+        approveNetworkCandidate(root, context.project, candidate, "network-project", "interactive");
+        approveNetworkCandidate(root, context.project, candidate, "network-local", "interactive");
+      });
       fs.utimesSync(file, new Date(1_000_000), new Date(1_000_000));
       return snapshot();
     }
