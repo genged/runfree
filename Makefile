@@ -130,7 +130,7 @@ test-unit-isolated:
 	env -u TEST_RUNTIME_BACKEND -u RUNFREE_E2E_ARTIFACT -u RUNFREE_E2E_DOCKER_HOST RUNFREE_TEST_ISOLATE=1 pnpm test
 
 test-agent:
-	pnpm exec vitest run scripts/installable-cli-admin.test.ts scripts/installable-cli-help.test.ts scripts/installable-cli-init.test.ts scripts/installable-cli-intent.test.ts scripts/installable-cli-runtime.test.ts scripts/installable-cli-wrapper.test.ts
+	pnpm exec vitest run scripts/installable-cli-admin.test.ts scripts/installable-cli-help.test.ts scripts/installable-cli-init.test.ts scripts/installable-cli-intent.test.ts scripts/installable-cli-process.test.ts scripts/installable-cli-runtime.test.ts scripts/installable-cli-wrapper.test.ts
 
 test-proxy:
 	pnpm exec vitest run packages/proxy/src/policy.test.ts

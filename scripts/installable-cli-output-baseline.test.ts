@@ -28,64 +28,64 @@ function normalize(text: string): string {
     .replace(CONTROL_GENERATION, "<hex>");
 }
 
-function transcript(args: string[]): Transcript {
-  const result = runCliInProject(args);
+async function transcript(args: string[]): Promise<Transcript> {
+  const result = await runCliInProject(args);
   return { status: result.status, stdout: normalize(result.stdout), stderr: normalize(result.stderr) };
 }
 
-function initProject(): void {
-  const init = runCliInProject(["init"]);
+async function initProject(): Promise<void> {
+  const init = await runCliInProject(["init"]);
   expect(init.status, init.stderr).toBe(0);
 }
 
 describe("output baseline: command transcripts", () => {
-  test("init on a fresh project", () => {
-    expect(transcript(["init"])).toMatchSnapshot();
+  test("init on a fresh project", async () => {
+    expect(await transcript(["init"])).toMatchSnapshot();
   });
 
-  test("bare group command", () => {
-    initProject();
-    expect(transcript(["host"])).toMatchSnapshot();
+  test("bare group command", async () => {
+    await initProject();
+    expect(await transcript(["host"])).toMatchSnapshot();
   });
 
-  test("unknown command", () => {
-    initProject();
-    expect(transcript(["bogus-command"])).toMatchSnapshot();
+  test("unknown command", async () => {
+    await initProject();
+    expect(await transcript(["bogus-command"])).toMatchSnapshot();
   });
 
-  test("unknown flag before a mutation", () => {
-    initProject();
-    expect(transcript(["host", "add", "flag.example", "--bogus"])).toMatchSnapshot();
+  test("unknown flag before a mutation", async () => {
+    await initProject();
+    expect(await transcript(["host", "add", "flag.example", "--bogus"])).toMatchSnapshot();
   });
 
-  test("post-init dead zone reads", () => {
-    initProject();
-    expect(transcript(["host", "list"])).toMatchSnapshot();
-    expect(transcript(["service", "list"])).toMatchSnapshot();
-    expect(transcript(["credential", "status"])).toMatchSnapshot();
-    expect(transcript(["policy", "status"])).toMatchSnapshot();
+  test("post-init dead zone reads", async () => {
+    await initProject();
+    expect(await transcript(["host", "list"])).toMatchSnapshot();
+    expect(await transcript(["service", "list"])).toMatchSnapshot();
+    expect(await transcript(["credential", "status"])).toMatchSnapshot();
+    expect(await transcript(["policy", "status"])).toMatchSnapshot();
   });
 
-  test("policy mutation before the first start", () => {
-    initProject();
-    expect(transcript(["host", "add", "pre.example"])).toMatchSnapshot();
-    expect(transcript(["host", "rules", "pre.example", "--read-only", "--no-reload"])).toMatchSnapshot();
-    expect(transcript(["host", "rules", "pre.example"])).toMatchSnapshot();
+  test("policy mutation before the first start", async () => {
+    await initProject();
+    expect(await transcript(["host", "add", "pre.example"])).toMatchSnapshot();
+    expect(await transcript(["host", "rules", "pre.example", "--read-only", "--no-reload"])).toMatchSnapshot();
+    expect(await transcript(["host", "rules", "pre.example"])).toMatchSnapshot();
   });
 
-  test("removed command shims", () => {
-    initProject();
-    expect(transcript(["source", "add", "x"])).toMatchSnapshot();
-    expect(transcript(["domain", "add", "x"])).toMatchSnapshot();
+  test("removed command shims", async () => {
+    await initProject();
+    expect(await transcript(["source", "add", "x"])).toMatchSnapshot();
+    expect(await transcript(["domain", "add", "x"])).toMatchSnapshot();
   });
 
-  test("credential add rejects the inert --no-sync flag", () => {
-    initProject();
-    expect(transcript(["credential", "add", "tok", "--host", "api.example.com", "--from-env", "TOKEN_ENV", "--no-sync"])).toMatchSnapshot();
+  test("credential add rejects the inert --no-sync flag", async () => {
+    await initProject();
+    expect(await transcript(["credential", "add", "tok", "--host", "api.example.com", "--from-env", "TOKEN_ENV", "--no-sync"])).toMatchSnapshot();
   });
 
-  test("update placeholder", () => {
-    expect(transcript(["update"])).toMatchSnapshot();
+  test("update placeholder", async () => {
+    expect(await transcript(["update"])).toMatchSnapshot();
   });
 });
 

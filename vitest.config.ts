@@ -36,14 +36,9 @@ const repoMutatingTests = [
 const moduleReplacingTests = moduleReplacingTestFiles(import.meta.dirname);
 const isolateEveryFile = process.env.RUNFREE_TEST_ISOLATE === "1";
 
-// The installable-cli files spawn the prebuilt CLI bundle 15-26 times each
-// from synchronous test bodies. Under Vitest 3 a worker blocked in those
-// spawns for over 60s tripped the RPC heartbeat ("Timeout calling
-// onTaskUpdate") with every test green; Vitest 4 disables that timeout
-// (vitest-dev/vitest#8297), so they run in the parallel group. A capped
-// project is not an option: Vitest 4 requires projects with different
-// `maxWorkers` to run in different sequence groups, which would serialize
-// them after the parallel group instead.
+// The installable-cli files run the CLI inside their worker
+// (tests/support/in-process-cli.ts) and spawn the prebuilt bundle only where
+// a real process is the point, so they run in the parallel group.
 
 // The one file that spawns the real bin/runfree.js wrapper (node → tsx → full
 // CLI, ~1.5s per spawn uncontended and far worse under 12-way CPU

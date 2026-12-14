@@ -7,8 +7,8 @@ import { tmp, tmpBase, repoRoot, runTsCli, runCliInProject, installCliTestFixtur
 installCliTestFixture();
 
 describe("installable runfree CLI: init and image", () => {
-  test("initializes the current project with runfree config and state", () => {
-    const result = runCliInProject(["init"]);
+  test("initializes the current project with runfree config and state", async () => {
+    const result = await runCliInProject(["init"]);
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain(`project: ${tmp}`);
@@ -27,8 +27,8 @@ describe("installable runfree CLI: init and image", () => {
     expect(config.services).toBeUndefined();
   });
 
-  test("image init seeds a project Dockerfile and agent build config", () => {
-    const result = runTsCli(["image", "init"]);
+  test("image init seeds a project Dockerfile and agent build config", async () => {
+    const result = await runTsCli(["image", "init"]);
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain(`project: ${tmp}`);
@@ -60,29 +60,29 @@ describe("installable runfree CLI: init and image", () => {
     expect(fs.existsSync(path.join(tmp, ".runfree/network-policy.json"))).toBe(true);
   });
 
-  test("image approve-context rejects an unknown flag before approving any build context", () => {
+  test("image approve-context rejects an unknown flag before approving any build context", async () => {
     // Spec security-regression example: `runfree image approve-context --bad-flag`
     // must fail at the parser, before any host-state build-context approval write.
-    const init = runTsCli(["image", "init"]);
+    const init = await runTsCli(["image", "init"]);
     expect(init.status, init.stderr).toBe(0);
     const configBefore = fs.readFileSync(path.join(tmp, ".runfree/runfree.json"), "utf8");
 
-    const result = runTsCli(["image", "approve-context", "--bad-flag"]);
+    const result = await runTsCli(["image", "approve-context", "--bad-flag"]);
 
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("Unknown argument: bad-flag");
     expect(fs.readFileSync(path.join(tmp, ".runfree/runfree.json"), "utf8")).toBe(configBefore);
   });
 
-  test("image init preserves an existing project Dockerfile while adding config", () => {
-    const init = runTsCli(["init"]);
+  test("image init preserves an existing project Dockerfile while adding config", async () => {
+    const init = await runTsCli(["init"]);
     expect(init.status, init.stderr).toBe(0);
     const dockerfilePath = path.join(tmp, ".runfree/image/Dockerfile");
     fs.mkdirSync(path.dirname(dockerfilePath), { recursive: true });
     const existingDockerfile = "ARG RUNFREE_BASE_IMAGE\nFROM ${RUNFREE_BASE_IMAGE}\nRUN echo custom\n";
     fs.writeFileSync(dockerfilePath, existingDockerfile);
 
-    const result = runTsCli(["image", "init"]);
+    const result = await runTsCli(["image", "init"]);
 
     expect(result.status, result.stderr).toBe(0);
     expect(fs.readFileSync(dockerfilePath, "utf8")).toBe(existingDockerfile);
@@ -99,14 +99,14 @@ describe("installable runfree CLI: init and image", () => {
     });
   });
 
-  test("image init leaves an existing legacy Dockerfile untouched while creating the new narrow scaffold", () => {
-    const init = runTsCli(["init"]);
+  test("image init leaves an existing legacy Dockerfile untouched while creating the new narrow scaffold", async () => {
+    const init = await runTsCli(["init"]);
     expect(init.status, init.stderr).toBe(0);
     const legacyDockerfilePath = path.join(tmp, ".runfree/Dockerfile");
     const legacyDockerfile = "ARG RUNFREE_BASE_IMAGE\nFROM ${RUNFREE_BASE_IMAGE}\nRUN echo legacy\n";
     fs.writeFileSync(legacyDockerfilePath, legacyDockerfile);
 
-    const result = runTsCli(["image", "init"]);
+    const result = await runTsCli(["image", "init"]);
 
     expect(result.status, result.stderr).toBe(0);
     expect(fs.readFileSync(legacyDockerfilePath, "utf8")).toBe(legacyDockerfile);
@@ -124,7 +124,7 @@ describe("installable runfree CLI: init and image", () => {
     });
   });
 
-  test("image init rejects an unsafe Dockerfile path before changing config", () => {
+  test("image init rejects an unsafe Dockerfile path before changing config", async () => {
     fs.mkdirSync(path.join(tmp, ".runfree"), { recursive: true });
     const configPath = path.join(tmp, ".runfree/runfree.json");
     fs.writeFileSync(configPath, `${JSON.stringify({
@@ -142,14 +142,14 @@ describe("installable runfree CLI: init and image", () => {
     fs.mkdirSync(path.join(tmp, ".runfree/image"), { recursive: true });
     fs.symlinkSync(outsideDockerfile, path.join(tmp, ".runfree/image/Dockerfile"));
 
-    const result = runTsCli(["image", "init"]);
+    const result = await runTsCli(["image", "init"]);
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("refusing to write unsafe project-controlled path: .runfree/image/Dockerfile");
     expect(fs.readFileSync(configPath, "utf8")).toBe(originalConfig);
   });
 
-  test("image init rejects an unsafe config path before creating a Dockerfile", () => {
+  test("image init rejects an unsafe config path before creating a Dockerfile", async () => {
     fs.mkdirSync(path.join(tmp, ".runfree"), { recursive: true });
     const outsideConfig = path.join(tmp, "outside-runfree.json");
     fs.writeFileSync(outsideConfig, `${JSON.stringify({
@@ -163,15 +163,15 @@ describe("installable runfree CLI: init and image", () => {
     }, null, 2)}\n`);
     fs.symlinkSync(outsideConfig, path.join(tmp, ".runfree/runfree.json"));
 
-    const result = runTsCli(["image", "init"]);
+    const result = await runTsCli(["image", "init"]);
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("refusing to write unsafe project-controlled path: .runfree/runfree.json");
     expect(fs.existsSync(path.join(tmp, ".runfree/image/Dockerfile"))).toBe(false);
   });
 
-  test("image approve-context stores wide build approval in XDG state", () => {
-    const init = runTsCli(["init"]);
+  test("image approve-context stores wide build approval in XDG state", async () => {
+    const init = await runTsCli(["init"]);
     expect(init.status, init.stderr).toBe(0);
     fs.writeFileSync(path.join(tmp, ".runfree/Dockerfile"), "ARG RUNFREE_BASE_IMAGE\nFROM ${RUNFREE_BASE_IMAGE}\n");
     fs.writeFileSync(path.join(tmp, ".runfree/runfree.json"), `${JSON.stringify({
@@ -191,7 +191,7 @@ describe("installable runfree CLI: init and image", () => {
       },
     }, null, 2)}\n`);
 
-    const result = runTsCli(["image", "approve-context"]);
+    const result = await runTsCli(["image", "approve-context"]);
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("approved wide agent build context: .");
@@ -205,9 +205,9 @@ describe("installable runfree CLI: init and image", () => {
     expect(fs.readFileSync(approvalFiles[0], "utf8")).toContain("\"context\": \".\"");
   });
 
-  test("resolves relative workspace paths from the caller directory", () => {
+  test("resolves relative workspace paths from the caller directory", async () => {
     const workspaceName = `relative-project-${path.basename(tmp)}`;
-    const result = runCliInProject(["--workspace", workspaceName, "init"]);
+    const result = await runCliInProject(["--workspace", workspaceName, "init"]);
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain(`project: ${path.join(tmp, workspaceName)}`);
@@ -215,7 +215,7 @@ describe("installable runfree CLI: init and image", () => {
     expect(fs.existsSync(path.join(repoRoot, `${workspaceName}/.runfree/network-policy.json`))).toBe(false);
   });
 
-  test("init refuses a pre-v4 config with the remedy and changes nothing", () => {
+  test("init refuses a pre-v4 config with the remedy and changes nothing", async () => {
     fs.mkdirSync(path.join(tmp, ".runfree"), { recursive: true });
     const legacy = `${JSON.stringify({
       version: 3,
@@ -231,7 +231,7 @@ describe("installable runfree CLI: init and image", () => {
     }, null, 2)}\n`;
     fs.writeFileSync(path.join(tmp, ".runfree/runfree.json"), legacy);
 
-    const result = runCliInProject(["init"]);
+    const result = await runCliInProject(["init"]);
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("config version 3, which this release no longer migrates");
@@ -240,18 +240,18 @@ describe("installable runfree CLI: init and image", () => {
     expect(fs.existsSync(path.join(tmp, ".runfree/network-policy.json"))).toBe(false);
   });
 
-  test("init leaves an existing projects symlink untouched because it no longer manages that path", () => {
+  test("init leaves an existing projects symlink untouched because it no longer manages that path", async () => {
     const outside = path.join(tmp, "outside-projects");
     fs.mkdirSync(outside);
     fs.symlinkSync(outside, path.join(tmp, "projects"));
 
-    const result = runTsCli(["init"]);
+    const result = await runTsCli(["init"]);
 
     expect(result.status, result.stderr).toBe(0);
     expect(fs.lstatSync(path.join(tmp, "projects")).isSymbolicLink()).toBe(true);
   });
 
-  test("non-mutating project commands refuse a legacy runfree config with the init remedy", () => {
+  test("non-mutating project commands refuse a legacy runfree config with the init remedy", async () => {
     fs.mkdirSync(path.join(tmp, ".runfree"), { recursive: true });
     fs.writeFileSync(path.join(tmp, ".runfree/runfree.json"), `${JSON.stringify({
       version: 1,
@@ -266,7 +266,7 @@ describe("installable runfree CLI: init and image", () => {
     }, null, 2)}\n`);
     fs.writeFileSync(path.join(tmp, ".runfree/network-policy.json"), `${JSON.stringify({ hosts: [], tokens: {} }, null, 2)}\n`);
 
-    const result = runTsCli(["status"], { RUNFREE_RUNTIME_DRY_RUN: "1" });
+    const result = await runTsCli(["status"], { RUNFREE_RUNTIME_DRY_RUN: "1" });
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("move .runfree aside and run `runfree init`");
@@ -278,7 +278,7 @@ describe("installable runfree CLI: init and image", () => {
     expect(config.agent).toEqual({ command: "claude --model opus --dangerously-skip-permissions" });
   });
 
-  test("admin commands refuse a legacy runfree config before any write", () => {
+  test("admin commands refuse a legacy runfree config before any write", async () => {
     fs.mkdirSync(path.join(tmp, ".runfree"), { recursive: true });
     fs.writeFileSync(path.join(tmp, ".runfree/runfree.json"), `${JSON.stringify({
       version: 3,
@@ -292,7 +292,7 @@ describe("installable runfree CLI: init and image", () => {
       },
     }, null, 2)}\n`);
 
-    const result = runTsCli(["host", "add", "example.org", "--no-reload"]);
+    const result = await runTsCli(["host", "add", "example.org", "--no-reload"]);
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("config version 3, which this release no longer migrates");
@@ -300,12 +300,12 @@ describe("installable runfree CLI: init and image", () => {
     expect(fs.existsSync(path.join(tmp, ".runfree/network-policy.json"))).toBe(false);
   });
 
-  test("init ignores unrelated dot directories instead of migrating them", () => {
+  test("init ignores unrelated dot directories instead of migrating them", async () => {
     fs.mkdirSync(path.join(tmp, ".some-tool/config"), { recursive: true });
     fs.writeFileSync(path.join(tmp, ".some-tool/config/agent.env"), "GITHUB_TOKEN=do-not-copy\n");
     fs.writeFileSync(path.join(tmp, ".some-tool/network-policy.json"), `${JSON.stringify({ hosts: ["ignored.example"], tokens: {} }, null, 2)}\n`);
 
-    const result = runTsCli(["init"]);
+    const result = await runTsCli(["init"]);
 
     expect(result.status, result.stderr).toBe(0);
     expect(fs.existsSync(path.join(tmp, ".some-tool/network-policy.json"))).toBe(true);

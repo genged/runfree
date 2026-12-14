@@ -32,7 +32,7 @@ import {
   credentialSetSourceIntent,
 } from "../packages/cli/src/admin/options.ts";
 import { flushWarnings } from "../packages/cli/src/warnings.ts";
-import { cliEntryArgv, } from "../tests/support/prebuilt-entry.ts";
+import { runCliInProcess, spawnCli } from "../tests/support/in-process-cli.ts";
 
 export const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
 
@@ -210,12 +210,14 @@ export async function runAdmin(
   }
 }
 
-// Subprocess driver for the typed `runfree` CLI (yargs grammar). Used only for
-// tests that exercise parser-level behavior the typed intents do not model
-// (e.g. rejecting a mistyped flag): those failures live in the yargs strict
-// parser, not in any intent, so they cannot be reproduced by calling an intent
-// in-process. Env isolation mirrors runAdmin's in-process state.
-export function runAdminCli(args: string[], options: { input?: string; extraEnv?: NodeJS.ProcessEnv } = {}): AdminRunResult {
+// Driver for the typed `runfree` CLI entry (yargs grammar), run inside this
+// worker (tests/support/in-process-cli.ts); a call that pipes stdin runs as a
+// real subprocess of the prebuilt bundle. Used only for tests that exercise
+// parser-level behavior the typed intents do not model (e.g. rejecting a
+// mistyped flag): those failures live in the yargs strict parser, not in any
+// intent, so they cannot be reproduced by calling an intent. Env isolation
+// mirrors runAdmin's in-process state.
+export async function runAdminCli(args: string[], options: { input?: string; extraEnv?: NodeJS.ProcessEnv } = {}): Promise<AdminRunResult> {
   fs.mkdirSync(home, { recursive: true });
   const env = {
     ...process.env,
@@ -231,15 +233,12 @@ export function runAdminCli(args: string[], options: { input?: string; extraEnv?
     RUNFREE_TEST_FAKE_DOCKER: "1",
     ...options.extraEnv,
   };
-  const result = childProcess.spawnSync(
-    process.execPath,
-    [...cliEntryArgv(), "--workspace", tmp, ...args],
-    { cwd: repoRoot, encoding: "utf8", env, input: options.input },
-  );
+  const run = options.input === undefined ? runCliInProcess : spawnCli;
+  const result = await run(["--workspace", tmp, ...args], { cwd: repoRoot, env, input: options.input });
   return {
     status: result.status ?? 1,
-    stderr: result.stderr ?? "",
-    stdout: result.stdout ?? "",
+    stderr: result.stderr,
+    stdout: result.stdout,
   };
 }
 

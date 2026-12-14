@@ -9,6 +9,7 @@ import {
   dockerInspectSecurityEvidence,
   dockerSecurityContractProbeShell,
   runTsCli,
+  spawnTsCli,
   runtimeTargetForTsCliProject,
   selectCurrentDesiredControlsForTsCliProject,
   tmp,
@@ -20,8 +21,8 @@ import {
 installCliTestFixture();
 
 describe("installable runfree CLI: sources and intent wiring", () => {
-  test("typescript cli reports command source validation failures without stacks", () => {
-    const init = runTsCli(["init"]);
+  test("typescript cli reports command source validation failures without stacks", async () => {
+    const init = await runTsCli(["init"]);
     expect(init.status, init.stderr).toBe(0);
     const fakeBin = path.join(tmpBase, "fake-bin");
     fs.mkdirSync(fakeBin, { recursive: true });
@@ -33,7 +34,7 @@ describe("installable runfree CLI: sources and intent wiring", () => {
     ].join("\n"));
     fs.chmodSync(path.join(fakeBin, "bad-gh"), 0o755);
 
-    const result = runTsCli(["credential", "source", "add", "github-cli", "--", "bad-gh", "auth", "token"], {
+    const result = await runTsCli(["credential", "source", "add", "github-cli", "--", "bad-gh", "auth", "token"], {
       PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ""}`,
     });
 
@@ -43,8 +44,8 @@ describe("installable runfree CLI: sources and intent wiring", () => {
     expect(result.stderr).not.toContain("at runCommandSource");
   });
 
-  test("credential source add rejects an unknown pre-separator option before running the host command", () => {
-    const init = runTsCli(["init"]);
+  test("credential source add rejects an unknown pre-separator option before running the host command", async () => {
+    const init = await runTsCli(["init"]);
     expect(init.status, init.stderr).toBe(0);
     const fakeBin = path.join(tmpBase, "fake-bin");
     const marker = path.join(tmpBase, "host-command-ran");
@@ -55,7 +56,7 @@ describe("installable runfree CLI: sources and intent wiring", () => {
     // The typed `credential source add` keeps pre-`--` options strict: a bad pre-separator
     // option must fail (now via the yargs grammar) before the host command after
     // `--` is resolved or executed.
-    const result = runTsCli(["credential", "source", "add", "github-cli", "--bogus", "--", "marker-gh", "auth", "token"], {
+    const result = await runTsCli(["credential", "source", "add", "github-cli", "--bogus", "--", "marker-gh", "auth", "token"], {
       PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ""}`,
     });
 
@@ -73,18 +74,18 @@ describe("installable runfree CLI: sources and intent wiring", () => {
       return JSON.parse(fs.readFileSync(path.join(tmp, ".runfree/network-policy.json"), "utf8"));
     }
 
-    test("host add --read-only wires a GET/HEAD/OPTIONS request rule", () => {
-      expect(runTsCli(["init"]).status).toBe(0);
-      const result = runTsCli(["host", "add", "pypi.org", "--read-only", "--no-reload"]);
+    test("host add --read-only wires a GET/HEAD/OPTIONS request rule", async () => {
+      expect((await runTsCli(["init"])).status).toBe(0);
+      const result = await runTsCli(["host", "add", "pypi.org", "--read-only", "--no-reload"]);
       expect(result.status, result.stderr).toBe(0);
       const policy = readPolicy();
       expect(policy.hosts).toContain("pypi.org");
       expect(policy.requests?.["pypi.org"]?.methods?.slice().sort()).toEqual(["GET", "HEAD", "OPTIONS"]);
     });
 
-    test("service enable --skip-broad reaches the intent and skips broad hosts", () => {
-      expect(runTsCli(["init"]).status).toBe(0);
-      const result = runTsCli(["service", "enable", "github", "--skip-broad", "--no-reload"]);
+    test("service enable --skip-broad reaches the intent and skips broad hosts", async () => {
+      expect((await runTsCli(["init"])).status).toBe(0);
+      const result = await runTsCli(["service", "enable", "github", "--skip-broad", "--no-reload"]);
       expect(result.status, result.stderr).toBe(0);
       const policy = readPolicy() as ReturnType<typeof readPolicy> & {
         services?: Record<string, { selection?: { skippedHosts?: string[] } }>;
@@ -92,22 +93,22 @@ describe("installable runfree CLI: sources and intent wiring", () => {
       expect(policy.services?.github?.selection?.skippedHosts).toContain("objects.githubusercontent.com");
     });
 
-    test("credential set-source wires a named source after explicit host authorization", () => {
-      expect(runTsCli(["init"]).status).toBe(0);
-      expect(runTsCli(["credential", "source", "add", "api-cli", "--", "node", "-e", "process.stdout.write('tok')"]).status).toBe(0);
-      expect(runTsCli(["host", "add", "api.example.com", "--no-reload"]).status).toBe(0);
-      const add = runTsCli(["credential", "add", "myapi", "--host", "api.example.com", "--no-reload"]);
+    test("credential set-source wires a named source after explicit host authorization", async () => {
+      expect((await runTsCli(["init"])).status).toBe(0);
+      expect((await runTsCli(["credential", "source", "add", "api-cli", "--", "node", "-e", "process.stdout.write('tok')"])).status).toBe(0);
+      expect((await runTsCli(["host", "add", "api.example.com", "--no-reload"])).status).toBe(0);
+      const add = await runTsCli(["credential", "add", "myapi", "--host", "api.example.com", "--no-reload"]);
       expect(add.status, add.stderr).toBe(0);
       selectCurrentDesiredControlsForTsCliProject();
-      const set = runTsCli(["credential", "set-source", "myapi", "--from-source", "api-cli", "--no-sync"]);
+      const set = await runTsCli(["credential", "set-source", "myapi", "--from-source", "api-cli", "--no-sync"]);
       expect(set.status, set.stderr).toBe(0);
-      const show = runTsCli(["credential", "source", "show", "api-cli"]);
+      const show = await runTsCli(["credential", "source", "show", "api-cli"]);
       expect(show.stdout).toContain("used by: myapi");
     });
   });
 
-  test("typescript cli keeps runtime path env out of admin policy reloads", () => {
-    const init = runTsCli(["init"]);
+  test("typescript cli keeps runtime path env out of admin policy reloads", async () => {
+    const init = await runTsCli(["init"]);
     expect(init.status, init.stderr).toBe(0);
     selectCurrentDesiredControlsForTsCliProject();
 
@@ -207,7 +208,7 @@ exit 0
 `);
     fs.chmodSync(path.join(fakeBin, "docker"), 0o755);
 
-    const result = runTsCli(["host", "add", "registry.npmjs.org"], {
+    const result = await runTsCli(["host", "add", "registry.npmjs.org"], {
       PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ""}`,
     });
 
@@ -220,8 +221,8 @@ exit 0
     expect(log).not.toContain("compose|");
   });
 
-  test("typescript cli toggles proxy verbose markers while following proxy logs", () => {
-    const init = runTsCli(["init"]);
+  test("typescript cli toggles proxy verbose markers while following proxy logs", async () => {
+    const init = await runTsCli(["init"]);
     expect(init.status, init.stderr).toBe(0);
     selectCurrentDesiredControlsForTsCliProject();
 
@@ -254,7 +255,9 @@ exit 0
 `);
     fs.chmodSync(path.join(fakeBin, "docker"), 0o755);
 
-    const result = runTsCli(["logs", "proxy", "--verbose"], {
+    // A real process: `docker compose logs` inherits the CLI's stdout, which
+    // an in-process run cannot capture.
+    const result = spawnTsCli(["logs", "proxy", "--verbose"], {
       PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ""}`,
     });
 

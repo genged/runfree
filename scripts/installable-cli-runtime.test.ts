@@ -42,8 +42,8 @@ function composeTopLevelKeys(compose: string, section: string): string[] {
 }
 
 describe("installable runfree CLI: typescript runtime", () => {
-  test("typescript cli initializes projects from materialized runtime templates", () => {
-    const result = runTsCli(["init"]);
+  test("typescript cli initializes projects from materialized runtime templates", async () => {
+    const result = await runTsCli(["init"]);
 
     expect(result.status, result.stderr).toBe(0);
     expect(fs.existsSync(path.join(tmp, ".runfree/runfree.json"))).toBe(true);
@@ -113,8 +113,8 @@ describe("installable runfree CLI: typescript runtime", () => {
     expect(config.agents?.pi).toEqual({ command: "pi" });
   });
 
-  test("typescript cli refuses runtime commands when project policy is missing", () => {
-    const result = runTsCli(["status"], { RUNFREE_RUNTIME_DRY_RUN: "1" });
+  test("typescript cli refuses runtime commands when project policy is missing", async () => {
+    const result = await runTsCli(["status"], { RUNFREE_RUNTIME_DRY_RUN: "1" });
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("missing project network policy");
@@ -122,12 +122,12 @@ describe("installable runfree CLI: typescript runtime", () => {
     expect(fs.existsSync(path.join(tmp, ".runfree/network-policy.json"))).toBe(false);
   });
 
-  test("typescript cli gives each runtime project a stable compose project name", () => {
-    const init = runTsCli(["init"]);
+  test("typescript cli gives each runtime project a stable compose project name", async () => {
+    const init = await runTsCli(["init"]);
     expect(init.status, init.stderr).toBe(0);
     selectCurrentDesiredControlsForTsCliProject();
 
-    const result = runTsCli(["status"], { RUNFREE_RUNTIME_DRY_RUN: "1" });
+    const result = await runTsCli(["status"], { RUNFREE_RUNTIME_DRY_RUN: "1" });
     expect(result.status, result.stderr).toBe(0);
     const dryRun = JSON.parse(result.stdout) as {
       projectRoot: string;
@@ -182,8 +182,8 @@ describe("installable runfree CLI: typescript runtime", () => {
     expect(fs.existsSync(path.join(tmp, ".runfree/state/runtime-network.json"))).toBe(false);
   });
 
-  test("typed runtime commands honor dry-run before touching Docker or host git", () => {
-    const init = runTsCli(["init"]);
+  test("typed runtime commands honor dry-run before touching Docker or host git", async () => {
+    const init = await runTsCli(["init"]);
     expect(init.status, init.stderr).toBe(0);
     selectCurrentDesiredControlsForTsCliProject();
 
@@ -204,43 +204,43 @@ describe("installable runfree CLI: typescript runtime", () => {
     // it does the still-legacy `status` path: print the plan keyed by the
     // command name and exit 0 without running the host git capability probe or
     // any Docker call.
-    const git = runTsCli(["git", "repair-worktree-links"], dryRun);
+    const git = await runTsCli(["git", "repair-worktree-links"], dryRun);
     expect(git.status, git.stderr).toBe(0);
     expect((JSON.parse(git.stdout) as { command: string }).command).toBe("git");
 
-    const vnc = runTsCli(["vnc", "start", "--no-password"], dryRun);
+    const vnc = await runTsCli(["vnc", "start", "--no-password"], dryRun);
     expect(vnc.status, vnc.stderr).toBe(0);
     expect((JSON.parse(vnc.stdout) as { command: string }).command).toBe("vnc");
 
-    const up = runTsCli(["up", "--audit-network=2h"], dryRun);
+    const up = await runTsCli(["up", "--audit-network=2h"], dryRun);
     expect(up.status, up.stderr).toBe(0);
     expect((JSON.parse(up.stdout) as { command: string }).command).toBe("up");
 
-    const audit = runTsCli(["audit", "status"], dryRun);
+    const audit = await runTsCli(["audit", "status"], dryRun);
     expect(audit.status, audit.stderr).toBe(0);
     expect((JSON.parse(audit.stdout) as { command: string }).command).toBe("audit");
 
     // Bare `deps` defaults to plan; the dry-run front short-circuits it keyed
     // "deps" before any overlay/Docker work.
-    const deps = runTsCli(["deps"], dryRun);
+    const deps = await runTsCli(["deps"], dryRun);
     expect(deps.status, deps.stderr).toBe(0);
     expect((JSON.parse(deps.stdout) as { command: string }).command).toBe("deps");
 
     // The simple read-only/teardown/session commands are typed modules too; each
     // honors the dry-run front before any Docker call.
     for (const name of ["resources", "sessions", "stop", "destroy", "shell"] as const) {
-      const r = runTsCli([name], dryRun);
+      const r = await runTsCli([name], dryRun);
       expect(r.status, `${name}: ${r.stderr}`).toBe(0);
       expect((JSON.parse(r.stdout) as { command: string }).command).toBe(name);
     }
 
     // The typed `$0 [agent]` default honors dry-run keyed by the agent name, or
     // "default" for a bare invocation.
-    const bare = runTsCli([], dryRun);
+    const bare = await runTsCli([], dryRun);
     expect(bare.status, bare.stderr).toBe(0);
     expect((JSON.parse(bare.stdout) as { command: string }).command).toBe("default");
 
-    const agent = runTsCli(["claude"], dryRun);
+    const agent = await runTsCli(["claude"], dryRun);
     expect(agent.status, agent.stderr).toBe(0);
     expect((JSON.parse(agent.stdout) as { command: string }).command).toBe("claude");
 
@@ -252,8 +252,8 @@ describe("installable runfree CLI: typescript runtime", () => {
     expect(touched.filter((line) => !line.startsWith(`git -c core.fsmonitor= -C ${tmp} ls-files `))).toEqual([]);
   }, 60_000);
 
-  test("dependency overlay scans do not run a repository fsmonitor hook", () => {
-    const init = runTsCli(["init"]);
+  test("dependency overlay scans do not run a repository fsmonitor hook", async () => {
+    const init = await runTsCli(["init"]);
     expect(init.status, init.stderr).toBe(0);
     selectCurrentDesiredControlsForTsCliProject();
 
@@ -282,7 +282,7 @@ describe("installable runfree CLI: typescript runtime", () => {
     );
     expect(gitConfig.status, gitConfig.stderr).toBe(0);
 
-    const result = runTsCli(["up"], {
+    const result = await runTsCli(["up"], {
       PATH: `${tmp}${path.delimiter}${process.env.PATH ?? ""}`,
       RUNFREE_RUNTIME_DRY_RUN: "1",
     });
@@ -292,13 +292,13 @@ describe("installable runfree CLI: typescript runtime", () => {
     expect(fs.existsSync(legacyBooleanMarker)).toBe(false);
   });
 
-  test("typescript cli prints dependency overlay plans without starting Docker", () => {
-    const init = runTsCli(["init"]);
+  test("typescript cli prints dependency overlay plans without starting Docker", async () => {
+    const init = await runTsCli(["init"]);
     expect(init.status, init.stderr).toBe(0);
     fs.writeFileSync(path.join(tmp, "package.json"), JSON.stringify({ packageManager: "pnpm@10.28.0" }));
     fs.writeFileSync(path.join(tmp, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
 
-    const result = runTsCli(["deps", "plan"], { RUNFREE_TEST_FAKE_DOCKER: "1" });
+    const result = await runTsCli(["deps", "plan"], { RUNFREE_TEST_FAKE_DOCKER: "1" });
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("dependency overlays");
@@ -308,25 +308,25 @@ describe("installable runfree CLI: typescript runtime", () => {
     expect(result.stderr).toBe("");
   });
 
-  test("typescript cli reports dependency overlay input errors without stacks", () => {
-    const init = runTsCli(["init"]);
+  test("typescript cli reports dependency overlay input errors without stacks", async () => {
+    const init = await runTsCli(["init"]);
     expect(init.status, init.stderr).toBe(0);
     fs.writeFileSync(path.join(tmp, "package.json"), `${JSON.stringify({ packageManager: "pnpm@10.28.0" })}\n`);
     fs.writeFileSync(path.join(tmp, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
     fs.writeFileSync(path.join(tmp, "pnpm-workspace.yaml"), "packages: &workspace_packages\n  - packages/*\n");
 
-    const result = runTsCli(["deps", "plan"], { RUNFREE_TEST_FAKE_DOCKER: "1" });
+    const result = await runTsCli(["deps", "plan"], { RUNFREE_TEST_FAKE_DOCKER: "1" });
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("runfree error: dependency overlay plan failed: unsupported pnpm-workspace.yaml packages syntax");
     expect(result.stderr).not.toContain("at createDependencyOverlayPlan");
   });
 
-  test("typescript cli imports a clipboard image into host state and prints the container path", () => {
+  test("typescript cli imports a clipboard image into host state and prints the container path", async () => {
     const source = path.join(tmpBase, "clip.png");
     fs.writeFileSync(source, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
 
-    const result = runTsCli(["inbox", "paste"], {
+    const result = await runTsCli(["inbox", "paste"], {
       RUNFREE_TEST_CLIPBOARD_IMAGE_PATH: source,
       RUNFREE_TEST_INBOX_RANDOM: "a8f3",
     });
@@ -339,11 +339,11 @@ describe("installable runfree CLI: typescript runtime", () => {
     expect(fs.existsSync(path.join(tmp, ".runfree"))).toBe(false);
   });
 
-  test("typescript cli still prints the imported image path when clipboard copy fails", () => {
+  test("typescript cli still prints the imported image path when clipboard copy fails", async () => {
     const source = path.join(tmpBase, "clip.png");
     fs.writeFileSync(source, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
 
-    const result = runTsCli(["inbox", "paste", "--copy"], {
+    const result = await runTsCli(["inbox", "paste", "--copy"], {
       RUNFREE_TEST_CLIPBOARD_COPY_ERROR: "forced copy failure",
       RUNFREE_TEST_CLIPBOARD_IMAGE_PATH: source,
       RUNFREE_TEST_INBOX_RANDOM: "a8f4",
@@ -355,8 +355,8 @@ describe("installable runfree CLI: typescript runtime", () => {
     expect(result.stderr).toContain("copy failed:");
   });
 
-  test("typescript cli runs admin commands in-process against the project policy", () => {
-    const init = runTsCli(["init"]);
+  test("typescript cli runs admin commands in-process against the project policy", async () => {
+    const init = await runTsCli(["init"]);
     expect(init.status, init.stderr).toBe(0);
 
     const fakeBin = path.join(tmp, "fake-bin");
@@ -364,7 +364,7 @@ describe("installable runfree CLI: typescript runtime", () => {
     fs.writeFileSync(path.join(fakeBin, "docker"), "#!/bin/sh\nexit 0\n");
     fs.chmodSync(path.join(fakeBin, "docker"), 0o755);
 
-    const result = runTsCli([
+    const result = await runTsCli([
       "host",
       "add",
       "example.org",
