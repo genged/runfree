@@ -248,22 +248,14 @@ describe("proxy server startup refusal without source-ip identity config", () =>
   // identity mode, and the request proxy must exit non-ready — before its
   // listener binds — when the identity or registry configuration is absent or
   // wrong. There is no fallback mode to fail open into.
+  //
+  // These rows prove the server process calls the check before it listens;
+  // the full table of refused values runs in-process through the same
+  // `assertSourceIpSessionIdentityConfig` (entrypoint.test.ts "refuses startup
+  // with no state or firewall side effect when %s", firewall/env.test.ts
+  // "refuses the source %o before any plan exists").
   test.each([
     ["identity mode absent", {}, /RUNFREE_SESSION_IDENTITY_MODE must be "source-ip-v1"/],
-    [
-      "identity mode is the retired runtime-wide mode",
-      { RUNFREE_SESSION_IDENTITY_MODE: "runtime-v1", RUNFREE_PROJECT_ID: PROJECT_ID },
-      /RUNFREE_SESSION_IDENTITY_MODE must be "source-ip-v1"/,
-    ],
-    [
-      "registry dir configured empty",
-      {
-        RUNFREE_SESSION_IDENTITY_MODE: "source-ip-v1",
-        RUNFREE_SESSION_REGISTRY_DIR: "  ",
-        RUNFREE_PROJECT_ID: PROJECT_ID,
-      },
-      /session registry directory/,
-    ],
     [
       "project id absent",
       { RUNFREE_SESSION_IDENTITY_MODE: "source-ip-v1", RUNFREE_PROJECT_ID: "" },
@@ -277,16 +269,6 @@ describe("proxy server startup refusal without source-ip identity config", () =>
         RUNFREE_SESSION_REGISTRY_DIR: "/run/runfree-sessions",
       },
       /RUNFREE_SESSION_ADMISSION_SOURCE must be "files", got <absent>/,
-    ],
-    [
-      "the admission source names the retired transaction protocol",
-      {
-        RUNFREE_SESSION_IDENTITY_MODE: "source-ip-v1",
-        RUNFREE_PROJECT_ID: PROJECT_ID,
-        RUNFREE_SESSION_REGISTRY_DIR: "/run/runfree-sessions",
-        RUNFREE_SESSION_ADMISSION_SOURCE: "generations",
-      },
-      /RUNFREE_SESSION_ADMISSION_SOURCE must be "files"/,
     ],
   ])("exits before listening when %s", async (_label, extraEnv, message) => {
     let failure: Error | undefined;
