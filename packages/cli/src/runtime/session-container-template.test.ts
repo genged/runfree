@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { projectInfo as realProjectInfo, type ProjectInfo } from "../config.ts";
 import { approveNetworkCandidate, approveRuntimeIsolationControl } from "../control/approvals.ts";
 import { captureDesiredPolicyCandidate } from "../control/candidates.ts";
-import { publishEffectivePolicyGeneration } from "../control/effective.ts";
+import { publishEffectivePolicyGeneration, readActiveEffectiveControl } from "../control/effective.ts";
 import { RUNFREE_PLACEHOLDER_VALUE } from "../../../../scripts/services.ts";
 import {
   bindSessionAgentImageV2,
@@ -839,5 +839,85 @@ describe("effective policy generation binding (A5)", () => {
 
     const template = sessionContainerTemplateForRuntimePlan(plan);
     expect(Object.hasOwn(template.environment, "RUNFREE_HOST_SERVICES")).toBe(false);
+  });
+
+  test("refuses a supplied selection read that names another generation than the environment", () => {
+    const g1 = publishGeneration('{"version":2,"hosts":[]}\n');
+    const composeEnv = Object.fromEntries(
+      Object.entries(composeRuntimeEnvironment(root, g1.project, path.join(root, "runtime"), g1.env))
+        .filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    );
+    const g1Selection = readActiveEffectiveControl(g1.project);
+    if (!g1Selection) throw new Error("fixture selected no generation");
+    publishGeneration(JSON.stringify({
+      version: 2,
+      hosts: [],
+      hostServices: { idb: { target: "host-loopback", port: 10882 } },
+    }));
+    const g2Selection = readActiveEffectiveControl(g1.project);
+    if (!g2Selection) throw new Error("fixture selected no generation");
+    expect(g2Selection.controlGeneration).not.toBe(g1Selection.controlGeneration);
+
+    const plan: SessionContainerTemplateRuntimePlan = {
+      projectRoot: root,
+      project: g1.project,
+      composeProjectName: composeProjectName(root),
+      dependencyOverlays: dependencies(),
+      gitLayout: {
+        version: 1,
+        kind: "workspace",
+        hostProjectRoot: root,
+        containerProjectRoot: "/workspaces/project",
+        containerCompatRoot: "/workspace",
+      },
+      projectRuntimeRoot: path.join(root, "runtime"),
+      execution: { composeEnv },
+    };
+
+    // The read the environment was built from is accepted; a later read of a
+    // different generation is refused instead of being mixed into G1's files.
+    expect(() => sessionContainerTemplateForRuntimePlan(plan, g1Selection)).not.toThrow();
+    expect(() => sessionContainerTemplateForRuntimePlan(plan, g2Selection))
+      .toThrow("session-container template policy generation differs from its runtime environment");
+  });
+
+  test.each([
+    ["agent/agent.env", (selection: { agentEnvPath: string }) => selection.agentEnvPath, "ACME_REGION=altered\n"],
+    ["network-policy.json", (selection: { networkPolicyPath: string }) => selection.networkPolicyPath,
+      '{"version":2,"hosts":[],"hostServices":{"idb":{"target":"host-loopback","port":10882}}}'],
+  ] as const)("refuses %s altered after the generation was verified", (fileName, pathOf, altered) => {
+    const g1 = publishGeneration('{"version":2,"hosts":[]}\n');
+    const composeEnv = Object.fromEntries(
+      Object.entries(composeRuntimeEnvironment(root, g1.project, path.join(root, "runtime"), g1.env))
+        .filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    );
+    // The verification a plan does before it builds its template.
+    const verified = readActiveEffectiveControl(g1.project);
+    if (!verified) throw new Error("fixture selected no generation");
+    const plan: SessionContainerTemplateRuntimePlan = {
+      projectRoot: root,
+      project: g1.project,
+      composeProjectName: composeProjectName(root),
+      dependencyOverlays: dependencies(),
+      gitLayout: {
+        version: 1,
+        kind: "workspace",
+        hostProjectRoot: root,
+        containerProjectRoot: "/workspaces/project",
+        containerCompatRoot: "/workspace",
+      },
+      projectRuntimeRoot: path.join(root, "runtime"),
+      execution: { composeEnv },
+    };
+    expect(() => sessionContainerTemplateForRuntimePlan(plan, verified)).not.toThrow();
+
+    // The file is published read-only; loosen it, then change its bytes
+    // after the verification above and before the template reads it.
+    fs.chmodSync(pathOf(verified), 0o644);
+    fs.writeFileSync(pathOf(verified), altered);
+
+    expect(() => sessionContainerTemplateForRuntimePlan(plan, verified)).toThrow(
+      `effective policy generation payload ${fileName} changed after it was verified; run \`runfree up\` again`,
+    );
   });
 });

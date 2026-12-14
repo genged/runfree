@@ -319,6 +319,20 @@ export function tokenSyncRuntimeContext(env: NodeJS.ProcessEnv = {}) {
 // minimal empty desired policy is captured, approved, and published once per
 // test project — swapping the project policy file back afterwards so each
 // test's own policy fixture is untouched.
+// Fixture publication only: approvals and the effective generation fsync every
+// state file, which against a temp dir is pure disk latency (about a quarter
+// of this suite). The admin action under test runs outside this and keeps its
+// real fsyncs; durability is proven in component-state-v2.test.ts.
+function publishFixtureWithoutFsync(publish: () => void): void {
+  const fsyncSync = fs.fsyncSync;
+  fs.fsyncSync = () => {};
+  try {
+    publish();
+  } finally {
+    fs.fsyncSync = fsyncSync;
+  }
+}
+
 export function ensureSelectedEffectiveControls(): void {
   const project = adminProjectInfoForTokenSync();
   if (fs.existsSync(path.join(project.paths.controlProxyDir, "active.json"))) return;
@@ -327,11 +341,13 @@ export function ensureSelectedEffectiveControls(): void {
   fs.mkdirSync(path.dirname(policyPath), { recursive: true });
   fs.writeFileSync(policyPath, '{"version":2,"hosts":[]}\n');
   try {
-    const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
-    approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
-    approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
-    approveRuntimeIsolationControl(tmp, project, "interactive");
-    publishEffectivePolicyGeneration(tmp, project);
+    publishFixtureWithoutFsync(() => {
+      const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
+      approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
+      approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
+      approveRuntimeIsolationControl(tmp, project, "interactive");
+      publishEffectivePolicyGeneration(tmp, project);
+    });
   } finally {
     if (original === undefined) fs.rmSync(policyPath, { force: true });
     else fs.writeFileSync(policyPath, original);
@@ -349,11 +365,13 @@ export function selectEffectiveControlsFromProjectPolicy(): void {
   // compiled from the same hosts and tokens with the version stamp added.
   fs.writeFileSync(policyPath, `${JSON.stringify({ version: 2, ...JSON.parse(original) }, null, 2)}\n`);
   try {
-    const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
-    approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
-    approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
-    approveRuntimeIsolationControl(tmp, project, "interactive");
-    publishEffectivePolicyGeneration(tmp, project);
+    publishFixtureWithoutFsync(() => {
+      const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
+      approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
+      approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
+      approveRuntimeIsolationControl(tmp, project, "interactive");
+      publishEffectivePolicyGeneration(tmp, project);
+    });
   } finally {
     fs.writeFileSync(policyPath, original);
   }
