@@ -1409,7 +1409,7 @@ Tests: [session-renewal-queue.test.ts](../packages/cli/src/runtime/session-renew
 If the proxy does not report the session active within 60 s, the session
 exits with code 111. Normal teardown removes it.
 
-Enforced: [session-entry.sh](../packages/agent-runtime/agent/session-entry.sh)  
+Enforced: [session-entry.sh](../packages/agent-runtime/agent/session-entry.sh), [session-ready-probe.cts](../packages/agent-runtime/src/session-ready-probe.cts) `waitUntilActive`  
 Tests: [session-entry.test.ts](../scripts/session-entry.test.ts)
 
 ### LIFE-9. The short teardown after a normal exit needs exact proof.
