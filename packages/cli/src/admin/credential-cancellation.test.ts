@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 
-import { CredentialCancellationError, createCredentialLifetime, spawnParentAlive } from "./credential-cancellation.ts";
+import { CredentialCancellationError, createCredentialLifetime, spawnParentAlive, watchProviderGroup } from "./credential-cancellation.ts";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const moduleUrl = new URL("./credential-cancellation.ts", import.meta.url).href;
@@ -373,5 +373,22 @@ describe("credential lifetime", () => {
     order.push("closed");
     expect(order).toEqual(["owned work settled", "closed"]);
     expect(() => lifetime.assertActive()).toThrow(CredentialCancellationError);
+  });
+});
+
+// 1Password ties an app approval to the terminal session. A session's watcher
+// that ran `op` in a new session would show a dialog on every read; one that
+// let every provider keep the terminal would let a command source prompt in
+// the attached agent's screen.
+describe("watchProviderGroup", () => {
+  test("keeps the terminal for 1Password app reads in a session watcher, for every provider in a watch run by hand, and never without one", () => {
+    const groups = Object.fromEntries([true, false].flatMap((hasTerminal) => [true, false].map((sessionWatcher) =>
+      [`${hasTerminal ? "terminal" : "no-terminal"}/${sessionWatcher ? "session" : "manual"}`, watchProviderGroup({ hasTerminal, sessionWatcher })])));
+    expect(groups).toEqual({
+      "terminal/session": "1password-app",
+      "terminal/manual": "terminal",
+      "no-terminal/session": "own",
+      "no-terminal/manual": "own",
+    });
   });
 });

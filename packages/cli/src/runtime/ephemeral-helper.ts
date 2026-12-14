@@ -28,9 +28,6 @@ import { createDockerClient, labelRunFlags, type DockerCallOptions, type DockerR
 import { dockerClientEnvOptions } from "./docker.ts";
 import {
   EphemeralHelperUnconfirmedError,
-  markHelperRunPending,
-  readHelperMarker,
-  reclaimHelperResidue,
   settleHelperRun,
   type EphemeralHelperFence,
 } from "./ephemeral-helper-residue.ts";
@@ -193,19 +190,19 @@ export const EPHEMERAL_HELPER_FENCE_REQUIRED =
 /**
  * Runs one helper under the lifecycle fence, bounded and reclaimable.
  *
- * - A marker already present is swept first, whichever lock span left it.
- * - The host marker is written before the spawn, so a CLI that dies mid-run
- *   leaves the next lock holder a reason to sweep.
+ * - The lock holder already swept this project's helpers when it acquired the
+ *   lock (`reclaimHelperResidue`), so a CLI that dies mid-run leaves residue
+ *   the next lock holder removes.
  * - The client is SIGKILLed at its bound: `spawnSync` sends one signal and then
  *   waits, so a SIGTERM the client forwards into the untrusted container would
  *   leave the lock held without limit (design D-A). SIGKILL is used for helper
  *   runs only, never as a global default.
  * - A clean exit (status 0, no timeout, no signal) means `--rm` already removed
- *   the container, so the marker is cleared with no Docker call.
+ *   the container, so no Docker call is made.
  * - Anything else sweeps this project's helpers through the fence's unbudgeted
  *   containment IO, even when the budgeted call itself threw after the spawn;
  *   the original error is rethrown after the sweep. A sweep that cannot be
- *   confirmed throws `EphemeralHelperUnconfirmedError` and keeps the marker.
+ *   confirmed throws `EphemeralHelperUnconfirmedError`.
  */
 export function runEphemeralHelper(
   context: RuntimeContext,
@@ -219,13 +216,6 @@ export function runEphemeralHelper(
   const runRequest = ephemeralHelperRunRequest(request);
   const dockerOptions = dockerClientEnvOptions(context);
   const client = createDockerClient(io, dockerOptions);
-  // A marker here was left by another lock span (a crashed CLI, or one that
-  // held the lock while this process released it). Sweep it first: this run's
-  // clean exit would otherwise clear a marker whose helper was never swept.
-  if (readHelperMarker(fence.stateDir)) {
-    reclaimHelperResidue({ ...fence, dockerEnv: fence.dockerEnv ?? dockerOptions.env }, request.projectId);
-  }
-  markHelperRunPending(fence.stateDir);
   let spawned = false;
   let outcome: { ok: true; result: CaptureResult } | { ok: false; error: unknown };
   try {
@@ -242,14 +232,11 @@ export function runEphemeralHelper(
     outcome = { ok: false, error };
   }
   const clean = !spawned || outcome.ok && isCleanHelperExit(outcome.result);
-  // A client that exited on its own finished its create request; one that
-  // timed out, was signalled, or whose call threw may not have.
-  const clientKilled = spawned && (!outcome.ok || outcome.result.timedOut === true || outcome.result.signal !== undefined);
   try {
     settleHelperRun(
       { ...fence, dockerEnv: fence.dockerEnv ?? dockerOptions.env },
       request.projectId,
-      { clean, clientKilled },
+      { clean },
     );
   } catch (error) {
     // Keep the run's own failure (a spent budget, a lost rebind allowance)

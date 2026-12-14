@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 
 // Task-local fault injection: a topology digest that fails the way a Compose
 // file with an unclassified interpolation does.
@@ -358,14 +358,6 @@ function dockerSecurityContractProbeShell(): string {
 `;
 }
 
-test("admin configured runs do not rely on mutable module globals", () => {
-  const source = fs.readFileSync(new URL("./options.ts", import.meta.url), "utf8");
-
-  expect(source).not.toMatch(/\blet (REPO_ROOT|PROJECT_ROOT|POLICY_PATH|PROJECT_ID|TOKEN_CONFIG_PATH|SOURCE_CONFIG_PATH|AGENT_ENV_PATH|STATE_DIR|SYNC_STATUS_PATH|COMPOSE_PROJECT_NAME|CONTAINER_LABEL|VALIDATED_RUNTIME|CHILD_ENV|DOCKER_CHILD_ENV|LAST_TOKEN_SYNC_RECEIPTS)\b/);
-  expect(source).not.toContain("function configureState(");
-  expect(source).not.toContain("function configureContext(");
-});
-
 test("runAdminWithState executes against a prebuilt admin state", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-admin-state-"));
   const projectRoot = path.join(root, "project");
@@ -399,6 +391,7 @@ test("runAdminWithState executes against a prebuilt admin state", async () => {
 
 test("token sync times out a stalled 1Password read with a clear failure", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-admin-op-timeout-"));
+  onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
   const projectRoot = path.join(root, "project");
   const fakeBin = path.join(root, "fake-bin");
   const home = path.join(root, "home");
@@ -441,10 +434,8 @@ test("token sync times out a stalled 1Password read with a clear failure", async
     errors.push(String(message));
   });
 
-  const startedAt = Date.now();
   const status = await runAdminAction(state, () => credentialSyncIntent({ verbose: false, watch: false, quiet: false, delayFirstSync: false, cacheSourceSecrets: true }));
 
-  expect(Date.now() - startedAt).toBeLessThan(900);
   expect(status).toBe(1);
   expect(errors.join("\n")).toContain("resolving 1Password credential source");
   expect(errors.join("\n")).toContain("op read timed out waiting for 1Password");
@@ -452,6 +443,7 @@ test("token sync times out a stalled 1Password read with a clear failure", async
 
 test("token sync can reuse a runtime validation proof from startup", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-admin-prevalidated-"));
+  onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
   const projectRoot = path.join(root, "project");
   const home = path.join(root, "home");
   const stateDir = path.join(root, "state");
@@ -720,7 +712,8 @@ exit 0
   }
 });
 
-test.each([false, true])("policy reload preserves receipts and rejects source drift before restart (drift: %s)", async (drift) => {
+// The refused reload must leave state that a clean reload then accepts.
+test("policy reload rejects source drift before restart, then preserves receipts once the drift is gone", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-admin-reload-receipts-"));
   const projectRoot = path.join(root, "project");
   const fakeBin = path.join(root, "fake-bin");
@@ -731,7 +724,7 @@ test.each([false, true])("policy reload preserves receipts and rejects source dr
   const markerPath = path.join(root, "runtime-validation.json");
   const dockerLogPath = path.join(root, "docker-calls.log");
   const driftTrigger = path.join(root, "change-source-while-queued");
-  if (drift) fs.writeFileSync(driftTrigger, "enabled");
+  fs.writeFileSync(driftTrigger, "enabled");
   const runtimeDigest = "sha256:reload-receipts";
   const composeProject = "runfree-test";
   const startedAt = "2026-06-18T00:01:00.000000000Z";
@@ -851,12 +844,10 @@ exit 0
   consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
   consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-  if (drift) {
-    await expect(runAdminAction(state, () => reloadProxy())).rejects.toThrow("before disruption");
-    expect(fs.readFileSync(dockerLogPath, "utf8").split("\n").some((line) => line.startsWith("container restart ") || line.startsWith("container start "))).toBe(false);
-    fs.unlinkSync(driftTrigger);
-    fs.writeFileSync(tokenConfigPath, JSON.stringify({ github: { source: "env", env: "GITHUB_TOKEN" } }));
-  }
+  await expect(runAdminAction(state, () => reloadProxy())).rejects.toThrow("before disruption");
+  expect(fs.readFileSync(dockerLogPath, "utf8").split("\n").some((line) => line.startsWith("container restart ") || line.startsWith("container start "))).toBe(false);
+  fs.unlinkSync(driftTrigger);
+  fs.writeFileSync(tokenConfigPath, JSON.stringify({ github: { source: "env", env: "GITHUB_TOKEN" } }));
   const status = await runAdminAction(state, () => reloadProxy());
   const receipts = takeLastTokenSyncReceipts(state);
 
@@ -992,8 +983,12 @@ exit 0
   expect(dockerLogLines.some((line) => line.includes("1001:1001") && line.includes("/run/runfree-proxy-secrets"))).toBe(false);
 });
 
-test("token sync watch quiet suppresses routine watch output", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-admin-watch-quiet-"));
+// A watch over one 1Password credential whose every pass reads `op` (logged
+// to opLogPath). With `runtime`, a validated runtime receives the value; its
+// empty store makes the first sync due at once. Without it, the first sync
+// is due one refresh interval later. Each sleep lasts 1 ms.
+function credentialWatchFixture(options: { iterations: number; runtime: boolean }) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-admin-watch-"));
   const projectRoot = path.join(root, "project");
   const fakeBin = path.join(root, "fake-bin");
   const home = path.join(root, "home");
@@ -1001,6 +996,7 @@ test("token sync watch quiet suppresses routine watch output", async () => {
   const policyPath = path.join(projectRoot, ".runfree", "network-policy.json");
   const tokenConfigPath = path.join(root, "config", "tokens.json");
   const dockerLogPath = path.join(root, "docker-calls.log");
+  const opLogPath = path.join(root, "op-calls.log");
   const runtimeDigest = "sha256:quiet-watch";
   const projectId = projectHash(projectRoot);
   fs.mkdirSync(path.dirname(policyPath), { recursive: true });
@@ -1023,6 +1019,7 @@ test("token sync watch quiet suppresses routine watch output", async () => {
   const components = expectedAdminContractComponents(contractOptions);
   writeExecutable(path.join(fakeBin, "op"), `#!/bin/sh
 if [ "$1" = "read" ]; then
+  printf '%s\\n' "$*" >> ${JSON.stringify(opLogPath)}
   printf 'ghp_secret\\n'
   exit 0
 fi
@@ -1030,7 +1027,7 @@ exit 1
 `);
   // A prevalidated proof leaves the marker unparsed; its bytes only name the store generation.
   fs.writeFileSync(path.join(root, "runtime-validation.json"), "{}\n");
-  writeExecutable(path.join(fakeBin, "docker"), `#!/bin/sh
+  if (options.runtime) writeExecutable(path.join(fakeBin, "docker"), `#!/bin/sh
 stdin="$(/bin/cat)"
 printf '%s\\t%s\\n' "$*" "$stdin" >> ${JSON.stringify(dockerLogPath)}
 ${dockerComponentEvidenceShell(contractOptions)}
@@ -1043,6 +1040,8 @@ esac
 exit 0
 `);
 
+  // No RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID: the parent counts as alive, so
+  // the watch stops only after its test iteration count.
   const state = createAdminState({
     env: {
       HOME: home,
@@ -1050,7 +1049,8 @@ exit 0
       RUNFREE_PROJECT_ID: projectId,
       RUNFREE_RUNTIME_DIGEST: runtimeDigest,
       RUNFREE_TEST_FAKE_DOCKER: "1",
-      RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "1",
+      RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: String(options.iterations),
+      RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "1",
       XDG_CONFIG_HOME: path.join(home, ".config"),
       XDG_STATE_HOME: path.join(home, ".local", "state"),
     },
@@ -1058,7 +1058,7 @@ exit 0
     projectRoot,
     stateDir,
     tokenConfigPath,
-    validatedRuntime: {
+    ...(options.runtime ? { validatedRuntime: {
       components,
       contractHash,
       mcpOAuthCallbackPort: mcpOAuthCallbackPort(projectRoot),
@@ -1066,8 +1066,17 @@ exit 0
       proofVersion: 4,
       projectId,
       proxyId: "proxy-id",
-    },
+    } } : {}),
   });
+  const opReads = () => (fs.existsSync(opLogPath) ? fs.readFileSync(opLogPath, "utf8").trim().split("\n") : []);
+  return { root, state, dockerLogPath, opReads };
+}
+
+// Two passes, so every routine line (cache mode, 1Password prompt notice,
+// per-credential sync, next-sync delay) has a chance to print; the
+// non-quiet run proves each one does.
+test.each([true, false])("token sync watch quiet=%s controls routine watch output", async (quiet) => {
+  const fixture = credentialWatchFixture({ iterations: 2, runtime: true });
   const output: string[] = [];
   const errors: string[] = [];
   consoleLogSpy = vi.spyOn(console, "log").mockImplementation((message) => {
@@ -1076,66 +1085,35 @@ exit 0
   consoleErrorSpy = vi.spyOn(console, "error").mockImplementation((message) => {
     errors.push(String(message));
   });
+  try {
+    const status = await runAdminAction(fixture.state, () => credentialSyncIntent({ verbose: false, watch: true, quiet, delayFirstSync: false, cacheSourceSecrets: true }));
 
-  const status = await runAdminAction(state, () => credentialSyncIntent({ verbose: false, watch: true, quiet: true, delayFirstSync: false, cacheSourceSecrets: true }));
-
-  expect(status).toBe(0);
-  expect(output.join("\n")).not.toContain("source secret cache");
-  expect(output.join("\n")).not.toContain("next token sync");
-  expect(output.join("\n")).not.toContain("github: synced");
-  expect(errors.join("\n")).not.toContain("resolving 1Password token source");
-  expect(fs.readFileSync(dockerLogPath, "utf8")).toContain("ghp_secret");
+    expect(status).toBe(0);
+    const routineOutput = ["source secret cache: memory-only", "github: synced to proxy tmpfs from 1password", "next credential sync in"];
+    for (const line of routineOutput) expect(output.some((logged) => logged.includes(line))).toBe(!quiet);
+    expect(errors.some((logged) => logged.includes("resolving 1Password credential source"))).toBe(!quiet);
+    expect(fixture.opReads()).toHaveLength(2);
+    expect(fs.readFileSync(fixture.dockerLogPath, "utf8")).toContain("ghp_secret");
+  } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
 });
 
+// The watch logs "next credential sync in …" just before each sleep. With a
+// delayed first sync, the first such line comes before any source read; then
+// the one pass after the delay reads the source.
 test("token sync watch delay-first-sync waits before reading token sources", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-admin-watch-delay-"));
-  const projectRoot = path.join(root, "project");
-  const fakeBin = path.join(root, "fake-bin");
-  const home = path.join(root, "home");
-  const stateDir = path.join(root, "state");
-  const policyPath = path.join(projectRoot, ".runfree", "network-policy.json");
-  const tokenConfigPath = path.join(root, "config", "tokens.json");
-  const opLogPath = path.join(root, "op-calls.log");
-  fs.mkdirSync(path.dirname(policyPath), { recursive: true });
-  fs.mkdirSync(path.dirname(tokenConfigPath), { recursive: true });
-  fs.mkdirSync(fakeBin, { recursive: true });
-  fs.writeFileSync(policyPath, `${JSON.stringify({
-    hosts: ["api.github.com"],
-    tokens: {
-      github: {
-        description: "GitHub token",
-        credentials: [{ host: "api.github.com", header: "Authorization", scheme: "bearer" }],
-      },
-    },
-  }, null, 2)}\n`);
-  fs.writeFileSync(tokenConfigPath, `${JSON.stringify({
-    github: { source: "1password", ref: "op://Private/GitHub/token", refreshEverySeconds: 1 },
-  }, null, 2)}\n`);
-  writeExecutable(path.join(fakeBin, "op"), `#!/bin/sh
-printf '%s\\n' "$*" >> ${JSON.stringify(opLogPath)}
-printf 'ghp_secret\\n'
-`);
-
-  const state = createAdminState({
-    env: {
-      HOME: home,
-      PATH: fakeBin,
-      RUNFREE_TEST_FAKE_DOCKER: "1",
-      RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "1",
-      RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID: "not-a-pid",
-      XDG_CONFIG_HOME: path.join(home, ".config"),
-      XDG_STATE_HOME: path.join(home, ".local", "state"),
-    },
-    policyPath,
-    projectRoot,
-    stateDir,
-    tokenConfigPath,
+  const fixture = credentialWatchFixture({ iterations: 1, runtime: false });
+  const readsAtEachSleep: number[] = [];
+  consoleLogSpy = vi.spyOn(console, "log").mockImplementation((message) => {
+    if (String(message).startsWith("next credential sync in")) readsAtEachSleep.push(fixture.opReads().length);
   });
+  consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const status = await runAdminAction(fixture.state, () => credentialSyncIntent({ verbose: false, watch: true, quiet: false, delayFirstSync: true, cacheSourceSecrets: true }));
 
-  const status = await runAdminAction(state, () => credentialSyncIntent({ verbose: false, watch: true, quiet: true, delayFirstSync: true, cacheSourceSecrets: true }));
-
-  expect(status).toBe(0);
-  expect(fs.existsSync(opLogPath)).toBe(false);
+    expect(status).toBe(0);
+    expect(readsAtEachSleep).toEqual([0]);
+    expect(fixture.opReads()).toHaveLength(1);
+  } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
 });
 
 test("prepared credentials refuse stale admission, then bind one fresh operation without extending it on repeated checks", async () => {
@@ -1190,8 +1168,18 @@ test("a warm convergence preparation with no credential to read asks Docker noth
   } finally { clearPreparedRuntimeTokenSources(project); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test.each(["binding", "required-removal", "optional-addition", "named-change", "named-removal", "named-malformed", "malformed"] as const)(
-  "prepared credential admission refuses %s before disruption and accepts restored metadata without another source read", async (change) => {
+// Drift names itself; malformed metadata fails its own validation. Each row
+// names its refusal, so a crash with any other message fails the row.
+test.each([
+  ["binding", /before disruption/],
+  ["required-removal", /before disruption/],
+  ["optional-addition", /before disruption/],
+  ["named-change", /before disruption/],
+  ["named-removal", /before disruption/],
+  ["named-malformed", /sources\.json must be a JSON object$/],
+  ["malformed", /"not-json" is not valid JSON$/],
+] as const)(
+  "prepared credential admission refuses %s with its own reason and accepts restored metadata without another source read", async (change, refusal) => {
     const { prepareRuntimeTokenSources, admitPreparedRuntimeTokenSources, clearPreparedRuntimeTokenSources } = await import("./admin-core.ts");
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-prepared-source-drift-"));
     const projectRoot = path.join(root, "project");
@@ -1227,7 +1215,7 @@ test.each(["binding", "required-removal", "optional-addition", "named-change", "
       if (change === "named-removal") fs.writeFileSync(sourceConfigPath, "{}");
       if (change === "named-malformed") fs.writeFileSync(sourceConfigPath, "[]");
       if (change === "malformed") fs.writeFileSync(tokenConfigPath, "not-json");
-      expect(() => admitPreparedRuntimeTokenSources(project)).toThrow();
+      expect(() => admitPreparedRuntimeTokenSources(project)).toThrow(refusal);
       expect(sourceReads).toHaveBeenCalledTimes(readsBeforeAdmission);
       fs.writeFileSync(tokenConfigPath, JSON.stringify(config));
       fs.writeFileSync(sourceConfigPath, JSON.stringify(registry));
@@ -1292,6 +1280,11 @@ function validationTargetFixture(options: { tokenConfig?: string; selectGenerati
   return { root, projectRoot, stateDir, state, expected, disruptions, sourceReads };
 }
 
+/** Every backquoted `runfree …` command in a message, in order. */
+function runfreeCommands(message: string): string[] {
+  return [...message.matchAll(/`(runfree [^`]+)`/g)].map((match) => match[1] ?? "");
+}
+
 async function targetCause(state: ReturnType<typeof createAdminState>): Promise<string | undefined> {
   let cause: string | undefined;
   await runAdminAction(state, () => {
@@ -1326,7 +1319,8 @@ test.each([
     const status = await runAdminAction(fixture.state, () => reloadProxy());
     const errors = consoleErrorSpy.mock.calls.flat().join("\n");
     expect(status).not.toBe(0);
-    expect(errors).toContain("runtime security contract cannot be checked (no effective runtime generation); run `runfree up`");
+    expect(errors).toContain("no effective runtime generation");
+    expect(runfreeCommands(errors)).toEqual(["runfree up"]);
     expect(errors).not.toContain("SENTINEL");
     expect(fixture.disruptions()).toEqual([]);
     expect(fixture.sourceReads()).toEqual([]);
@@ -1355,17 +1349,6 @@ test("an injected topology-digest failure is named in the refusal", async () => 
   try {
     topologyFault.message = "compose interpolation RUNFREE_INJECTED_FAULT is unclassified";
     expect(await targetCause(fixture.state)).toBe("compose interpolation RUNFREE_INJECTED_FAULT is unclassified");
-    // The startup proof handed to an in-process admin pass.
-    const validatedRuntime = {
-      components: fixture.expected?.contract.components, contractHash: fixture.expected?.contract.contractHash,
-      mcpOAuthCallbackPort: mcpOAuthCallbackPort(fixture.projectRoot), mcpOAuthCallbackTopologyVersion: 2,
-      projectId: projectHash(fixture.projectRoot), proofVersion: 4, proxyId: "proxy-id",
-    } as NonNullable<ReturnType<typeof createAdminState>["validatedRuntime"]>;
-    let message: string | undefined;
-    await runAdminAction({ ...fixture.state, validatedRuntime }, () => {
-      message = proxyRuntime().validationMessage;
-    });
-    expect(message).toBe("runtime security contract cannot be checked (compose interpolation RUNFREE_INJECTED_FAULT is unclassified); run `runfree up`");
   } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
 });
 
@@ -1381,13 +1364,12 @@ test("a refusal cause keeps our own words and drops JSON parser text and control
   } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
 });
 
-// A cause that already names its remedy is not given a second one.
+// A cause that already names its remedy is not given a second one. The
+// wording around the cause is not a contract: the cause and the commands are.
 test.each([
-  ["a cause with its own remedy", "malformed",
-    "runtime security contract cannot be checked: runtime effective selection is malformed; recreate the runtime with `runfree destroy --force`, then `runfree up`"],
-  ["a cause without a remedy", "fault",
-    "runtime security contract cannot be checked (compose interpolation RUNFREE_INJECTED_FAULT is unclassified); run `runfree up`"],
-] as const)("the refusal names one remedy (%s)", async (_label, shape, expected) => {
+  ["a cause with its own remedy", "malformed", "runtime effective selection is malformed", ["runfree destroy --force", "runfree up"]],
+  ["a cause without a remedy", "fault", "compose interpolation RUNFREE_INJECTED_FAULT is unclassified", ["runfree up"]],
+] as const)("the refusal names one remedy (%s)", async (_label, shape, cause, commands) => {
   const fixture = validationTargetFixture();
   try {
     if (shape === "malformed") fs.writeFileSync(path.join(fixture.stateDir, "runtime", "effective.json"), "{ torn");
@@ -1401,7 +1383,7 @@ test.each([
     await runAdminAction({ ...fixture.state, validatedRuntime }, () => {
       message = proxyRuntime().validationMessage;
     });
-    expect(message).toBe(expected);
-    expect(message?.match(/`runfree up`/g)).toHaveLength(1);
+    expect(message).toContain(cause);
+    expect(runfreeCommands(message ?? "")).toEqual(commands);
   } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
 });

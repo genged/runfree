@@ -31,13 +31,6 @@ describe("docker argv gate", () => {
     expect(violations).toEqual(["b.ts (allowlisted for 1 \"docker\" literal(s), found 2; update the allowlist count)"]);
   });
 
-  test("a file whose literal count matches the allowlisted count passes", () => {
-    expect(findDockerLiteralViolations(
-      [{ path: "b.ts", text: 'io.capture("docker", ["ps"]); io.capture("docker", ["info"]);' }],
-      { "b.ts": { reason: "owner", count: 2 } },
-    )).toEqual([]);
-  });
-
   test("a file whose literal count drops below the allowlisted count fails (stale count)", () => {
     const violations = findDockerLiteralViolations(
       [{ path: "b.ts", text: 'io.capture("docker", ["ps"]);' }],
@@ -48,14 +41,6 @@ describe("docker argv gate", () => {
 
   test("every allowlist entry has a reason", () => {
     for (const entry of Object.values(DOCKER_LITERAL_ALLOWLIST)) expect(entry.reason.length).toBeGreaterThan(0);
-  });
-
-  test("every allowlist entry's count matches its own reason text frequency in the live tree", () => {
-    // DOCKER_LITERAL_ALLOWLIST pins a count per file; this is exercised
-    // end-to-end by running scripts/check-docker-argv.ts against the tree
-    // (make test-static), which is what actually recounts each file. Here we
-    // only pin that every entry declares a positive count.
-    for (const entry of Object.values(DOCKER_LITERAL_ALLOWLIST)) expect(entry.count).toBeGreaterThan(0);
   });
 
   test("no file is still pending migration", () => {

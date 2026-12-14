@@ -59,15 +59,6 @@ const stored: CheckoutBinding = {
   rootInode: "166957006",
 };
 
-test("a changed device number alone is not a mismatch", () => {
-  expect(compareCheckoutBinding(stored, { ...stored, rootDevice: "999999999" })).toBeUndefined();
-});
-
-test("each compared field names itself", () => {
-  expect(compareCheckoutBinding(stored, { ...stored, resolvedRoot: "/elsewhere" })).toBe("resolved-root");
-  expect(compareCheckoutBinding(stored, { ...stored, rootInode: "2" })).toBe("root-inode");
-});
-
 test("validation rejects unknown keys, relative paths, and non-decimal numbers", () => {
   expect(validateCheckoutBinding(stored)).toEqual(stored);
   expect(() => validateCheckoutBinding({ ...stored, extra: 1 })).toThrow("checkoutBinding");

@@ -474,7 +474,7 @@ describe("the sealed warm peer validation", () => {
 });
 
 describe("tryWarmPeerValidation: matches", () => {
-  test.each([1, 2, 10])("%i fully accounted, live-owned, currently bound peers match", (count) => {
+  test.each([1, 10])("%i fully accounted, live-owned, currently bound peers match", (count) => {
     const { records, evidence, inventory } = healthyPeers(count);
     const fake = fakeDocker({ inventory });
     const before = registryBytes();

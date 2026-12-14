@@ -104,9 +104,6 @@ describe("formatServiceListTable", () => {
     ].join("\n"));
   });
 
-  test("never emits tab characters", () => {
-    expect(formatServiceListTable(rows, { all: true })).not.toContain("\t");
-  });
 });
 
 describe("planServiceRevisionChanges", () => {

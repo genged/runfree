@@ -309,6 +309,32 @@ describe("runtime generation v2 digest contracts", () => {
   });
 });
 
+// Records which paths `fsyncSync` was called on, by mapping each descriptor
+// back to the path `openSync` opened it from, so a test can require the
+// parent-directory fsync rather than any fsync.
+function fsyncedPaths(run: () => void): string[] {
+  const opened = new Map<number, string>();
+  const synced: string[] = [];
+  const originalOpen = fs.openSync.bind(fs);
+  const originalFsync = fs.fsyncSync.bind(fs);
+  const openSpy = vi.spyOn(fs, "openSync").mockImplementation(((target: fs.PathLike, ...rest: unknown[]) => {
+    const descriptor = (originalOpen as (...args: unknown[]) => number)(target, ...rest);
+    opened.set(descriptor, String(target));
+    return descriptor;
+  }) as typeof fs.openSync);
+  const fsyncSpy = vi.spyOn(fs, "fsyncSync").mockImplementation((descriptor: number) => {
+    synced.push(opened.get(descriptor) ?? `fd:${descriptor}`);
+    originalFsync(descriptor);
+  });
+  try {
+    run();
+  } finally {
+    fsyncSpy.mockRestore();
+    openSpy.mockRestore();
+  }
+  return synced;
+}
+
 describe("v2 control-plane materialization and selection", () => {
   test("publishes immutable state and selects exact validated Docker evidence", () => {
     const stateDir = temporaryState();
@@ -332,7 +358,6 @@ describe("v2 control-plane materialization and selection", () => {
       manifest.controlPlaneMaterializationDigest,
     )).mode & 0o777).toBe(0o600);
     expect(fs.statSync(controlPlaneEffectiveSelectionPathV2(stateDir)).mode & 0o777).toBe(0o600);
-    expect(parseEffectiveControlPlaneSelectionV2(selection(desired))).toEqual(selection(desired));
   });
 
   test("re-fsyncs parents when an immutable materialization already exists", () => {
@@ -340,13 +365,11 @@ describe("v2 control-plane materialization and selection", () => {
     const manifest = materialization();
     publishControlPlaneMaterializationV2(stateDir, manifest);
 
-    const fsyncSpy = vi.spyOn(fs, "fsyncSync");
-    try {
-      publishControlPlaneMaterializationV2(stateDir, manifest);
-      expect(fsyncSpy).toHaveBeenCalled();
-    } finally {
-      fsyncSpy.mockRestore();
-    }
+    const manifestPath = controlPlaneMaterializationManifestPathV2(stateDir, manifest.controlPlaneMaterializationDigest);
+    const synced = fsyncedPaths(() => publishControlPlaneMaterializationV2(stateDir, manifest));
+    // The ancestor chain is fsynced on the way in; the manifest's own parent
+    // directory is fsynced only by the already-exists branch.
+    expect(synced).toContain(path.dirname(manifestPath));
   });
 
   test("clears only the effective live-container selection", () => {
@@ -370,7 +393,6 @@ describe("v2 control-plane materialization and selection", () => {
     selectEffectiveControlPlaneV2(stateDir, selection(desired));
     const selectionPath = controlPlaneEffectiveSelectionPathV2(stateDir);
 
-    const originalFsync = fs.fsyncSync.bind(fs);
     const firstFsync = vi.spyOn(fs, "fsyncSync").mockImplementationOnce(() => {
       throw new Error("simulated selection directory fsync failure");
     });
@@ -381,13 +403,7 @@ describe("v2 control-plane materialization and selection", () => {
     }
     expect(fs.existsSync(selectionPath)).toBe(false);
 
-    const retryFsync = vi.spyOn(fs, "fsyncSync").mockImplementation(originalFsync);
-    try {
-      clearEffectiveControlPlaneV2(stateDir);
-      expect(retryFsync).toHaveBeenCalled();
-    } finally {
-      retryFsync.mockRestore();
-    }
+    expect(fsyncedPaths(() => clearEffectiveControlPlaneV2(stateDir))).toEqual([path.dirname(selectionPath)]);
   });
 
   test("requires a full immutable proxy image ID in materialization and effective selection", () => {
@@ -449,7 +465,6 @@ describe("v2 control-plane materialization and selection", () => {
   });
 
   test("records the admission source as a required exact-value field", () => {
-    const stateDir = temporaryState();
     const desired = target();
     const flagged = createControlPlaneMaterializationManifestV2({
       projectId: PROJECT_ID,
@@ -461,10 +476,6 @@ describe("v2 control-plane materialization and selection", () => {
       sessionAdmissionSource: "files",
     });
 
-    expect(flagged.sessionAdmissionSource).toBe("files");
-    publishControlPlaneMaterializationV2(stateDir, flagged);
-    expect(readControlPlaneMaterializationV2(stateDir, flagged.controlPlaneMaterializationDigest))
-      .toEqual(flagged);
     // Only the one literal the host can mint parses; anything else — a
     // pre-cutover manifest with no key included — is refused rather than read
     // as "not files".
@@ -672,8 +683,6 @@ describe("v2 session-agent materialization and desired selection", () => {
     publishSessionAgentMaterializationV2(stateDir, manifest, SESSION_TEMPLATE_ARTIFACT);
     selectDesiredSessionAgentV2(stateDir, desired);
 
-    expect(parseSessionAgentMaterializationManifestV2(manifest)).toEqual(manifest);
-    expect(parseSessionAgentDesiredSelectionV2(desired)).toEqual(desired);
     expect(readSessionAgentMaterializationV2(stateDir, manifest.sessionAgentMaterializationDigest)).toEqual(manifest);
     expect(readDesiredSessionAgentV2(stateDir)).toEqual({ manifest, selection: desired });
     const manifestPath = sessionAgentMaterializationManifestPathV2(
@@ -712,10 +721,6 @@ describe("v2 session-agent materialization and desired selection", () => {
     expect(readDesiredSessionAgentV2(stateDir)?.manifest).toEqual(rebuilt);
     expect(readSessionAgentMaterializationV2(stateDir, first.sessionAgentMaterializationDigest)).toEqual(first);
     expect(readSessionAgentMaterializationV2(stateDir, rebuilt.sessionAgentMaterializationDigest)).toEqual(rebuilt);
-    expect(fs.existsSync(sessionAgentMaterializationManifestPathV2(
-      stateDir,
-      first.sessionAgentMaterializationDigest,
-    ))).toBe(true);
   });
 
   test("binds only selected-image identity and never infers the selected image kind", () => {

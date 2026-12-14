@@ -390,6 +390,22 @@ launchctl kickstart gui/$(id -u)/com.example.runfree-nightly
 Docker Desktop must be running. Give the prompt file an absolute path, because
 launchd does not start the job in your project folder.
 
+**Start nothing that the agent can change.** The agent can write the project
+folder, so a file there can be changed by one run before the next run
+starts. A scheduler runs on the host, outside the sandbox, and Runfree cannot
+check what it starts. These rules apply to every scheduler (launchd, a
+systemd timer, or a wrapper script):
+
+- Give the absolute path of the installed `runfree` binary. Do not run it
+  through a shell such as `zsh -lc`, which finds the binary on your login
+  `PATH`.
+- Set `PATH` in the job to system and package-manager folders only. Do not
+  include `.`, a relative folder, or a folder in the project.
+- Do not make the project folder the working folder of the job. Use
+  `--workspace` to select the project.
+- Keep the prompt file outside the project, or a run can change the prompt
+  of later runs.
+
 ## Network Policy
 
 Runfree policy is exact-host based. There are no wildcard hosts.
@@ -945,6 +961,13 @@ For a `jwt` or `google-service-account` source, `held value: expired at
 when it clears, not on every retry. The watcher that a session starts also
 logs one line when it starts and one when it stops, with the reason it
 stopped. Apart from those two lines, it logs only problems.
+
+The watcher that an interactive session starts reads 1Password through the
+desktop app in the session's terminal. 1Password ties an app approval to the
+terminal, so these reads use the approval you gave at launch. 1Password asks
+again only after its own limits: 10 minutes without a read, or 12 hours. The
+watcher starts every other source without the terminal, so no source can
+prompt in the agent's screen.
 
 The CLI selects a destination by host and header only. When a credential
 already has a destination on that host and header with a different scope

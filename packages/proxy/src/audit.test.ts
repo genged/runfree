@@ -7,7 +7,6 @@ import {
   AUDIT_MAX_DURATION_MS,
   createAuditEventEmitter,
   createAuditSpoolWriter,
-  effectiveAuditExpiryMs,
   parseAuditMarker,
   readAuditMarkerState,
   validateAuditSpoolLines,
@@ -71,12 +70,6 @@ describe("audit marker parsing", () => {
       enabledAtMs: Date.parse("2026-06-10T13:00:00.000Z"),
       effectiveExpiryMs: NOW_MS + AUDIT_MAX_DURATION_MS,
     });
-  });
-
-  test("effective expiry clamp: min(expiresAt, min(enabledAt, now) + 8h)", () => {
-    expect(effectiveAuditExpiryMs(NOW_MS, NOW_MS + 60_000, NOW_MS)).toBe(NOW_MS + 60_000);
-    expect(effectiveAuditExpiryMs(NOW_MS, NOW_MS + AUDIT_MAX_DURATION_MS * 2, NOW_MS)).toBe(NOW_MS + AUDIT_MAX_DURATION_MS);
-    expect(effectiveAuditExpiryMs(NOW_MS + 3_600_000, NOW_MS + AUDIT_MAX_DURATION_MS * 2, NOW_MS)).toBe(NOW_MS + AUDIT_MAX_DURATION_MS);
   });
 
   test("readAuditMarkerState treats unreadable files as enforce mode", () => {

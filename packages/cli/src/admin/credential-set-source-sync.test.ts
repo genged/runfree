@@ -88,3 +88,13 @@ test("a ready proxy reports the sync done", async () => {
   expect(logs.some((line) => line.startsWith("  check: "))).toBe(false);
   expect(process.exitCode).toBeUndefined();
 });
+
+test("a kept last-good value reports the sync stale without failing the command", async () => {
+  state.sync = () => ({ failed: [], stale: ["gemini"], failedMessages: {}, runtimeState: "ready", receipts: [], changed: false, unprepared: [] });
+
+  await credentialSetSourceIntent(input);
+
+  expect(logs).toContain("proxy sync: stale (gemini kept the last-good proxy value; the watcher retries)");
+  expect(logs).not.toContain("proxy sync: done");
+  expect(process.exitCode).toBeUndefined();
+});

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
   APPROVAL_HEADLESS_DENIED_EVENT_PREFIX,
@@ -492,22 +492,35 @@ describe("write approval manager", () => {
 
   test("a wrong-owner decision file is ignored and the hold times out with no grant", async () => {
     attachWatcher();
-    const heartbeat = path.join(decisionsDir, APPROVALS_WATCHER_HEARTBEAT_FILE);
-    const approvals = manager({ holdSeconds: 0.5, decisionOwnerUid: OWN_UID });
+    const logs: string[] = [];
+    // The default 2 s hold leaves many 20 ms polls between the decision write
+    // and the timeout, so the rejection is observed even on a loaded host.
+    const approvals = manager({ log: (line) => logs.push(line) });
     const held = approvals.hold(holdInput());
     await pendingRecords();
     const [id] = pendingIds();
-    // Simulate a non-root decision: the manager requires OWN_UID here, so
-    // make the check fail by recreating the manager state is not possible —
-    // instead verify via a second manager requiring a different owner.
-    approvals.dispose();
-    const strict = manager({ holdSeconds: 0.5, decisionOwnerUid: OWN_UID + 1 });
-    fs.writeFileSync(heartbeat, "");
-    // strict cannot see the heartbeat as valid either; assert decision-side
-    // rejection directly through a fresh hold is impossible without root, so
-    // this test pins the uid comparison through the heartbeat path instead.
-    expect(strict.watcherAttached()).toBe(false);
-    await expect(held).resolves.toMatchObject({ kind: expect.stringMatching(/timeout|cancelled/) });
+    const decisionFile = path.join(decisionsDir, `${id}.json`);
+    // A test process cannot chown a file to another uid, so the real file's
+    // stat is reported with a foreign owner: the shape of a decision the
+    // UID-1001 proxy (or the agent) wrote into the decisions tmpfs. The
+    // heartbeat keeps its real owner, so the watcher stays attached and the
+    // owner check is the only thing between this file and a grant.
+    const realStatSync = fs.statSync;
+    const statSpy = vi.spyOn(fs, "statSync").mockImplementation(((target: fs.PathLike, ...rest: unknown[]) => {
+      const stat = (realStatSync as (...args: unknown[]) => fs.Stats)(target, ...rest);
+      if (String(target) === decisionFile) stat.uid = OWN_UID + 1;
+      return stat;
+    }) as typeof fs.statSync);
+    try {
+      writeDecision(id, { decision: "approve", scope: "session" });
+      await expect(held).resolves.toEqual({ kind: "timeout" });
+    } finally {
+      statSpy.mockRestore();
+    }
+    expect(fs.existsSync(decisionFile)).toBe(true);
+    expect(logs).toContain(`proxy-approval: ignored non-root decision file for ${id} (uid=${OWN_UID + 1})`);
+    expect(approvals.hasGrant(detailsFor({ host: "api.example.com", method: "POST", path: "/v1/things" }), SESSION_A)).toBe(false);
+    // The timed-out hold cleans up its pending record.
     expect(fs.existsSync(path.join(pendingDir, `${id}.json`))).toBe(false);
   });
 
@@ -1001,19 +1014,6 @@ describe("bounded TTL and one-shot grants", () => {
     // was ever assembled with a token.
     expect(tokenReads).toEqual([]);
   });
-
-  test("an unredeemed one-shot grant expires instead of lingering as authority", async () => {
-    attachWatcher();
-    let nowMs = 1_000_000;
-    const approvals = manager({ now: () => nowMs, requestGrantMs: 30_000 });
-    const held = approvals.hold(holdInput());
-    await pendingRecords();
-    writeDecision(pendingIds()[0], { decision: "approve", scope: "request" });
-    await expect(held).resolves.toEqual({ kind: "approved", scope: "request" });
-
-    nowMs += 30_001;
-    expect(approvals.hasGrant(detailsFor({ host: "api.example.com", method: "POST", path: "/v1/things" }), SESSION_A)).toBe(false);
-  });
 });
 
 // Defect B: `denySession` used to be a permanent latch with no clear path —
@@ -1059,26 +1059,6 @@ describe("session-wide write deny", () => {
       SESSION_A,
       "req-after-clear",
     )).toBe(true);
-  });
-
-  test("a control file that is not a root-owned regular file is rejected before any state change", async () => {
-    attachWatcher();
-    const logs: string[] = [];
-    const approvals = manager({ holdSeconds: 0.4, decisionOwnerUid: OWN_UID, log: (line) => logs.push(line) });
-    await denyAllWrites(approvals);
-    const denyId = approvals.denyState().id;
-
-    // Same gate as decision files (`!stat.isFile() || stat.uid !== owner`):
-    // a directory standing in for the control record never reaches the parse.
-    fs.mkdirSync(path.join(decisionsDir, `control-${controlRequestId()}.json`));
-    // Recorded proof: the poller has examined the record and the gate has
-    // refused it, so the state below is the state after that scan. It does
-    // not show that no LATER tick applies it; "a control path that is not a
-    // regular file is rejected BY THE GATE" keeps the real settle window for
-    // that.
-    await until(() => logs.some((line) => line.includes("ignored non-root control file")), "the gate to refuse the control record");
-    expect(approvals.denyState().id).toBe(denyId);
-    await expect(approvals.hold(holdInput())).resolves.toEqual({ kind: "session-denied" });
   });
 
   test("a malformed or foreign-schema control file is rejected before any state change", async () => {

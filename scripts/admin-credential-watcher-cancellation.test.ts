@@ -30,6 +30,8 @@ import {
   runAdmin,
   writeTokenConfig,
   readTokenStatus,
+  unstampWatchLine,
+  WATCH_LOG_STAMP,
   adminStateDir,
   adminProjectInfoForTokenSync,
   selectEffectiveControlsFromProjectPolicy,
@@ -767,9 +769,14 @@ describe("credential watcher cancellation (F08)", () => {
   }, 60_000);
 
   // The session's watcher writes its stderr here (`--quiet`).
-  function watcherLogLines(): string[] {
+  function rawWatcherLogLines(): string[] {
     const logPath = path.join(adminProjectInfoForTokenSync().paths.stateDir, "token-auto-refresh.log");
     return fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8").split("\n").filter(Boolean) : [];
+  }
+
+  // The log lines without their timestamps.
+  function watcherLogLines(): string[] {
+    return rawWatcherLogLines().map(unstampWatchLine);
   }
 
   // A watcher that never ran a pass left an empty log. A quiet watch logs
@@ -791,6 +798,8 @@ describe("credential watcher cancellation (F08)", () => {
         `credential sync watch started (pid ${parent.watcherPid}, parent ${parentPid})`,
         "credential sync watch stopped: finished",
       ]);
+      // The log file is not a terminal, so every line carries its time.
+      for (const line of rawWatcherLogLines()) expect(line).toMatch(WATCH_LOG_STAMP);
     }, 60_000);
   }
 
@@ -837,8 +846,11 @@ describe("credential watcher cancellation (F08)", () => {
     const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
     const read = await waitForProviderStart(op, parent.watcherPid, "read", "GitHub");
     // The parent stays alive and keeps the pipe open (a host shutdown or a
-    // user signalling the group).
-    process.kill(-parent.watcherPid, "SIGTERM");
+    // user signalling the session's group). The watcher shares its parent's
+    // group, so the signal reaches the provider and the watcher together; the
+    // provider gets it first, the harder order.
+    process.kill(read.pid, "SIGTERM");
+    process.kill(parent.watcherPid, "SIGTERM");
     const cleanup = await settleAfterCancellation(parent.watcherPid, [read.pid]);
     parent.send("exit");
 

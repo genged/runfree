@@ -31,7 +31,6 @@ import {
   selectDesiredSessionAgentV2,
 } from "./component-state-v2.ts";
 import { observeDenyByDefaultViaFirewallV1 } from "./control-plane-deny-proof.ts";
-import { helperMarkerPath, markHelperRunPending } from "./ephemeral-helper-residue.ts";
 import { proveAndSelectEffectiveControlPlaneV2 } from "./control-plane-effective-proof.ts";
 import { proxyNftablesTableJson } from "../proxy-nftables-proof.fixture.ts";
 import { validateRuntimeSecurityContractEvidence } from "./security-contract.ts";
@@ -460,7 +459,6 @@ const HELPER_ID = "4".repeat(64);
 
 test("reload-policy restore refuses an unconfirmed helper sweep before validating", async () => {
   const fixture = restoreFixture();
-  markHelperRunPending(stateDir, { wallClockMs: () => Date.parse("2026-01-01T00:00:00.000Z") });
   const containment = vi.fn(() => ({ status: 1, stdout: "", stderr: "Cannot connect to the Docker daemon" }));
   const before = vi.mocked(fixture.io.capture).mock.calls.length;
 
@@ -469,12 +467,10 @@ test("reload-policy restore refuses an unconfirmed helper sweep before validatin
     containmentIO: { capture: containment } as unknown as RuntimeIO,
   })).rejects.toThrow(/runfree destroy --force/u);
   expect(vi.mocked(fixture.io.capture).mock.calls.length).toBe(before);
-  expect(fs.existsSync(helperMarkerPath(stateDir))).toBe(true);
 });
 
 test("reload-policy restore sweeps helper residue through the containment IO before validating", async () => {
   const fixture = restoreFixture();
-  markHelperRunPending(stateDir, { wallClockMs: () => Date.parse("2026-01-01T00:00:00.000Z") });
   let present = true;
   const containment = vi.fn((_command: string, args: string[]) => {
     if (args[0] === "container" && args[1] === "rm") present = false;
@@ -489,7 +485,6 @@ test("reload-policy restore sweeps helper residue through the containment IO bef
   }).catch(() => undefined);
   expect(containment.mock.calls.map(([, args]) => args[0])).toEqual(["ps", "container", "ps"]);
   expect(containment.mock.calls[1][1]).toEqual(["container", "rm", "--force", HELPER_ID]);
-  expect(fs.existsSync(helperMarkerPath(stateDir))).toBe(false);
 });
 
 test("reload-policy restore without validation refuses without the containment IO", async () => {

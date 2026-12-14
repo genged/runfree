@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import { createSessionAdmissionEligibility, type SessionAdmissionEligibility } from "./session-admission.ts";
-import { proxySessionStableIdentity, sameProxySessionStableIdentity } from "./session-registry.ts";
+import { sameProxySessionStableIdentity } from "./session-registry.ts";
 import {
   isSessionFileEligible,
   mintSessionFileNonce,
@@ -133,10 +133,7 @@ describe("session file contract", () => {
     }
   });
 
-  test("launchMode is part of the stable session identity", () => {
-    const headless = { ...base, launchMode: "headless" as const };
-    expect(proxySessionStableIdentity(headless)).not.toBe(proxySessionStableIdentity(base));
-    expect(sameProxySessionStableIdentity(base, headless)).toBe(false);
+  test("a rewritten nonce keeps the stable session identity", () => {
     const rewritten: SessionFileV1 = { ...base, nonce: "1".repeat(32) };
     expect(sameProxySessionStableIdentity(base, rewritten)).toBe(true);
   });

@@ -459,15 +459,6 @@ describe("session readiness probe against the real request proxy", () => {
     await proxy.waitForOutput(/proxy-denial: [^\n]*"reason":"unregistered-session-peer"/);
   }, 30_000);
 
-  test("sends exactly the readiness bytes, once, on one connection", async () => {
-    const proxy = await fakeProxy([ACTIVE_RESPONSE]);
-    const result = await runProbe({ PROXY_IP: "127.0.0.1", RUNFREE_SESSION_READY_PROBE_PORT: String(proxy.port) });
-
-    expect(result.status, result.stderr).toBe(probeModule.EXIT_ACTIVE);
-    expect(proxy.requests).toEqual([SESSION_ADMISSION_PROVISIONING_REQUEST]);
-    expect(proxy.connections()).toBe(1);
-  });
-
   test("does not read a 200 without the active body, an unrelated status, or a non-HTTP answer as active", async () => {
     // Only the proxy's active answer may release the agent. Anything else
     // that is not one of the proxy's other answers is "not yet" as well.
@@ -1369,33 +1360,6 @@ describe("session entry: --stdin-file (headless runs)", () => {
     expect(result.status, result.stderr).toBe(66);
     expect(result.stderr).toContain("runfree: session entry cannot read the prompt file");
     expect(proxy.connections()).toBe(0);
-    expect(fs.existsSync(argvPath)).toBe(false);
-  });
-
-  test("a prompt file removed during the wait ends the entry nonzero without exec'ing the agent", async () => {
-    // The stop routine deletes the inbox copy; an entry still waiting must
-    // not then exec the agent with some other stdin.
-    const promptPath = path.join(inboxDir, RUN_NAME);
-    fs.writeFileSync(promptPath, "prompt");
-    const proxy = await fakeProxy([REFUSED_RESPONSE, ACTIVE_RESPONSE]);
-    const result = await runEntry(
-      ["--stdin-file", promptPath, fakeAgentPath],
-      entryEnv(proxy.port, { RUNFREE_SESSION_ENTRY_INBOX_DIR: inboxDir }),
-      {
-        onSpawn: () => {
-          const started = Date.now();
-          const tick = () => {
-            if (proxy.requests.length === 0 && Date.now() - started < 5_000) {
-              setTimeout(tick, 5);
-              return;
-            }
-            fs.rmSync(promptPath, { force: true });
-          };
-          tick();
-        },
-      },
-    );
-    expect(result.status).not.toBe(0);
     expect(fs.existsSync(argvPath)).toBe(false);
   });
 

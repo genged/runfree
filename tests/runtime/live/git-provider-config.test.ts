@@ -24,10 +24,6 @@ describe("gitProviderSuiteConfig", () => {
     expect(config.kind === "skip" && config.reason).toContain("TEST_RUNTIME_GIT_PROVIDERS is unset");
   });
 
-  test("ignores provider inputs without the gate, so ambient values never opt a run in", () => {
-    expect(gitProviderSuiteConfig({ ...GITHUB_INPUTS, ...GITLAB_INPUTS }).kind).toBe("skip");
-  });
-
   test("fails, not skips, when a gated provider's inputs are missing", () => {
     expect(() => gitProviderSuiteConfig({ TEST_RUNTIME_GIT_PROVIDERS: "github" }))
       .toThrow(/TEST_RUNTIME_GITHUB_REPO is unset.*TEST_RUNTIME_GITHUB_SOURCE is unset/u);

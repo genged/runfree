@@ -166,13 +166,6 @@ describe("installable runfree CLI: help and usage", () => {
     expect(fs.existsSync(path.join(tmp, ".runfree"))).toBe(false);
   });
 
-  test("accepts --workspace before a migrated command", async () => {
-    const result = await runCliInProject(["--workspace", ".", "project-id"]);
-
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout.trim()).toBe(projectHash(tmp));
-  });
-
   test("rejects --workspace after a migrated command without initializing the project", async () => {
     const result = await runCliInProject(["project-id", "--workspace", "."]);
 

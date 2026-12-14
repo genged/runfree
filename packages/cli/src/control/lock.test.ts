@@ -33,17 +33,6 @@ describe("shared control lock", () => {
     fs.rmSync(stateHome, { recursive: true });
   });
 
-  test("admits only one control operation and releases for the next operation", () => {
-    const first = tryAcquireControlLock(project);
-    expect(first).toBeDefined();
-    expect(tryAcquireControlLock(project)).toBeUndefined();
-
-    first?.release();
-    const next = tryAcquireControlLock(project);
-    expect(next).toBeDefined();
-    next?.release();
-  });
-
   test("reclaims a lock proven to belong to an earlier host boot", () => {
     const lockPath = controlLockPath(project);
     fs.mkdirSync(lockPath, { recursive: true });

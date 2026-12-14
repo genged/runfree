@@ -1,7 +1,6 @@
 import { describe, expect, test } from "vitest";
 
 import {
-  domainAddCommandForHost,
   diagnoseBlockedHosts,
   extractDenialEvents,
   sanitizeForTerminal,
@@ -73,12 +72,6 @@ describe("host-service denial diagnostics", () => {
 });
 
 describe("domain diagnostics", () => {
-  test("builds host add commands for missing hosts", () => {
-    expect(domainAddCommandForHost("platform.claude.com")).toBe(
-      "runfree host add platform.claude.com",
-    );
-  });
-
   test("parses structured denial events, tolerating unknown fields and skipping malformed lines", () => {
     const logs = [
       denialLine({ reason: "host-not-allowlisted", host: "platform.claude.com", method: "GET", path: "/v1" }),
@@ -99,29 +92,6 @@ describe("domain diagnostics", () => {
       generation: GENERATION,
     });
     expect(events[1]).toMatchObject({ host: "future.example" });
-  });
-
-  test("diagnoses missing and stale-runtime allowlisted hosts from structured events", () => {
-    const logs = [
-      denialLine({ reason: "host-not-allowlisted", host: "platform.claude.com" }),
-      denialLine({ reason: "host-not-allowlisted", host: "api.anthropic.com" }),
-      denialLine({ reason: "host-not-allowlisted", host: "platform.claude.com" }),
-    ].join("\n");
-
-    expect(diagnoseBlockedHosts(logs, policy)).toEqual([
-      {
-        host: "platform.claude.com",
-        status: "missing",
-        command: "runfree host add platform.claude.com",
-        count: 2,
-      },
-      {
-        host: "api.anthropic.com",
-        status: "allowlisted",
-        command: "runfree runtime reload-policy",
-        count: 1,
-      },
-    ]);
   });
 
   test("reads only structured denial events and reports counts in last-seen order", () => {

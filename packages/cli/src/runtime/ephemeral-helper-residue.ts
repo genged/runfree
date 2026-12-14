@@ -1,9 +1,10 @@
-// Ephemeral-helper residue: one host marker and a label sweep under the lock.
+// Ephemeral-helper residue: a label sweep at every lifecycle-lock acquisition.
 //
 // An ephemeral helper runs the project's untrusted agent image under the
 // lifecycle lock. A helper whose `docker run` client timed out, was killed, or
-// whose CLI crashed can outlive the call, and a lingering helper holds a
-// reserved address and blocks later probes. This module removes such helpers.
+// whose CLI crashed can outlive the call: `--rm` never fires for a container
+// that was created but never started. A lingering helper holds a reserved
+// address and blocks later probes. This module removes such helpers.
 //
 // Why a label sweep is enough: helpers run only while the project lifecycle
 // lock is held. So when a holder observes this project's helpers, none of them
@@ -15,19 +16,20 @@
 // helper. Only a Docker-socket holder can mint these labels on another
 // container; the Docker daemon is trusted and the agent has no socket.
 //
-// The marker (`helpers-pending.json` in the host-owned project state dir) only
-// avoids a Docker call on the common path: it is written before every spawn
-// and cleared after a clean exit or a confirmed sweep. It grants nothing. A
-// missing or malformed marker at worst skips or adds one sweep.
+// Docker decides, not a host file. Every lock span that can run a helper
+// sweeps at acquisition, whatever earlier runs recorded, and a run that did not
+// exit cleanly sweeps again before it returns. Earlier releases gated the
+// acquisition sweep on a host marker with a late-create window; a helper
+// created after that window was never reclaimed and wedged session admission.
+// Such markers are deleted on sight.
 //
 // Late create: a client killed with its create request in flight can leave the
-// daemon to create the helper after the sweep found none. So the marker is kept,
-// and every lock holder sweeps again, until the window has passed: 180 s after
-// a killed client in this process (`lateCreateUntil`), or 180 s after the spawn
-// (`writtenAt`) when the marker was left by a process that died. A container
-// whose client was killed stays `created`. If only the CLI process died, its
-// orphaned `docker run` client has no timeout and can still start the helper,
-// even after the window; that helper is an unadmitted source the firewall
+// daemon to create the helper after this run's sweep found none. With its
+// client dead and no socket in the agent, nothing can start it: it stays an
+// inert `created` container, which session admission ignores, until the next
+// lock holder's acquisition sweep removes it. If only the CLI process died,
+// its orphaned `docker run` client has no timeout and can still start the
+// helper between sweeps; that helper is an unadmitted source the firewall
 // drops, and a later deny probe that needs its address fails closed.
 //
 // Accepted residuals: a Docker-socket holder can mint the helper labels on a
@@ -41,7 +43,6 @@ import path from "node:path";
 
 import { CliError } from "../errors.ts";
 import { remedy } from "../remedies.ts";
-import { atomicReplaceFile } from "../safe-fs.ts";
 import { projectEphemeralHelperFilters } from "./container-inventory.ts";
 import { createDockerClient, type DockerClient } from "./docker-client.ts";
 import { filterValues } from "./docker.ts";
@@ -49,10 +50,10 @@ import { RuntimeObservationError, type RuntimeFailureKind } from "./observation-
 import type { ProjectLifecycleLock } from "./sessions.ts";
 import type { RuntimeIO } from "./types.ts";
 
-export const HELPER_MARKER_FILE = "helpers-pending.json";
+/** The acquisition marker of earlier releases; removed on sight, never trusted. */
+export const LEGACY_HELPER_MARKER_FILE = "helpers-pending.json";
 /** Per-run records from earlier releases; removed on sight, never trusted. */
 export const LEGACY_HELPER_RUNS_DIRECTORY = "helper-runs";
-const MAX_MARKER_BYTES = 1024;
 const CONTAINER_ID_PATTERN = /^[a-f0-9]{64}$/u;
 
 // Fixed per-call bounds. They are never budgeted: removal must be able to run
@@ -62,13 +63,10 @@ const REMOVE_TIMEOUT_MS = 10_000;
 const DEFAULT_POLL_DEADLINE_MS = 3_000;
 const POLL_INTERVAL_MS = 200;
 const MAX_BUFFER = 1024 * 1024;
-// How long after a killed client a late create is still taken to be possible:
-// the longest helper bound (120 s) plus a margin.
-export const PENDING_CREATE_GRACE_MS = 180_000;
 
 /**
  * What a helper run needs from its caller: the held lifecycle lock, the
- * unbudgeted IO used for removal, and the host-owned state dir of the marker.
+ * unbudgeted IO used for removal, and the host-owned project state dir.
  */
 export type EphemeralHelperFence = Readonly<{
   lifecycleLock: Pick<ProjectLifecycleLock, "assertHeld">;
@@ -83,11 +81,9 @@ export type HelperSweepOptions = Readonly<{
   pollDeadlineMs?: number;
   sleep?: (milliseconds: number) => void;
   now?: () => number;
-  /** Wall clock for the late-create window; defaults to `Date.now`. */
-  wallClockMs?: () => number;
 }>;
 
-/** Removal of a helper could not be proven; the marker was kept for the next `up`. */
+/** Removal of a helper could not be proven; the next lock holder sweeps again. */
 export class EphemeralHelperUnconfirmedError extends CliError {
   /** The failure kind of the helper run's own error, when it was an observation failure. */
   readonly failureKind?: RuntimeFailureKind;
@@ -118,93 +114,18 @@ function unconfirmed(reason: string, cause?: unknown): EphemeralHelperUnconfirme
   );
 }
 
-export function helperMarkerPath(stateDir: string): string {
-  return path.join(stateDir, HELPER_MARKER_FILE);
+export function legacyHelperMarkerPath(stateDir: string): string {
+  return path.join(stateDir, LEGACY_HELPER_MARKER_FILE);
 }
 
 export function legacyHelperRunsRoot(stateDir: string): string {
   return path.join(stateDir, LEGACY_HELPER_RUNS_DIRECTORY);
 }
 
-type HelperMarker = Readonly<{ v: 1; writtenAt?: string; lateCreateUntil?: string }>;
-
-/**
- * Reads the marker. `undefined` means no marker. Anything present but not a
- * well-formed small regular file reads as a marker with no late-create window,
- * which only causes one sweep.
- */
-export function readHelperMarker(stateDir: string): HelperMarker | undefined {
-  const markerPath = helperMarkerPath(stateDir);
-  let stat: fs.Stats;
-  try {
-    stat = fs.lstatSync(markerPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    return { v: 1 };
-  }
-  if (!stat.isFile() || stat.size > MAX_MARKER_BYTES) return { v: 1 };
-  try {
-    const parsed = JSON.parse(fs.readFileSync(markerPath, "utf8")) as unknown;
-    const record = parsed as Record<string, unknown>;
-    if (record?.v !== 1) return { v: 1 };
-    const time = (value: unknown): string | undefined =>
-      typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : undefined;
-    const writtenAt = time(record.writtenAt);
-    const lateCreateUntil = time(record.lateCreateUntil);
-    return {
-      v: 1,
-      ...(writtenAt !== undefined ? { writtenAt } : {}),
-      ...(lateCreateUntil !== undefined ? { lateCreateUntil } : {}),
-    };
-  } catch {
-    return { v: 1 };
-  }
-}
-
-function writeHelperMarker(stateDir: string, marker: HelperMarker): void {
-  atomicReplaceFile(helperMarkerPath(stateDir), `${JSON.stringify(marker)}\n`);
-}
-
-function clearHelperMarker(stateDir: string): void {
-  // `rmSync` unlinks a symlink rather than following it.
-  fs.rmSync(helperMarkerPath(stateDir), { recursive: true, force: true });
-}
-
-/**
- * Records, durably and before the spawn, that a helper may exist. A marker
- * already present here was kept for an open late-create window (a clean or
- * confirmed run clears it), so that window is carried forward as
- * `lateCreateUntil` rather than lost when `writtenAt` moves.
- */
-export function markHelperRunPending(stateDir: string, options: HelperSweepOptions = {}): void {
-  const current = readHelperMarker(stateDir);
-  const now = (options.wallClockMs ?? Date.now)();
-  const carried = current ? openWindowUntil(current, true) : Number.NEGATIVE_INFINITY;
-  writeHelperMarker(stateDir, {
-    v: 1,
-    writtenAt: new Date(now).toISOString(),
-    ...(Number.isFinite(carried) ? { lateCreateUntil: new Date(carried).toISOString() } : {}),
-  });
-}
-
-function openWindowUntil(marker: HelperMarker, leftBehind: boolean): number {
-  return Math.max(
-    marker.lateCreateUntil === undefined ? Number.NEGATIVE_INFINITY : Date.parse(marker.lateCreateUntil),
-    leftBehind && marker.writtenAt !== undefined ? Date.parse(marker.writtenAt) + PENDING_CREATE_GRACE_MS : Number.NEGATIVE_INFINITY,
-  );
-}
-
-/**
- * Clears the marker unless a late-create window is still open. `leftBehind`
- * marks a marker found at lock acquisition: its writer died, possibly with a
- * create in flight, so the window also runs from its spawn time. A future
- * time (clock skew) keeps the marker: it never settles early.
- */
-function settleHelperMarker(stateDir: string, options: HelperSweepOptions, leftBehind: boolean): void {
-  const marker = readHelperMarker(stateDir);
-  if (!marker) return;
-  if (openWindowUntil(marker, leftBehind) > (options.wallClockMs ?? Date.now)()) return;
-  clearHelperMarker(stateDir);
+/** Deletes the host records of earlier releases. `rmSync` unlinks a symlink rather than following it. */
+function removeLegacyHelperRecords(stateDir: string): void {
+  fs.rmSync(legacyHelperMarkerPath(stateDir), { recursive: true, force: true });
+  fs.rmSync(legacyHelperRunsRoot(stateDir), { recursive: true, force: true });
 }
 
 /** One fenced Docker client call: asserted held, run, asserted held again. */
@@ -284,71 +205,35 @@ export function sweepProjectHelpers(
 /**
  * Settles one run in the process that spawned it. A clean exit means `--rm`
  * already removed the container, so no Docker call is made. Anything else is
- * swept; a client that may have died mid-create also opens the late-create
- * window. A sweep that cannot be confirmed keeps the marker and throws.
+ * swept and confirmed; a sweep that cannot be confirmed throws.
  */
 export function settleHelperRun(
   fence: EphemeralHelperFence,
   projectId: string,
-  outcome: Readonly<{ clean: boolean; clientKilled: boolean }>,
+  outcome: Readonly<{ clean: boolean }>,
   options: HelperSweepOptions = {},
 ): void {
-  if (!outcome.clean) {
-    if (outcome.clientKilled) {
-      const current = readHelperMarker(fence.stateDir);
-      const until = Math.max(
-        (options.wallClockMs ?? Date.now)() + PENDING_CREATE_GRACE_MS,
-        current?.lateCreateUntil === undefined ? Number.NEGATIVE_INFINITY : Date.parse(current.lateCreateUntil),
-      );
-      writeHelperMarker(fence.stateDir, {
-        v: 1,
-        ...(current?.writtenAt !== undefined ? { writtenAt: current.writtenAt } : {}),
-        lateCreateUntil: new Date(until).toISOString(),
-      });
-    }
-    sweepProjectHelpers(fence, projectId, options);
-  }
+  if (!outcome.clean) sweepProjectHelpers(fence, projectId, options);
   fence.lifecycleLock.assertHeld();
-  settleHelperMarker(fence.stateDir, options, false);
 }
 
 /**
- * Run by every lock holder before its first helper or admission. With no
- * marker and no legacy record directory it costs two `lstat` calls and no
- * Docker call. Otherwise it sweeps, removes the legacy directory, and clears
- * the marker unless a late-create window is still open.
- *
- * A marker whose late-create window is still open does not refuse the launch:
- * it holds no authority, and a late container carries the helper labels, so a
- * later sweep removes it.
+ * Run by every lock holder at acquisition, before its first helper or
+ * admission: one filtered listing when nothing is left, a confirmed removal
+ * otherwise. It is never skipped on host state, because no host record can
+ * prove that an orphaned client created nothing since it was written.
  */
 export function reclaimHelperResidue(
   fence: EphemeralHelperFence,
   projectId: string,
   options: HelperSweepOptions = {},
 ): { swept: number } {
-  const legacyRoot = legacyHelperRunsRoot(fence.stateDir);
-  const legacy = fs.existsSync(legacyRoot) || isSymlink(legacyRoot);
-  if (!readHelperMarker(fence.stateDir) && !legacy) return { swept: 0 };
   fence.lifecycleLock.assertHeld();
-  const swept = sweepProjectHelpers(fence, projectId, options);
-  fence.lifecycleLock.assertHeld();
-  // `rmSync` unlinks a symlinked root rather than following it.
-  if (legacy) fs.rmSync(legacyRoot, { recursive: true, force: true });
-  settleHelperMarker(fence.stateDir, options, true);
-  return { swept };
-}
-
-function isSymlink(target: string): boolean {
-  try {
-    return fs.lstatSync(target).isSymbolicLink();
-  } catch {
-    return false;
-  }
+  removeLegacyHelperRecords(fence.stateDir);
+  return { swept: sweepProjectHelpers(fence, projectId, options) };
 }
 
 /** Destroy's reset: every project container is already gone. */
 export function removeHelperState(stateDir: string): void {
-  clearHelperMarker(stateDir);
-  fs.rmSync(legacyHelperRunsRoot(stateDir), { recursive: true, force: true });
+  removeLegacyHelperRecords(stateDir);
 }

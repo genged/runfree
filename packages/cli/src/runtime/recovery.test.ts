@@ -599,7 +599,6 @@ describe("bounded offline recovery inventory", () => {
     const noId = inventory.items.find((item) => item.sourceId === "rf-20260731-noidrec");
 
     expect(withId).toBeDefined();
-    expect(noId).toBeDefined();
     expect(withId?.resumeBlockedReason).toBeUndefined();
     expect(noId?.resumeBlockedReason).toContain("exact Claude recovery");
   });
@@ -629,7 +628,7 @@ describe("bounded offline recovery inventory", () => {
     // and it must keep the newer file — a `Map` built from `[id, item]`
     // pairs over a newest-first array keeps the *last* `set`, which is the
     // oldest, the opposite of what the prompt and picker must show.
-    const older = claudeEvidence({
+    claudeEvidence({
       sessionId: CLAUDE_SESSION,
       name: "older generation",
       updatedAt: Date.parse("2026-07-31T00:01:00.000Z"),
@@ -644,7 +643,6 @@ describe("bounded offline recovery inventory", () => {
 
     expect(inventory.items).toHaveLength(1);
     expect(inventory.items[0]?.evidencePath).toBe(newer);
-    expect(inventory.items[0]?.evidencePath).not.toBe(older);
     expect(inventory.items[0]?.conversationName).toBe("newer generation");
   });
 });
@@ -1342,7 +1340,6 @@ describe("transactional claims and evidence consumption", () => {
     const first = await acquireRecoveryClaim(context, item);
     const second = await acquireRecoveryClaim(context, item);
 
-    expect(first).toBeDefined();
     expect(second).toBeUndefined();
     expect(fs.existsSync(first?.path ?? "")).toBe(true);
     first?.release();
@@ -1400,10 +1397,11 @@ describe("transactional claims and evidence consumption", () => {
     }
   });
 
-  test("claims serialize within one conversation and stay concurrent across different conversations", async () => {
+  test("claims stay concurrent across different conversations", async () => {
     // Per-conversation claim keys (section 4, H1): a host record and a Claude
     // record kept unjoined (different conversations here) claim
-    // independently; only sharing one conversation's scope serializes them.
+    // independently; only sharing one conversation's scope serializes them
+    // (proved in "per-conversation claim scope" below).
     const OTHER_SESSION = "22222222-3333-4333-8444-555555555555";
     hostEvidence(undefined, {
       recordVersion: 2,
@@ -1426,17 +1424,6 @@ describe("transactional claims and evidence consumption", () => {
     expect(registryClaim).toBeDefined();
     hostClaim?.release();
     registryClaim?.release();
-
-    // Hand-built to share one conversation's exact scope (same agent, same
-    // conversation id) without going through the scan's own join, proving
-    // the claim layer itself — not just the dedup — enforces one claim per
-    // conversation.
-    const sameConversationHost: RecoveryItem = { ...host, conversationId: registry.conversationId };
-    const first = await acquireRecoveryClaim(runtimeContext(), sameConversationHost);
-    expect(first).toBeDefined();
-    expect(await acquireRecoveryClaim(runtimeContext(), registry)).toBeUndefined();
-    first?.release();
-    expect(await acquireRecoveryClaim(runtimeContext(), registry)).toBeDefined();
   });
 
   test("never unlinks evidence replaced after the claim", async () => {
@@ -1573,26 +1560,6 @@ describe("transactional claims and evidence consumption", () => {
 });
 
 describe("per-conversation claim scope (section 4, H1)", () => {
-  test("two exact claims of different conversations stay concurrent", async () => {
-    const CONVERSATION_A = CLAUDE_SESSION;
-    const CONVERSATION_B = "22222222-3333-4333-8444-555555555555";
-    hostEvidence("rf-20260731-aaaaaa", { recordVersion: 2, launchConversationId: CONVERSATION_A, outcome: "interrupted" });
-    hostEvidence("rf-20260731-bbbbbb", { recordVersion: 2, launchConversationId: CONVERSATION_B, outcome: "interrupted" });
-    const items = scanRecoveryInventory({ env }).items;
-    const itemA = items.find((item) => item.conversationId === CONVERSATION_A);
-    const itemB = items.find((item) => item.conversationId === CONVERSATION_B);
-    if (!itemA || !itemB) throw new Error("missing fixtures");
-    const context = runtimeContext();
-
-    const claimA = await acquireRecoveryClaim(context, itemA);
-    const claimB = await acquireRecoveryClaim(context, itemB);
-
-    expect(claimA).toBeDefined();
-    expect(claimB).toBeDefined();
-    claimA?.release();
-    claimB?.release();
-  });
-
   test("two exact claims of the same conversation cannot both succeed, even built independently", async () => {
     const OTHER_SESSION = "33333333-4444-4333-8444-555555555555";
     hostEvidence(undefined, { recordVersion: 2, launchConversationId: OTHER_SESSION, outcome: "interrupted" });
@@ -2178,8 +2145,6 @@ describe("Codex C1 time-match rows (scanRecoveryInventory)", () => {
     // evidence path and fingerprint — never a Codex file of its own.
     expect(matchRow.evidencePath).toBe(hostRow.evidencePath);
     expect(matchRow.fingerprint).toEqual(hostRow.fingerprint);
-    // A time match is never the one question's default (decision 4).
-    expect(matchRow.conversationSource).not.toBe("host-chosen");
   });
 
   test("a thread with no name in the Codex index gets a codex-match row with no conversationName", () => {

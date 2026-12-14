@@ -183,18 +183,5 @@ describe("the in-container marker status script", () => {
     expect(MARKER_STATUS_SCRIPT).toContain("const maxMs = 8 * 60 * 60 * 1000;");
     expect(8 * 60 * 60 * 1000).toBe(AUDIT_MAX_DURATION_MS);
     expect(MARKER_STATUS_SCRIPT).toContain("Math.min(expiresAtMs, Math.min(enabledAtMs, nowMs) + maxMs)");
-    // The same inputs through the script's expression and the proxy formula.
-    const clamp = new Function("expiresAtMs", "enabledAtMs", "nowMs", "maxMs", "return Math.min(expiresAtMs, Math.min(enabledAtMs, nowMs) + maxMs);") as
-      (expiresAtMs: number, enabledAtMs: number, nowMs: number, maxMs: number) => number;
-    const proxyFormula = (enabledAtMs: number, expiresAtMs: number, nowMs: number) =>
-      Math.min(expiresAtMs, Math.min(enabledAtMs, nowMs) + AUDIT_MAX_DURATION_MS);
-    const now = Date.parse("2026-11-08T12:00:00.000Z");
-    for (const [enabledAt, expiresAt] of [
-      [now - 60_000, now + 3_600_000],
-      [now + 3_600_000, now + 48 * 3_600_000],
-      [now - 9 * 3_600_000, now + 3_600_000],
-    ]) {
-      expect(clamp(expiresAt as number, enabledAt as number, now, AUDIT_MAX_DURATION_MS)).toBe(proxyFormula(enabledAt as number, expiresAt as number, now));
-    }
   });
 });

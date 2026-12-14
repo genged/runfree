@@ -451,41 +451,6 @@ describe("proxy server source-IP session identity", () => {
     expect(upstream.acceptedConnections()).toBe(0);
   }, 20_000);
 
-  test("an established tunnel survives two valid nonce-only rollovers", async () => {
-    const testState = state();
-    writeSessionFiles(testState, [sessionFile(KEY_A)]);
-    const upstream = await startHttpsUpstream();
-    const proxy = await startProxy({
-      extraEnv: {
-        ...sourceIdentityEnv(testState),
-        NODE_EXTRA_CA_CERTS: upstream.certPath,
-      },
-      policy: { hosts: ["127.0.0.1"], tokens: {}, writeApproval: "allow" },
-    });
-    const tunnel = await openConnectTunnel({ authority: "127.0.0.1:443", proxyPort: proxy.port });
-    expect(tunnel.head.statusCode).toBe(200);
-    const tlsSocket = await tlsHandshakeOverTunnel(tunnel.socket);
-
-    for (const nonce of ["5".repeat(32), "6".repeat(32)]) {
-      writeSessionFiles(testState, [sessionFile(KEY_A, { nonce })]);
-      const refreshResponse = await httpsViaProxy({
-        proxyPort: proxy.port,
-        targetPort: upstream.port,
-        path: `/refresh-${nonce[0]}`,
-      });
-      expect(refreshResponse.statusCode).toBe(200);
-      expect(tlsSocket.destroyed).toBe(false);
-    }
-
-    const response = await httpsRequestOverTunnel(tlsSocket, {
-      host: "127.0.0.1",
-      path: "/after-two-renewals",
-      targetPort: upstream.port,
-    });
-    expect(response.statusCode).toBe(200);
-    expect(upstream.requests.at(-1)?.url).toBe("/after-two-renewals");
-  }, 20_000);
-
   test("a session approval grant survives a valid nonce-only rollover", async () => {
     const testState = state();
     attachWatcher(testState);

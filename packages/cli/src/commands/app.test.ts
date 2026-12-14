@@ -509,18 +509,6 @@ describe("runCommandApp parser", () => {
     expect(runtimeContextWithSessionName(runtimeContext, undefined)).toBe(runtimeContext);
   });
 
-  test("routes an unknown command to the typed default rather than failing strict parsing", async () => {
-    const runDefault = vi.fn(async () => 3);
-
-    // The non-strict `$0` default accepts an unknown leading token as the agent
-    // name; resolution (and the unknown-command error) happens inside the typed
-    // handler, after the runtime context — so strictContext throws there.
-    await expect(runCommandApp(strictContext(), ["totally-unknown-command"], runDefault)).rejects.toThrow(
-      "runtimeContext() must not be called",
-    );
-    expect(runDefault).not.toHaveBeenCalled();
-  });
-
   test("update is a pure typed command: prints guidance, returns 0, no delegation", async () => {
     const out = captureStdout();
     const runDefault = vi.fn(async () => 0);
@@ -2225,10 +2213,6 @@ describe("admin credential/host/mcp commands", () => {
   test("host: typed intent, repeatable flags, conflict caught, no delegation", async () => {
     const runDefault = vi.fn(async () => 0);
 
-    await expect(runCommandApp(strictContext(), ["host"], runDefault)).rejects.toBeInstanceOf(CliError);
-    await expect(runCommandApp(strictContext(), ["host", "add", "x.example", "--bogus"], runDefault)).rejects.toMatchObject({
-      message: expect.stringContaining("Unknown argument: bogus"),
-    });
     await expect(
       runCommandApp(strictContext(), ["host", "add", "x.example", "--from-env", "A"], runDefault),
     ).rejects.toMatchObject({ message: expect.stringContaining("host add` no longer configures credentials") });

@@ -1450,7 +1450,11 @@ class InternalBuiltinAdmissionProbeSteps implements SessionAdmissionProbeSteps {
       classification.kind === "mismatch" || classification.kind === "untrusted-container"
     ));
     if (uncertain && (uncertain.kind === "mismatch" || uncertain.kind === "untrusted-container")) {
-      throw new Error(`session-container reconciliation refused ${uncertain.kind}: ${uncertain.reason}`);
+      throw new CliError(
+        `session-container reconciliation refused ${uncertain.kind}: ${uncertain.reason}; `
+        + `run \`${remedy.sessions()}\` to inspect sessions, or \`${remedy.destroyForce()}\` to clear residue whose owner cannot be proved `
+        + "(this destroys the whole project runtime and ends all of its sessions)",
+      );
     }
   }
 

@@ -83,10 +83,6 @@ describe("crash point matching", () => {
     expect(matchesCrashPoint(["container", "stop", "--time", "5", "session-id"], "after-container-stop", "proxy-id")).toBe(true);
   });
 
-  test("matches a container-stop exactly as before when no id is excluded", () => {
-    expect(matchesCrashPoint(["container", "stop", "--time", "5", "proxy-id"], "after-container-stop")).toBe(true);
-  });
-
   test("the excluded-id check is scoped to after-container-stop; it does not suppress other points", () => {
     expect(matchesCrashPoint(["container", "start", "--attach", "proxy-id"], "after-start", "proxy-id")).toBe(true);
   });

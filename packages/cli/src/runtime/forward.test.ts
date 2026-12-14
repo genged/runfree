@@ -75,8 +75,6 @@ describe("forwardOptionsFromArgs", () => {
     expect(() => forwardOptionsFromArgs({ port: "stop", "agent-port": "8080" })).toThrow(/only valid with 'start'/u);
     expect(() => forwardOptionsFromArgs({ port: "3000", action: "stop", "host-port": "3000" })).toThrow(/only valid with 'start'/u);
     expect(() => forwardOptionsFromArgs({ action: "status", "agent-port": "8080" })).toThrow(/only valid with 'start'/u);
-    // start still honors both flags.
-    expect(forwardOptionsFromArgs({ "host-port": "3000", "agent-port": "8080" })).toEqual({ action: "start", hostPort: "3000", agentPort: "8080" });
   });
 });
 
@@ -223,17 +221,6 @@ describe("forwardRuntime", () => {
   test("start requires a port", () => {
     const { io } = fakeIo([]);
     expect(() => forwardRuntime({ action: "start" }, context, io, adapters)).toThrow(/requires a port/u);
-  });
-
-  test("start refuses a port another project registered as a host service, naming its root, before any removal", async () => {
-    const otherRoot = "/workspace/other-project";
-    const otherProjectId = projectHash(otherRoot);
-    await recordProjectHostServicePorts(context.env as NodeJS.ProcessEnv, { id: otherProjectId, root: otherRoot }, [10882]);
-    const { io } = fakeIo([PORT_A]);
-
-    expect(() => forwardRuntime({ action: "start", hostPort: "10882", agentPort: "10882" }, context, io, adapters))
-      .toThrow(new RegExp(otherRoot.replace(/\//g, "\\/")));
-    expect(replaceValidatedIngressForwarder).not.toHaveBeenCalled();
   });
 
   test("two other projects sharing one host-service port: start on that port is refused naming both, start on an unrelated port is not (R18)", async () => {

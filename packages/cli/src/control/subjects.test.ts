@@ -64,12 +64,3 @@ test("the v1 checkout fingerprint algorithm is pinned to what older releases wro
     rootInode: "166957006",
   })).toBe("sha256:4779ee3ded16279d31c49cdd7ae4cf2ddc98cc9e63e13001ba704353e50193ae");
 });
-
-// The recorded-never-compared device number is inside the v1 hash, which is why
-// a reboot invalidated every approval and why only the v2 binding drops it.
-test("the v1 fingerprint still moves with the device number the v2 binding ignores", () => {
-  const binding = { resolvedRoot: "/Users/mg/code/capshelf", rootDevice: "16777229", rootInode: "166957006" };
-
-  expect(checkoutFingerprintOf({ ...binding, rootDevice: "16777230" }))
-    .not.toBe(checkoutFingerprintOf(binding));
-});

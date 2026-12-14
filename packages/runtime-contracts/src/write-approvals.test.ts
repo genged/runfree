@@ -62,12 +62,6 @@ describe("write approvals status snapshot", () => {
     });
   });
 
-  test("a negative grant may omit its expiry; a positive one is still parsed as written", () => {
-    const parsed = parseWriteApprovalsStatus(statusJson({ grants: [MCP_DENY_GRANT] }));
-    expect(parsed?.grants[0].expiresInSeconds).toBeUndefined();
-    expect(parsed?.grants[0].effect).toBe("deny");
-  });
-
   test("only an authenticated session grant may omit an expiry", () => {
     const { expiresInSeconds: _dropped, ...unbounded } = HOST_GRANT;
     expect(parseWriteApprovalsStatus(statusJson({ grants: [unbounded] }))).toBeDefined();

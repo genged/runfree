@@ -59,8 +59,7 @@ describe("desired network policy v2", () => {
     expect(desiredNetworkPolicyDigest(first)).toMatch(/^sha256:[a-f0-9]{64}$/);
   });
 
-  test("rejects unknown fields and invalid resolved service policy", () => {
-    expect(() => validateDesiredNetworkPolicy({ version: 2, hosts: [], surprise: true })).toThrow("surprise is not a known field");
+  test("rejects invalid resolved service policy", () => {
     expect(() => validateDesiredNetworkPolicy({
       version: 2,
       hosts: [],

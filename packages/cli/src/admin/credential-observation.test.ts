@@ -170,6 +170,21 @@ describe("observeCredentialRuntime", () => {
     expect(calls[0].args[2]).toEqual({ user: "0:0" });
   });
 
+  test("a write's leftover temporary file is not a held token", () => {
+    writeMarker();
+    fs.writeFileSync(path.join(paths.secretDir, "github"), "value");
+    fs.writeFileSync(path.join(paths.secretDir, "github.tmp.0123456789abcdef"), "partial");
+    const { docker } = fakeDocker({});
+
+    const result = observeCredentialRuntime({
+      phase: "preparation", proxyId: "proxy-id", sections: ["held-token-names"], paths, docker, isTokenName, before: STARTED_AT,
+    });
+
+    expect(result.kind).toBe("observed");
+    if (result.kind !== "observed") return;
+    expect([...result.observation.heldTokenNames ?? []]).toEqual(["github"]);
+  });
+
   test("a same-ID restart between the before reading and the batch is a mismatch, not evidence", () => {
     writeMarker();
     const { docker } = fakeDocker({ startedAt: () => ({ status: 0, stdout: `${RESTARTED_AT}\n`, stderr: "" }) });

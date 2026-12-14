@@ -1068,6 +1068,29 @@ export function ephemeralHelperImage(plan: ActiveRuntimePlan): string {
 }
 
 /** The fence every helper needs; undefined (helpers refuse) without the lock or containment IO. */
+/**
+ * The start of the lock span a proxy rebind re-enters after releasing the lock
+ * for credential resolution. It is a new lock span: another holder may have
+ * left helper residue while the lock was released, and the reproof runs
+ * helpers, so the sweep comes first. An unconfirmed sweep refuses before the
+ * reproof; the journaled rebind is resumed, and the residue reclaimed, by the
+ * next `up`.
+ */
+export async function resumeRebindLockSpan(input: Readonly<{
+  fence: EphemeralHelperFence;
+  projectId: string;
+  transactionUnchanged: () => boolean;
+  reprove: () => Promise<void>;
+}>): Promise<void> {
+  input.fence.lifecycleLock.assertHeld();
+  reclaimHelperResidue(input.fence, input.projectId);
+  input.fence.lifecycleLock.assertHeld();
+  if (!input.transactionUnchanged()) {
+    throw new Error("proxy replacement changed during credential resolution; recapture it through runtime recover");
+  }
+  await input.reprove();
+}
+
 function ephemeralHelperFence(
   plan: ActiveRuntimePlan,
   options: { lifecycleLock?: ProjectLifecycleLock; containmentIO?: RuntimeIO },
@@ -1609,10 +1632,9 @@ export async function startRuntime(
     };
 
     heldLifecycleLock.assertHeld();
-    // Design D-D: a helper marker present when the lock is newly acquired
-    // means a helper may have outlived its run. Sweep this project's helpers
-    // before anything can run a new helper or admit a session. No marker costs
-    // two lstat calls and no Docker call.
+    // Every lock span sweeps this project's helpers at acquisition, before
+    // anything can run a new helper or admit a session: under the lock, any
+    // helper Docker shows is residue. One filtered listing when none is left.
     try {
       reclaimHelperResidue({
         lifecycleLock: heldLifecycleLock,
@@ -2364,11 +2386,18 @@ export async function startRuntime(
                     );
                   }
                   lockSpanStarted = performance.now();
-                  heldLifecycleLock.assertHeld();
-                  const current = readControlPlaneRebindTransaction(activePlan.paths.stateDir,
-                    { projectId: activePlan.projectId, composeProject: project });
-                  if (!isDeepStrictEqual(current, expected)) throw new Error("proxy replacement changed during credential resolution; recapture it through runtime recover");
-                  await reproveCandidate(candidateSelection as ControlPlaneEffectiveSelectionV2);
+                  await resumeRebindLockSpan({
+                    fence: {
+                      lifecycleLock: heldLifecycleLock,
+                      containmentIO,
+                      stateDir: activePlan.paths.stateDir,
+                      dockerEnv: dockerClientEnvOptions(activeContext).env,
+                    },
+                    projectId: activePlan.projectId,
+                    transactionUnchanged: () => isDeepStrictEqual(readControlPlaneRebindTransaction(activePlan.paths.stateDir,
+                      { projectId: activePlan.projectId, composeProject: project }), expected),
+                    reprove: () => reproveCandidate(candidateSelection as ControlPlaneEffectiveSelectionV2),
+                  });
                   if (!outcome.ok) throw outcome.error;
                   return outcome.value;
                 },

@@ -1881,8 +1881,6 @@ function printDependencyOverlayPlan(plan: DependencyOverlayPlan, changed: boolea
   console.log(`runtime recreate required: ${changed ? "yes" : "no"}`);
 }
 
-export const PYPI_PREFLIGHT_REMEDIATION = "Run: runfree service enable python";
-
 function dependencyOverlayVolumesFromPlan(context: RuntimeContext, plan: DependencyOverlayPlan): string[] {
   const prefix = `runfree-deps-${projectHash(fs.realpathSync(context.projectRoot))}-`;
   const volumes = [
