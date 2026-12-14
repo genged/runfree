@@ -144,10 +144,42 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Waits for a condition that WILL become true, instead of sleeping a fixed
+// time and hoping. It checks before it first yields, so a condition that
+// already holds costs nothing; one that never holds fails the test here.
+// Not for "nothing happened" proofs: those keep a real settle window.
+async function until(condition: () => boolean, label: string, timeoutMs = 4_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+    await sleep(2);
+  }
+}
+
+// The manager's own signal that a write is held: its pending record is on
+// disk for the approver. Resolves with the ids once at least `count` exist.
+async function pendingRecords(count = 1): Promise<string[]> {
+  await until(() => pendingIds().length >= count, `${count} pending record(s)`);
+  return pendingIds();
+}
+
+// Applying a clear rotates the deny nonce, so a nonce that differs from the
+// one the control record named is the manager's own "clear applied" signal.
+async function clearApplied(approvals: WriteApprovalManager, denyId: string): Promise<void> {
+  await until(() => approvals.denyState().id !== denyId, "the clear to apply");
+}
+
+// `runfree approvals --clear-deny` against the deny in force.
+async function clearDeny(approvals: WriteApprovalManager): Promise<void> {
+  const denyId = approvals.denyState().id;
+  writeControl({ denyId });
+  await clearApplied(approvals, denyId);
+}
+
 // Drives one deny-all decision to completion and returns the resulting hold.
 async function denyAllWrites(approvals: WriteApprovalManager): Promise<void> {
   const held = approvals.hold(holdInput({ path: "/deny-all" }));
-  await sleep(50);
+  await pendingRecords();
   writeDecision(pendingIds()[0], { decision: "deny", denySession: true });
   await expect(held).resolves.toEqual({ kind: "denied" });
 }
@@ -171,14 +203,14 @@ async function approveMcp(
   fields: Record<string, unknown>,
 ): Promise<void> {
   const held = approvals.hold(mcpHoldInput(mcp));
-  await sleep(50);
+  await pendingRecords();
   writeDecision(pendingIds()[0], { decision: "approve", ...fields });
   await expect(held).resolves.toEqual({ kind: "approved", scope: fields.scope ?? "request" });
 }
 
 async function denyMcpTool(approvals: WriteApprovalManager, mcp: typeof SAFE_TOOL): Promise<void> {
   const held = approvals.hold(mcpHoldInput(mcp));
-  await sleep(50);
+  await pendingRecords();
   writeDecision(pendingIds()[0], { decision: "deny", scope: "session", mcpScope: "tool" });
   await expect(held).resolves.toEqual({ kind: "denied" });
 }
@@ -237,7 +269,7 @@ describe("write approval manager", () => {
     attachWatcher();
     const approvals = manager();
     const held = approvals.hold(holdInput({ requestId: "req-oneshot-1" }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await pendingRecords();
     const [id] = pendingIds();
     expect(id).toMatch(/^[0-9a-f]{32}$/);
     const record = parsePendingApprovalRecord(fs.readFileSync(path.join(pendingDir, `${id}.json`), "utf8"));
@@ -271,13 +303,11 @@ describe("write approval manager", () => {
     const approvals = manager();
     const { requestId: _requestId, ...retryInput } = holdInput({ requestId: "upgrade-1" });
     approvals.notePendingRetryApproval(retryInput);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await pendingRecords();
     const [id] = pendingIds();
     expect(id).toBeDefined();
     writeDecision(id as string, { decision: "approve", scope: "request" });
-    for (let waited = 0; pendingIds().length > 0 && waited < 50; waited += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+    await until(() => pendingIds().length === 0, "the retry hold to resolve");
     expect(pendingIds()).toEqual([]);
 
     const details = detailsFor({ host: "api.example.com", method: "POST", path: "/v1/things" });
@@ -292,7 +322,7 @@ describe("write approval manager", () => {
     const approvals = manager({ now: () => nowMs, grantTtlMaxMs: 60_000 });
 
     const sessionHold = approvals.hold(holdInput());
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "approve", scope: "session" });
     await expect(sessionHold).resolves.toEqual({ kind: "approved", scope: "session" });
     const details = detailsFor({ host: "api.example.com", method: "PUT", path: "/anything" });
@@ -313,7 +343,7 @@ describe("write approval manager", () => {
     expect(approvals.hasGrant(details, SESSION_B)).toBe(false);
 
     const ttlHold = approvals.hold(holdInput({ host: "other.example.com" }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await pendingRecords();
     // Requested TTL far above the clamp: effective expiry is grantTtlMaxMs.
     writeDecision(pendingIds()[0], { decision: "approve", scope: "session", ttlMs: 24 * 60 * 60 * 1000 });
     await expect(ttlHold).resolves.toEqual({ kind: "approved", scope: "session" });
@@ -332,7 +362,7 @@ describe("write approval manager", () => {
       path: "/mcp",
       mcp: { agent: "codex", server: "posthog", method: "tools/call", tool: "query" },
     }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "approve", scope: "session" });
     await expect(held).resolves.toEqual({ kind: "approved", scope: "session" });
 
@@ -364,7 +394,7 @@ describe("write approval manager", () => {
       path: "/mcp",
       mcp: { agent: "codex", serverId: "codex:user:posthog", server: "posthog", method: "tools/call", tool: "query" },
     }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "approve", scope: "session", mcpScope: "server-tools" });
     await expect(held).resolves.toEqual({ kind: "approved", scope: "session" });
 
@@ -406,7 +436,7 @@ describe("write approval manager", () => {
       path: "/mcp",
       mcp: { agent: "codex", serverId: "codex:user:posthog", server: "posthog", method: "tools/call", tool: "deleteFeatureFlag" },
     }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "deny", scope: "session", mcpScope: "tool" });
     await expect(held).resolves.toEqual({ kind: "denied" });
 
@@ -423,7 +453,7 @@ describe("write approval manager", () => {
       path: "/mcp",
       mcp: { agent: "codex", serverId: "codex:user:posthog", server: "posthog", method: "tools/call", tool: "query" },
     }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await pendingRecords();
     expect(pendingIds()).toHaveLength(1);
     approvals.dispose();
     await expect(otherTool).resolves.toEqual({ kind: "cancelled", reason: "shutdown" });
@@ -434,7 +464,7 @@ describe("write approval manager", () => {
     const approvals = manager();
     const first = approvals.hold(holdInput({ path: "/one" }));
     const second = approvals.hold(holdInput({ path: "/two" }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await pendingRecords(2);
     const ids = pendingIds().sort();
     expect(ids).toHaveLength(2);
     const firstId = ids.find((id) => {
@@ -465,7 +495,7 @@ describe("write approval manager", () => {
     const heartbeat = path.join(decisionsDir, APPROVALS_WATCHER_HEARTBEAT_FILE);
     const approvals = manager({ holdSeconds: 0.5, decisionOwnerUid: OWN_UID });
     const held = approvals.hold(holdInput());
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await pendingRecords();
     const [id] = pendingIds();
     // Simulate a non-root decision: the manager requires OWN_UID here, so
     // make the check fail by recreating the manager state is not possible —
@@ -485,7 +515,7 @@ describe("write approval manager", () => {
     attachWatcher();
     const approvals = manager({ maxHeld: 1 });
     const first = approvals.hold(holdInput({ path: "/one" }));
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await pendingRecords();
     await expect(approvals.hold(holdInput({ path: "/two" }))).resolves.toEqual({ kind: "capacity" });
     writeDecision(pendingIds()[0], { decision: "approve" });
     await expect(first).resolves.toEqual({ kind: "approved", scope: "request" });
@@ -505,7 +535,7 @@ describe("write approval manager", () => {
     let stillValid = true;
     const approvals = manager();
     const held = approvals.hold(holdInput({ revalidate: () => stillValid }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await pendingRecords();
     stillValid = false;
     writeDecision(pendingIds()[0], { decision: "approve", scope: "session" });
     await expect(held).resolves.toEqual({ kind: "cancelled", reason: "policy-changed" });
@@ -517,13 +547,13 @@ describe("write approval manager", () => {
     attachWatcher();
     const approvals = manager();
     const sessionHold = approvals.hold(holdInput());
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "approve", scope: "session" });
     await expect(sessionHold).resolves.toEqual({ kind: "approved", scope: "session" });
 
     let stillValid = true;
     const pending = approvals.hold(holdInput({ host: "other.example.com", revalidate: () => stillValid }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await pendingRecords();
 
     stillValid = false;
     approvals.onPolicyChanged(
@@ -545,7 +575,7 @@ describe("write approval manager", () => {
     attachWatcher();
     const approvals = manager();
     const held = approvals.hold(holdInput({ requestId: "req-replay-1" }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await pendingRecords();
     const [id] = pendingIds();
     writeDecision(id, { decision: "approve", scope: "request" });
     await expect(held).resolves.toEqual({ kind: "approved", scope: "request" });
@@ -559,6 +589,8 @@ describe("write approval manager", () => {
     // files). A new hold gets a fresh nonce, so the leftover decision matches
     // nothing and the new hold times out instead of resolving.
     const replayTarget = approvals.hold(holdInput({ path: "/v1/things" }));
+    // Waited proof, kept on purpose: several real poll ticks (20 ms each) pass
+    // with the leftover decision on disk, and none of them resolves the hold.
     await new Promise((resolve) => setTimeout(resolve, 150));
     const [newId] = pendingIds();
     expect(newId).not.toBe(id);
@@ -570,7 +602,7 @@ describe("write approval manager", () => {
     attachWatcher();
     const approvals = manager({ holdSeconds: 0.4 });
     const held = approvals.hold(holdInput());
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await pendingRecords();
     const [id] = pendingIds();
     fs.writeFileSync(path.join(decisionsDir, `${id}.json`), "not-json\n");
     await expect(held).resolves.toEqual({ kind: "timeout" });
@@ -580,7 +612,7 @@ describe("write approval manager", () => {
     attachWatcher();
     const approvals = manager();
     const held = approvals.hold(holdInput({ requestId: "req-1" }));
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await pendingRecords();
     approvals.cancelForRequest("req-1");
     await expect(held).resolves.toEqual({ kind: "cancelled", reason: "client-disconnected" });
     expect(pendingIds()).toEqual([]);
@@ -600,10 +632,12 @@ describe("write approval manager", () => {
     };
     approvals.notePendingRetryApproval(input);
     approvals.notePendingRetryApproval(input);
+    // Waited proof, kept on purpose: "no second record ever appears" needs a
+    // real settle window, not a wait for the first record.
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(pendingIds()).toHaveLength(1);
     writeDecision(pendingIds()[0], { decision: "approve", scope: "session" });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await until(() => pendingIds().length === 0, "the retry hold to resolve");
     expect(approvals.hasGrant({
       host: "ws.example.com",
       method: "GET",
@@ -615,8 +649,16 @@ describe("write approval manager", () => {
 
   test("a stale watcher heartbeat counts as no watcher", async () => {
     attachWatcher();
-    const approvals = manager({ watcherFreshMs: 50 });
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    // Freshness is `now() - mtime <= watcherFreshMs`, so the injected clock
+    // ages the heartbeat exactly instead of a real 80 ms wait. The clock
+    // starts at the heartbeat's own mtime, which also gives the positive
+    // control: the same file is an attached approver until it goes stale.
+    let nowMs = fs.statSync(path.join(decisionsDir, APPROVALS_WATCHER_HEARTBEAT_FILE)).mtimeMs;
+    const approvals = manager({ watcherFreshMs: 50, now: () => nowMs });
+    nowMs += 50;
+    expect(approvals.watcherAttached()).toBe(true);
+    nowMs += 30;
+    expect(approvals.watcherAttached()).toBe(false);
     await expect(approvals.hold(holdInput())).resolves.toEqual({ kind: "no-watcher" });
   });
 });
@@ -627,7 +669,7 @@ describe("authenticated session approval authority", () => {
     const approvals = manager();
 
     const hostHold = approvals.hold(holdInput({ principal: SESSION_A }));
-    await sleep(50);
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "approve", scope: "session" });
     await expect(hostHold).resolves.toEqual({ kind: "approved", scope: "session" });
     const host = detailsFor({ host: "api.example.com", method: "POST", path: "/write" });
@@ -635,7 +677,7 @@ describe("authenticated session approval authority", () => {
     expect(approvals.hasGrant(host, SESSION_B)).toBe(false);
 
     const ttlHold = approvals.hold(holdInput({ host: "ttl.example.com", principal: SESSION_A }));
-    await sleep(50);
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "approve", scope: "session", ttlMs: 60_000 });
     await expect(ttlHold).resolves.toEqual({ kind: "approved", scope: "session" });
     const ttl = detailsFor({ host: "ttl.example.com", method: "POST", path: "/write" });
@@ -650,19 +692,19 @@ describe("authenticated session approval authority", () => {
     const mcpInput = mcpHoldInput(DESTRUCTIVE_TOOL);
     mcpInput.principal = SESSION_A;
     const mcpHold = approvals.hold(mcpInput);
-    await sleep(50);
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "approve", scope: "session", mcpScope: "tool" });
     await expect(mcpHold).resolves.toEqual({ kind: "approved", scope: "session" });
     expect(approvals.hasGrant(mcpDetails(DESTRUCTIVE_TOOL), SESSION_A)).toBe(true);
     expect(approvals.hasGrant(mcpDetails(DESTRUCTIVE_TOOL), SESSION_B)).toBe(false);
 
     const denied = approvals.hold(holdInput({ path: "/deny", principal: SESSION_A }));
-    await sleep(50);
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "deny", denySession: true });
     await expect(denied).resolves.toEqual({ kind: "denied" });
     await expect(approvals.hold(holdInput({ principal: SESSION_A }))).resolves.toEqual({ kind: "session-denied" });
     const other = approvals.hold(holdInput({ principal: SESSION_B, requestId: "session-b-request" }));
-    await sleep(50);
+    await pendingRecords();
     approvals.cancelForRequest("session-b-request");
     await expect(other).resolves.toEqual({ kind: "cancelled", reason: "client-disconnected" });
   });
@@ -675,13 +717,13 @@ describe("authenticated session approval authority", () => {
       { kind: "anonymous-utility" as const, authenticated: true, label: "utility forwarder (request-only)" },
     ]) {
       const held = approvals.hold(holdInput({ principal }));
-      await sleep(50);
+      await pendingRecords();
       writeDecision(pendingIds()[0], { decision: "approve", scope: "session", ttlMs: 60_000 });
       await expect(held).resolves.toEqual({ kind: "denied" });
       expect(approvals.grantSummaries()).toEqual([]);
 
       const denied = approvals.hold(holdInput({ principal }));
-      await sleep(50);
+      await pendingRecords();
       writeDecision(pendingIds()[0], { decision: "deny", denySession: true });
       await expect(denied).resolves.toEqual({ kind: "denied" });
       expect(approvals.grantSummaries()).toEqual([]);
@@ -692,7 +734,7 @@ describe("authenticated session approval authority", () => {
     attachWatcher();
     const approvals = manager();
     const requestHold = approvals.hold(holdInput({ principal: SESSION_A, requestId: "request-a" }));
-    await sleep(50);
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "approve", scope: "request" });
     await expect(requestHold).resolves.toEqual({ kind: "approved", scope: "request" });
     const details = detailsFor({ host: "api.example.com", method: "POST", path: "/v1/things" });
@@ -701,11 +743,11 @@ describe("authenticated session approval authority", () => {
     expect(approvals.hasGrant(details, SESSION_A, "request-a")).toBe(false);
 
     const sessionHold = approvals.hold(holdInput({ principal: SESSION_A }));
-    await sleep(50);
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "approve", scope: "session" });
     await expect(sessionHold).resolves.toEqual({ kind: "approved", scope: "session" });
     const pending = approvals.hold(holdInput({ host: "other.example.com", principal: SESSION_A }));
-    await sleep(50);
+    await pendingRecords();
     approvals.revokeSession(SESSION_A.sessionKey);
     await expect(pending).resolves.toEqual({ kind: "cancelled", reason: "session-ended" });
     expect(approvals.hasGrant(details, SESSION_A)).toBe(false);
@@ -724,7 +766,7 @@ describe("bounded TTL and one-shot grants", () => {
     let nowMs = 1_000_000;
     const approvals = manager({ now: () => nowMs, holdSeconds: 0.4 });
     const held = approvals.hold(holdInput());
-    await sleep(50);
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "approve", scope: "session", ttlMs: 60_000 });
     await expect(held).resolves.toEqual({ kind: "approved", scope: "session" });
 
@@ -739,7 +781,7 @@ describe("bounded TTL and one-shot grants", () => {
 
     // The write is held for a human again rather than silently admitted.
     const reheld = approvals.hold(holdInput({ path: "/anything" }));
-    await sleep(60);
+    await pendingRecords();
     expect(pendingIds()).toHaveLength(1);
     await expect(reheld).resolves.toEqual({ kind: "timeout" });
   });
@@ -794,7 +836,7 @@ describe("bounded TTL and one-shot grants", () => {
     // A 60s TTL grant: the bounded kind whose lifetime the clocks measure.
     async function mintSessionGrant(approvals: WriteApprovalManager): Promise<void> {
       const held = approvals.hold(holdInput());
-      await sleep(50);
+      await pendingRecords();
       writeDecision(pendingIds()[0], { decision: "approve", scope: "session", ttlMs: 60_000 });
       await expect(held).resolves.toEqual({ kind: "approved", scope: "session" });
     }
@@ -896,7 +938,7 @@ describe("bounded TTL and one-shot grants", () => {
       });
 
       const oneShot = approvals.hold(holdInput({ path: "/one-shot" }));
-      await sleep(50);
+      await pendingRecords();
       writeDecision(pendingIds()[0], { decision: "approve", scope: "request" });
       await expect(oneShot).resolves.toEqual({ kind: "approved", scope: "request" });
 
@@ -916,7 +958,7 @@ describe("bounded TTL and one-shot grants", () => {
     let nowMs = 1_000_000;
     const approvals = manager({ now: () => nowMs });
     const held = approvals.hold(holdInput());
-    await sleep(50);
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "approve", scope: "session", ttlMs: 60_000 });
     await expect(held).resolves.toEqual({ kind: "approved", scope: "session" });
 
@@ -965,7 +1007,7 @@ describe("bounded TTL and one-shot grants", () => {
     let nowMs = 1_000_000;
     const approvals = manager({ now: () => nowMs, requestGrantMs: 30_000 });
     const held = approvals.hold(holdInput());
-    await sleep(50);
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "approve", scope: "request" });
     await expect(held).resolves.toEqual({ kind: "approved", scope: "request" });
 
@@ -1002,13 +1044,13 @@ describe("session-wide write deny", () => {
     const denyId = approvals.denyState().id;
 
     writeControl({ denyId });
-    await sleep(120);
+    await clearApplied(approvals, denyId);
     expect(sessionDenyActive(approvals)).toBe(false);
     // The nonce rotates on apply: replaying the consumed file is inert.
     expect(approvals.denyState().id).not.toBe(denyId);
 
     const held = approvals.hold(holdInput({ path: "/after-clear", requestId: "req-after-clear" }));
-    await sleep(60);
+    await pendingRecords();
     expect(pendingIds()).toHaveLength(1);
     writeDecision(pendingIds()[0], { decision: "approve", scope: "request" });
     await expect(held).resolves.toEqual({ kind: "approved", scope: "request" });
@@ -1021,14 +1063,20 @@ describe("session-wide write deny", () => {
 
   test("a control file that is not a root-owned regular file is rejected before any state change", async () => {
     attachWatcher();
-    const approvals = manager({ holdSeconds: 0.4, decisionOwnerUid: OWN_UID });
+    const logs: string[] = [];
+    const approvals = manager({ holdSeconds: 0.4, decisionOwnerUid: OWN_UID, log: (line) => logs.push(line) });
     await denyAllWrites(approvals);
     const denyId = approvals.denyState().id;
 
     // Same gate as decision files (`!stat.isFile() || stat.uid !== owner`):
     // a directory standing in for the control record never reaches the parse.
     fs.mkdirSync(path.join(decisionsDir, `control-${controlRequestId()}.json`));
-    await sleep(120);
+    // Recorded proof: the poller has examined the record and the gate has
+    // refused it, so the state below is the state after that scan. It does
+    // not show that no LATER tick applies it; "a control path that is not a
+    // regular file is rejected BY THE GATE" keeps the real settle window for
+    // that.
+    await until(() => logs.some((line) => line.includes("ignored non-root control file")), "the gate to refuse the control record");
     expect(approvals.denyState().id).toBe(denyId);
     await expect(approvals.hold(holdInput())).resolves.toEqual({ kind: "session-denied" });
   });
@@ -1044,6 +1092,8 @@ describe("session-wide write deny", () => {
     writeControl({ denyId, control: "grant-everything" });
     writeControl({ denyId: "not-a-nonce" });
     writeControl({});
+    // Waited proof, kept on purpose: several real poll ticks pass over the
+    // rejected records and none of them changes the deny.
     await sleep(150);
 
     expect(approvals.denyState().id).toBe(denyId);
@@ -1084,7 +1134,7 @@ describe("session-wide write deny", () => {
     const firstDenyId = approvals.denyState().id;
 
     writeControl({ denyId: firstDenyId });
-    await sleep(120);
+    await clearApplied(approvals, firstDenyId);
     expect(sessionDenyActive(approvals)).toBe(false);
 
     // A second deny gets a fresh nonce; the earlier clear (and any copy of it)
@@ -1092,6 +1142,7 @@ describe("session-wide write deny", () => {
     await denyAllWrites(approvals);
     expect(sessionDenyActive(approvals)).toBe(true);
     writeControl({ denyId: firstDenyId });
+    // Waited proof, kept on purpose: the only test of the stale-nonce branch.
     await sleep(120);
     expect(sessionDenyActive(approvals)).toBe(true);
   });
@@ -1101,7 +1152,7 @@ describe("session-wide write deny", () => {
     const approvals = manager({ holdSeconds: 0.4 });
     const mcp = { agent: "codex" as const, serverId: "codex:user:posthog", server: "posthog", method: "tools/call", tool: "deleteFeatureFlag" };
     const held = approvals.hold(holdInput({ category: "mcp-tool", host: "mcp.posthog.com", path: "/mcp", mcp }));
-    await sleep(50);
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "deny", scope: "session", mcpScope: "tool" });
     await expect(held).resolves.toEqual({ kind: "denied" });
 
@@ -1119,11 +1170,10 @@ describe("session-wide write deny", () => {
     await expect(approvals.hold(holdInput({ category: "mcp-tool", host: "mcp.posthog.com", path: "/mcp", mcp })))
       .resolves.toEqual({ kind: "session-denied" });
 
-    writeControl({ denyId: approvals.denyState().id });
-    await sleep(120);
+    await clearDeny(approvals);
     expect(approvals.grantSummaries()).toEqual([]);
     const reheld = approvals.hold(holdInput({ category: "mcp-tool", host: "mcp.posthog.com", path: "/mcp", mcp }));
-    await sleep(60);
+    await pendingRecords();
     expect(pendingIds()).toHaveLength(1);
     await expect(reheld).resolves.toEqual({ kind: "timeout" });
   });
@@ -1180,7 +1230,7 @@ describe("session-wide write deny", () => {
 
     // The one channel that does revoke it.
     writeControl({ denyId });
-    await sleep(120);
+    await clearApplied(approvals, denyId);
     expect(approvals.grantSummaries()).toEqual([]);
   });
 
@@ -1221,8 +1271,7 @@ describe("clearing returns to ask, never to a standing allow", () => {
     expect(approvals.hasGrant(mcpDetails(SAFE_TOOL), SESSION_A)).toBe(true);
 
     // 3. `runfree approvals --clear-deny`.
-    writeControl({ denyId: approvals.denyState().id });
-    await sleep(120);
+    await clearDeny(approvals);
 
     // The regression: the tool the operator explicitly forbade must not be
     // readmitted by the allow that was hiding underneath the deny.
@@ -1233,7 +1282,7 @@ describe("clearing returns to ask, never to a standing allow", () => {
     // Back to asking: a human sees the call again instead of it being forwarded
     // with credentials and no prompt.
     const reheld = approvals.hold(holdInput({ category: "mcp-tool", host: MCP_HOST, path: "/mcp", mcp: DESTRUCTIVE_TOOL }));
-    await sleep(60);
+    await pendingRecords();
     expect(pendingIds()).toHaveLength(1);
     await expect(reheld).resolves.toEqual({ kind: "timeout" });
   });
@@ -1248,8 +1297,7 @@ describe("clearing returns to ask, never to a standing allow", () => {
     await approveMcp(approvals, SAFE_TOOL, { scope: "session", mcpScope: "server-tools" });
     expect(approvals.hasGrant(mcpDetails(DESTRUCTIVE_TOOL), SESSION_A)).toBe(false);
 
-    writeControl({ denyId: approvals.denyState().id });
-    await sleep(120);
+    await clearDeny(approvals);
 
     expect(approvals.hasGrant(mcpDetails(DESTRUCTIVE_TOOL), SESSION_A)).toBe(false);
     expect(approvals.grantSummaries()).toEqual([]);
@@ -1260,18 +1308,17 @@ describe("clearing returns to ask, never to a standing allow", () => {
     const approvals = manager({ holdSeconds: 0.4 });
 
     const hostHold = approvals.hold(holdInput());
-    await sleep(50);
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "approve", scope: "session" });
     await expect(hostHold).resolves.toEqual({ kind: "approved", scope: "session" });
     const oneShot = approvals.hold(holdInput({ path: "/one-shot" }));
-    await sleep(50);
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "approve", scope: "request" });
     await expect(oneShot).resolves.toEqual({ kind: "approved", scope: "request" });
     await denyMcpTool(approvals, DESTRUCTIVE_TOOL);
     expect(approvals.grantSummaries()).toHaveLength(3);
 
-    writeControl({ denyId: approvals.denyState().id });
-    await sleep(120);
+    await clearDeny(approvals);
 
     expect(approvals.hasGrant(detailsFor({ host: "api.example.com", method: "PUT", path: "/anything" }), SESSION_A)).toBe(false);
     expect(approvals.hasGrant(detailsFor({ host: "api.example.com", method: "POST", path: "/one-shot" }), SESSION_A)).toBe(false);
@@ -1327,6 +1374,8 @@ describe("host-authority file gate", () => {
     fs.mkdirSync(controlPath);
     expect(fs.statSync(controlPath).uid).toBe(OWN_UID);
     expect(fs.statSync(controlPath).isFile()).toBe(false);
+    // Waited proof, kept on purpose: several real poll ticks pass, the deny
+    // survives all of them, and the gate logs its refusal exactly once.
     await sleep(150);
     expect(sessionDenyActive(approvals)).toBe(true);
     expect(approvals.denyState().id).toBe(denyId);
@@ -1354,7 +1403,7 @@ describe("host-authority file gate", () => {
     const logs: string[] = [];
     const approvals = manager({ holdSeconds: 0.5, log: (line) => logs.push(line) });
     const held = approvals.hold(holdInput());
-    await sleep(50);
+    await pendingRecords();
     const [id] = pendingIds();
 
     fs.mkdirSync(path.join(decisionsDir, `${id}.json`));
@@ -1402,9 +1451,9 @@ describe("one-shot grant key bounding", () => {
       principal: SESSION_A,
       revalidate: () => true,
     });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await pendingRecords();
     writeDecision(pendingIds()[0], { decision: "approve", scope: "request" });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await until(() => pendingIds().length === 0, "the retry hold to resolve");
 
     const rawDetails = {
       host: "api.example.com",
@@ -1435,16 +1484,24 @@ test("a new proxy process rejects old heartbeat and decisions before granting au
 });
 
 test("an old process control cannot clear a current session denial; a current control can", async () => {
-  const approvals = manager({ processEpoch: "b".repeat(64) });
+  const logs: string[] = [];
+  const approvals = manager({ processEpoch: "b".repeat(64), log: (line) => logs.push(line) });
   fs.writeFileSync(path.join(decisionsDir, APPROVALS_WATCHER_HEARTBEAT_FILE), "b".repeat(64));
   await denyAllWrites(approvals);
   const denial = approvals.grantSummaries().find((grant) => grant.effect === "deny");
   expect(denial).toBeDefined();
-  writeControl({ sessionId: SESSION_A.sessionId, denyId: approvals.denyState().id, processEpoch: "a".repeat(64) });
-  await sleep(60);
+  const denyId = approvals.denyState().id;
+  writeControl({ sessionId: SESSION_A.sessionId, denyId, processEpoch: "a".repeat(64) });
+  // Recorded proof: the poller has examined the old-epoch record and refused
+  // it, so the deny below is the deny after that scan. It does not show that
+  // no LATER tick applies it; "a malformed or foreign-schema control file is
+  // rejected before any state change" keeps the real settle window for the
+  // same rejection branch.
+  await until(() => logs.some((line) => line.includes("ignored malformed control file")), "the old-epoch control record to be refused");
   expect(sessionDenyActive(approvals)).toBe(true);
-  writeControl({ sessionId: SESSION_A.sessionId, denyId: approvals.denyState().id });
-  await sleep(60);
+  expect(approvals.denyState().id).toBe(denyId);
+  writeControl({ sessionId: SESSION_A.sessionId, denyId });
+  await clearApplied(approvals, denyId);
   expect(sessionDenyActive(approvals)).toBe(false);
 });
 
@@ -1465,6 +1522,7 @@ describe("headless session writes (spec §3.5)", () => {
     await expect(approvals.hold(holdInput({ principal: HEADLESS_A, path: "/v1/things?token=secret" })))
       .resolves.toEqual({ kind: "headless-denied" });
     expect(Date.now() - startedAt).toBeLessThan(500);
+    // Waited proof, kept on purpose: no pending record appears later either.
     await sleep(50);
     expect(pendingIds()).toEqual([]);
     const events = headlessEvents(lines);
@@ -1487,7 +1545,7 @@ describe("headless session writes (spec §3.5)", () => {
     const lines: string[] = [];
     const approvals = manager({ log: (line) => lines.push(line) });
     const held = approvals.hold(holdInput({ principal: SESSION_A }));
-    await sleep(50);
+    await pendingRecords();
     expect(pendingIds()).toHaveLength(1);
     expect(headlessEvents(lines)).toEqual([]);
     writeDecision(pendingIds()[0], { decision: "deny" });
@@ -1529,7 +1587,7 @@ describe("headless session writes (spec §3.5)", () => {
     attachWatcher();
     const approvals = manager({ maxHeld: 1 });
     const held = approvals.hold(holdInput({ path: "/one" }));
-    await sleep(50);
+    await pendingRecords();
     expect(pendingIds()).toHaveLength(1);
     await expect(approvals.hold(holdInput({ path: "/two" }))).resolves.toEqual({ kind: "capacity" });
     await expect(approvals.hold(holdInput({ principal: HEADLESS_A, path: "/two" })))
@@ -1569,6 +1627,7 @@ describe("headless session writes (spec §3.5)", () => {
       revalidate: () => true,
     };
     approvals.notePendingRetryApproval({ ...input, principal: HEADLESS_A });
+    // Waited proof, kept on purpose: no pending record appears later either.
     await sleep(50);
     expect(pendingIds()).toEqual([]);
     expect(headlessEvents(lines)).toEqual([expect.objectContaining({
@@ -1580,7 +1639,7 @@ describe("headless session writes (spec §3.5)", () => {
     })]);
     // An interactive session on the same path still gets its retry approval.
     approvals.notePendingRetryApproval({ ...input, principal: SESSION_A });
-    await sleep(50);
+    await pendingRecords();
     expect(pendingIds()).toHaveLength(1);
     expect(headlessEvents(lines)).toHaveLength(1);
   });
@@ -1590,7 +1649,7 @@ describe("headless session writes (spec §3.5)", () => {
     const lines: string[] = [];
     const approvals = manager({ maxHeld: 1, log: (line) => lines.push(line) });
     const held = approvals.hold(holdInput({ path: "/one" }));
-    await sleep(50);
+    await pendingRecords();
     approvals.notePendingRetryApproval({
       host: "ws.example.com",
       method: "GET",
@@ -1624,6 +1683,8 @@ describe("headless session writes (spec §3.5)", () => {
     const approvals = manager();
     const forgedId = "f".repeat(32);
     writeDecision(forgedId, { decision: "approve", scope: "session" });
+    // Waited proofs, kept on purpose: real time passes with the forged
+    // decision on disk, before and after the write, and nothing reads it.
     await sleep(60);
     await expect(approvals.hold(holdInput({ principal: HEADLESS_A }))).resolves.toEqual({ kind: "headless-denied" });
     await sleep(60);
