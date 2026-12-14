@@ -100,12 +100,18 @@ export function resolveDeclaredBun(bunw: string = BUNW_PATH): BunResolution {
   return { unavailable: firstLine?.trim() ?? String(probe.error ?? `exit ${probe.status}`) };
 }
 
+/** The side file Bun writes a bundle's source map to. */
+function sourceMapPath(outfile: string): string {
+  return `${outfile}.map`;
+}
+
 function buildBundle(bun: string, entry: string, outfile: string, external: readonly string[]): void {
   fs.mkdirSync(path.dirname(outfile), { recursive: true });
-  // Build to a temporary name and rename into place: a concurrently running
+  // Build under temporary names and rename into place: a concurrently running
   // Vitest invocation spawning the bundle must see the previous complete file
   // or the new one, never a partial write.
   const staging = `${outfile}.building-${process.pid}`;
+  const stagedBundle = path.join(staging, path.basename(outfile));
   const result = childProcess.spawnSync(
     bun,
     [
@@ -114,13 +120,18 @@ function buildBundle(bun: string, entry: string, outfile: string, external: read
       "--target=node",
       "--packages=bundle",
       ...external.map((pattern) => `--external=${pattern}`),
-      "--sourcemap=inline",
-      `--outfile=${staging}`,
+      // A side file, not inline. Node reads and scans the whole bundle on
+      // every start, and an inline map triples the CLI bundle (4 MB of code,
+      // 10 MB of map): measured, 182 ms per start inline against 100 ms
+      // linked. Node opens the map only when it prints a stack trace.
+      "--sourcemap=linked",
+      `--outdir=${staging}`,
+      `--entry-naming=${path.basename(outfile)}`,
     ],
     { cwd: repoRoot, encoding: "utf8" },
   );
-  if (result.error || result.status !== 0) {
-    fs.rmSync(staging, { force: true });
+  if (result.error || result.status !== 0 || !fs.existsSync(stagedBundle)) {
+    fs.rmSync(staging, { recursive: true, force: true });
     // The declared Bun is present but cannot bundle the entry. Fail the run
     // instead of silently falling back: the release binary is built the same
     // way, so this is a real breakage worth surfacing here.
@@ -128,7 +139,12 @@ function buildBundle(bun: string, entry: string, outfile: string, external: read
       `test bundle build failed for ${path.relative(repoRoot, entry)}:\n${result.stderr ?? String(result.error)}`,
     );
   }
-  fs.renameSync(staging, outfile);
+  // The map first: a start between the two renames then pairs the previous
+  // bundle with the new map (a wrong line in a stack trace at worst), never a
+  // bundle with no map.
+  if (fs.existsSync(sourceMapPath(stagedBundle))) fs.renameSync(sourceMapPath(stagedBundle), sourceMapPath(outfile));
+  fs.renameSync(stagedBundle, outfile);
+  fs.rmSync(staging, { recursive: true, force: true });
 }
 
 export function buildAll(bundles: readonly BundleSpec[], bunw: string = BUNW_PATH): void {
@@ -136,7 +152,10 @@ export function buildAll(bundles: readonly BundleSpec[], bunw: string = BUNW_PAT
   if ("unavailable" in resolution) {
     // Never leave a stale bundle behind for the harnesses to prefer over
     // current sources.
-    for (const { outfile } of bundles) fs.rmSync(outfile, { force: true });
+    for (const { outfile } of bundles) {
+      fs.rmSync(outfile, { force: true });
+      fs.rmSync(sourceMapPath(outfile), { force: true });
+    }
     process.stderr.write(
       `test bundles: ./bunw could not provide the declared Bun (${resolution.unavailable}); subprocess tests will spawn through tsx (slower)\n`,
     );

@@ -387,9 +387,10 @@ export function expectedTokenSyncComponents() {
 
 // The startup-provided validation proof a warm launch hands the admin state.
 export function tokenSyncValidatedRuntime(proxyId = "proxy-id") {
+  const contract = expectedTokenSyncContract();
   return {
-    components: expectedTokenSyncComponents(),
-    contractHash: expectedTokenSyncContractHash(),
+    components: contract.components,
+    contractHash: contract.contractHash ?? "",
     mcpOAuthCallbackPort: mcpOAuthCallbackPort(tmp),
     mcpOAuthCallbackTopologyVersion: 2 as const,
     projectId: projectHash(tmp),
@@ -522,9 +523,12 @@ export function installTokenSyncDockerFake(options: {
   const fakeProxySecretStore = new Set<string>();
   // Tmpfs writes seen per token, for FAKE_DOCKER_MARKER_SWAP_ON_WRITE.
   const fakeProxyWriteCounts = new Map<string, number>();
+  // One contract for both fields: each `expectedTokenSync*` call rebuilds the
+  // whole runtime plan.
+  const expectedContract = expectedTokenSyncContract();
   const validationMarkerJson = JSON.stringify({
-    components: expectedTokenSyncComponents(),
-    contractHash: expectedTokenSyncContractHash(),
+    components: expectedContract.components,
+    contractHash: expectedContract.contractHash ?? "",
     mcpOAuthCallbackPort: mcpOAuthCallbackPort(tmp),
     mcpOAuthCallbackTopologyVersion: 2,
     proofVersion: 4,

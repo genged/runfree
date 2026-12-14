@@ -21,6 +21,11 @@ import type { RuntimeContext } from "./types.ts";
  */
 export function selectEffectiveRuntimeGenerationForTest(context: RuntimeContext): ActiveRuntimePlan {
   const plan = activeRuntimePlanFromContext(context);
+  // Already resolved from a selected generation: its digest is the one this
+  // would select again, so the pointer and the plan read back from it would
+  // both come out unchanged. Callers ask once per faked Docker call, and the
+  // repeat cost a second plan and two fsyncs each time.
+  if (plan.activeRuntime.state === "effective") return plan;
   const { stateDir } = context.project.paths;
   const digest = plan.components.materializationDigest;
   const manifest: RuntimeGenerationManifest = {

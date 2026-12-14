@@ -348,18 +348,33 @@ export async function startProxy(options: {
   children.add(child);
   child.stdout?.setEncoding("utf8");
   child.stderr?.setEncoding("utf8");
-  child.stdout?.on("data", (chunk: string) => {
+  // Woken by each chunk the child writes, so a wait ends when the line it
+  // waits for arrives, not at the next tick of a poll.
+  const outputWaiters = new Set<() => void>();
+  const appendOutput = (chunk: string): void => {
     output += chunk;
-  });
-  child.stderr?.on("data", (chunk: string) => {
-    output += chunk;
-  });
+    for (const check of Array.from(outputWaiters)) check();
+  };
+  child.stdout?.on("data", appendOutput);
+  child.stderr?.on("data", appendOutput);
 
-  const waitForOutput = async (pattern: string | RegExp, label = String(pattern)): Promise<void> => {
-    await waitUntil(() => {
-      const current = output;
-      return typeof pattern === "string" ? current.includes(pattern) : pattern.test(current);
-    }, `${label}\n${output}`);
+  // The bound is the same hang backstop `waitUntil` uses.
+  const waitForOutput = (pattern: string | RegExp, label = String(pattern), timeoutMs = 20_000): Promise<void> => {
+    const matched = (): boolean => typeof pattern === "string" ? output.includes(pattern) : pattern.test(output);
+    if (matched()) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const check = (): void => {
+        if (!matched()) return;
+        clearTimeout(timer);
+        outputWaiters.delete(check);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        outputWaiters.delete(check);
+        reject(new Error(`timed out waiting for ${label}\n${output}`));
+      }, timeoutMs);
+      outputWaiters.add(check);
+    });
   };
 
   await Promise.race([
@@ -405,8 +420,12 @@ export function createUpstreamCertificate(dir: string, options: {
     childProcess.execFileSync("openssl", [
       "req",
       "-x509",
+      // An EC key: generating it takes about 5 ms, an RSA-2048 key 80 ms or
+      // more, and nothing here depends on the upstream's key type.
       "-newkey",
-      "rsa:2048",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:prime256v1",
       "-nodes",
       "-keyout",
       keyPath,
