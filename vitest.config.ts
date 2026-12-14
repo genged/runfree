@@ -36,6 +36,21 @@ const repoMutatingTests = [
 const moduleReplacingTests = moduleReplacingTestFiles(import.meta.dirname);
 const isolateEveryFile = process.env.RUNFREE_TEST_ISOLATE === "1";
 
+// One worker per core for the two parallel projects (they share a sequence
+// group, so Vitest requires the same count; it runs groups one after another,
+// never side by side, so a slower one-worker group cannot overlap them).
+//
+// Half the cores was the setting while subprocess spawns booted through tsx
+// (~1.5 s of CPU each) and threads, not forks, ran the files: a worker per
+// core then starved spawned children past their timing bounds. With prebuilt
+// bundles the suite no longer fills a core per worker. Measured on two cores
+// (2026-12-14): at one worker the CPU averaged 43% busy and a core sat idle in
+// 63% of one-second samples, mostly while files waited on child processes
+// and timers; two workers averaged 70% busy and cut the run from 291 s to
+// 171 s, with no failure in four plain runs and one RUNFREE_TEST_ISOLATE=1
+// run. Each worker adds about 250 MB at peak, with its proxies.
+const PARALLEL_WORKERS = "100%";
+
 // The installable-cli files run the CLI inside their worker
 // (tests/support/in-process-cli.ts) and spawn the prebuilt bundle only where
 // a real process is the point, so they run in the parallel group.
@@ -240,9 +255,8 @@ export default defineConfig({
           // per project) and builds once per invocation, so another project
           // may declare it too.
           globalSetup: [pinnedGitSetup, "tests/support/build-test-bundles.ts"],
-          // Many files spawn subprocesses, so a worker per core oversubscribes
-          // the CPU and starves those children past their timing bounds.
-          maxWorkers: "50%",
+          // See PARALLEL_WORKERS for how many and why.
+          maxWorkers: PARALLEL_WORKERS,
           sequence: { groupOrder: 0 },
         },
       },
@@ -256,7 +270,7 @@ export default defineConfig({
             // Same bundles and same sequence group as `parallel`: the two
             // projects share the workers, and the setup builds once.
             globalSetup: [pinnedGitSetup, "tests/support/build-test-bundles.ts"],
-            maxWorkers: "50%",
+            maxWorkers: PARALLEL_WORKERS,
             sequence: { groupOrder: 0 },
           },
         }]
