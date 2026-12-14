@@ -99,7 +99,15 @@ const HEADLESS_DENIAL_BOUND_MS = 15_000;
  * launch, so it must outlast startup through the stub's ready mark (seconds on
  * a warm runtime); everything past that is time the case only waits.
  */
-const WAITED_OUT_TIMEOUT_SECONDS = 30;
+const WAITED_OUT_TIMEOUT_SECONDS = 15;
+/**
+ * The final-event grace the lingering case runs with. The product's 30 s grace
+ * is shortened through its host-only, shorten-only test override; what the
+ * case proves is that the grace (not the timeout) ends the run and keeps its
+ * success, which does not depend on the length. It stays well above the
+ * stub's own gap between printing its result and reaching its linger.
+ */
+const LINGER_GRACE_MS = 3_000;
 
 /** The write probe host. Every case starts and ends with it at `writeAction=allow`. */
 const WRITE_HOST = "runfree-headless-write.invalid";
@@ -717,9 +725,11 @@ describe("headless runs (runfree run) on the real backend", () => {
     const tag = "linger";
     let run: StartedRun | undefined;
     try {
-      // The bound is far above the 30 s grace, so only the grace can end it.
+      // The bound is far above the shortened grace, so only the grace can end it.
       const started = Date.now();
-      run = startRun(fixture, writePrompt(fixture, { tag, lingerAfterResult: true }), ["--timeout", "300s"]);
+      run = startRun(fixture, writePrompt(fixture, { tag, lingerAfterResult: true }), ["--timeout", "300s"], {
+        RUNFREE_TEST_HEADLESS_FINAL_EVENT_GRACE_MS: String(LINGER_GRACE_MS),
+      });
       const outcome = await finishRun(run, 300_000 + RUN_READY_TIMEOUT_MS, "lingering run");
       const elapsedMs = Date.now() - started;
       expect(fs.existsSync(path.join(stubDir(fixture, tag), "result-printed")), "the stub never printed its result").toBe(true);

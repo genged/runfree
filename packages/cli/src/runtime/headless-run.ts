@@ -87,6 +87,23 @@ export const HEADLESS_RUN_EXIT = Object.freeze({
  * output after that event restarts the wait.
  */
 export const HEADLESS_FINAL_EVENT_GRACE_MS = 30_000;
+/** Test-only shortening of the final-event grace, so a live case need not wait out 30 s. */
+export const HEADLESS_FINAL_EVENT_GRACE_OVERRIDE_ENV = "RUNFREE_TEST_HEADLESS_FINAL_EVENT_GRACE_MS";
+const HEADLESS_FINAL_EVENT_GRACE_MIN_OVERRIDE_MS = 1_000;
+
+/**
+ * The final-event grace for this process. The override is read from the host
+ * CLI's own environment, which neither the agent container nor project files
+ * can set. It may only shorten the grace: digits only, clamped to
+ * [1 s, `HEADLESS_FINAL_EVENT_GRACE_MS`]; anything else keeps the default.
+ * The grace bounds liveness and cost, not authority: it only decides how soon
+ * Runfree stops an agent that already printed its final result.
+ */
+export function headlessFinalEventGraceMs(env: NodeJS.ProcessEnv): number {
+  const override = env[HEADLESS_FINAL_EVENT_GRACE_OVERRIDE_ENV];
+  if (override === undefined || !/^[0-9]{1,9}$/u.test(override)) return HEADLESS_FINAL_EVENT_GRACE_MS;
+  return Math.min(HEADLESS_FINAL_EVENT_GRACE_MS, Math.max(HEADLESS_FINAL_EVENT_GRACE_MIN_OVERRIDE_MS, Number(override)));
+}
 /** How long the captured streams, the parser, and the record writes get to finish after the launch. */
 export const HEADLESS_DRAIN_BOUND_MS = 10_000;
 /** The denial count reads the proxy log from a little before the run, for clock skew; the session filter keeps it exact. */
@@ -127,7 +144,7 @@ export type HeadlessRunDeps = Readonly<{
   acquireLock: (input: AcquireHeadlessRunLockInput) => HeadlessRunLock;
   signals: HeadlessRunSignalSource;
   setTimer: (ms: number, fire: () => void) => () => void;
-  /** `HEADLESS_FINAL_EVENT_GRACE_MS`; tests shorten it. */
+  /** `headlessFinalEventGraceMs`: the 30 s default unless a test shortens it. */
   finalEventGraceMs: number;
   now: () => Date;
   stdout: (line: string) => void;
@@ -153,7 +170,7 @@ const DEFAULT_DEPS: HeadlessRunDeps = Object.freeze({
     const timer = setTimeout(fire, ms);
     return () => clearTimeout(timer);
   },
-  finalEventGraceMs: HEADLESS_FINAL_EVENT_GRACE_MS,
+  finalEventGraceMs: headlessFinalEventGraceMs(process.env),
   now: () => new Date(),
   stdout: (line: string) => console.log(line),
   credentialPreflight: (context: RuntimeContext, io: RuntimeIO) => io.admin({ kind: "unattended-credential-check" }, context),
