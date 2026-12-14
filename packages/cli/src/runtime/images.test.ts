@@ -1263,12 +1263,9 @@ test.each<[string, GcInspectAnswer]>([
     ]),
     stderr: "",
   })],
-  ["a label change between ls and inspect is refused", (ids, labels) => ({
+  ["labels of a non-object type are refused", (ids, labels) => ({
     status: 0,
-    stdout: JSON.stringify(ids.map((id, index) => ({
-      Id: id,
-      Config: { Labels: index === 0 ? { ...labels, [RUNFREE_IMAGE_ROLE_LABEL]: "agent-runtime" } : labels },
-    }))),
+    stdout: JSON.stringify(ids.map((id, index) => ({ Id: id, Config: { Labels: index === 0 ? "managed" : labels } }))),
     stderr: "",
   })],
 ])("cleanup removes nothing when %s", (_kind, inspectAnswer) => {
@@ -1317,6 +1314,83 @@ test.each<[string, GcInspectAnswer]>([
   } as never, io);
 
   expect(removed).toEqual([]);
+});
+
+test("cleanup removes only images whose labels are exactly this project's, and never lists images by label", () => {
+  const plan = defaultPlan();
+  const dockerfile = path.join(plan.projectRoot, ".runfree", "image", "Dockerfile");
+  fs.mkdirSync(path.dirname(dockerfile), { recursive: true });
+  fs.writeFileSync(dockerfile, "ARG RUNFREE_BASE_IMAGE\nFROM ${RUNFREE_BASE_IMAGE}\n");
+  plan.project.config = {
+    ...defaultConfig(),
+    runtime: {
+      ...defaultConfig().runtime,
+      agent: { build: { context: ".runfree/image", dockerfile: ".runfree/image/Dockerfile" } },
+    },
+  };
+  const projectId = projectHash(plan.projectRoot);
+  const own = {
+    [RUNFREE_MANAGED_IMAGE_LABEL]: "true",
+    [PROJECT_ID_LABEL]: projectId,
+    [RUNFREE_IMAGE_ROLE_LABEL]: AGENT_PROJECT_IMAGE_ROLE,
+  };
+  // Tagged ids answer the project's tag-pattern listing; untagged ids answer
+  // the untagged listing, which is host-wide and so surfaces other images.
+  const ownTagged = `sha256:${"1".repeat(64)}`;
+  const foreignWithOurTag = `sha256:${"2".repeat(64)}`;
+  const ownUntagged = `sha256:${"3".repeat(64)}`;
+  const otherProject = `sha256:${"4".repeat(64)}`;
+  const otherRole = `sha256:${"5".repeat(64)}`;
+  const unlabelled = `sha256:${"6".repeat(64)}`;
+  const labelsById: Record<string, Record<string, string> | null> = {
+    [ownTagged]: own,
+    [foreignWithOurTag]: { [RUNFREE_MANAGED_IMAGE_LABEL]: "true" },
+    [ownUntagged]: own,
+    [otherProject]: { ...own, [PROJECT_ID_LABEL]: "ba9876543210" },
+    [otherRole]: { ...own, [RUNFREE_IMAGE_ROLE_LABEL]: "agent-runtime" },
+    [unlabelled]: null,
+  };
+  const listings: string[][] = [];
+  const removed: string[][] = [];
+  const io = {
+    capture(command: string, args: string[]) {
+      if (command === "docker" && isInventoryListCall(args)) {
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      if (command === "docker" && args.slice(0, 2).join(" ") === "image ls") {
+        listings.push(args);
+        if (args.includes(`reference=runfree/agent-project:${projectId}-*`)) {
+          return { status: 0, stdout: `${ownTagged}\n${foreignWithOurTag}\n`, stderr: "" };
+        }
+        if (args.includes("dangling=true")) {
+          return { status: 0, stdout: [ownUntagged, otherProject, otherRole, unlabelled].join("\n"), stderr: "" };
+        }
+      }
+      if (command === "docker" && args.slice(0, 2).join(" ") === "image inspect") {
+        return {
+          status: 0,
+          stdout: JSON.stringify(args.slice(2).map((id) => ({ Id: id, Config: { Labels: labelsById[id] } }))),
+          stderr: "",
+        };
+      }
+      throw new Error(`unexpected cleanup command: ${command} ${args.join(" ")}`);
+    },
+  } as RuntimeIO;
+  expect(cleanupRunfreeImages({
+    projectRoot: plan.projectRoot,
+    project: plan.project,
+    runtimeRoot: plan.baseRuntimeRoot,
+    env: {},
+  }, {
+    removeImages(refs: string[]) {
+      removed.push(refs);
+      return 0;
+    },
+  } as never, io)).toBe("completed");
+
+  expect(removed).toEqual([[ownTagged, ownUntagged]]);
+  expect(listings).toHaveLength(2);
+  for (const listing of listings) expect(listing.some((arg) => arg.startsWith("label="))).toBe(false);
 });
 
 test("cleanup skips tagged deletion when live image references cannot be inspected", () => {

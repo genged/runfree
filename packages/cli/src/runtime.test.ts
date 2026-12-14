@@ -6713,7 +6713,7 @@ describe("runtime command flow", () => {
         { verb: "up -d --no-deps --force-recreate proxy", profiles: up },
         ...(backend === "engine" ? [{ verb: "up -d --no-deps host_relay", profiles: "host-relay" }] : []),
         { verb: "down --remove-orphans", profiles: "host-relay" },
-        { verb: "down -v --rmi local --remove-orphans", profiles: "host-relay" },
+        { verb: "down -v --remove-orphans", profiles: "host-relay" },
       ]);
     });
 

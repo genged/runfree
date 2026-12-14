@@ -395,6 +395,12 @@ export function destroyLiveFixture(fixture: LiveFixture, options: DestroyLiveFix
     if (volumes.status !== 0 || left.length > 0) {
       throw new Error(`runfree destroy left ${project} volumes behind: ${describeOutput(volumes.output || left.join(" "))}`);
     }
+    // ...and its agent image: one leaked per fixture made every later image
+    // listing on the host slower, so a regression here slows the whole suite.
+    const images = docker(["image", "ls", "-q", "--filter", `reference=runfree/agent-project:${project.replace(/^runfree-/u, "")}-*`]);
+    if (images.status !== 0 || images.stdout.trim() !== "") {
+      throw new Error(`runfree destroy left ${project} agent images behind: ${describeOutput(images.output || images.stdout)}`);
+    }
   }
   if (options.keepHostState) {
     report(`runtime-live: keeping project at ${fixture.projectRoot}`);
