@@ -5,26 +5,7 @@ import path from "node:path";
 import util from "node:util";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-// `service configure` drives clack prompts on a TTY. A test that sets
-// `clack.answer` accepts each prompt's initial value and confirms; every other
-// test gets the real clack.
-const clack = vi.hoisted(() => ({ answer: false }));
-vi.mock("@clack/prompts", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@clack/prompts")>();
-  return {
-    ...actual,
-    multiselect: ((options: Parameters<typeof actual.multiselect>[0]) => clack.answer
-      ? Promise.resolve(options.initialValues ?? [])
-      : actual.multiselect(options)) as typeof actual.multiselect,
-    select: ((options: Parameters<typeof actual.select>[0]) => clack.answer
-      ? Promise.resolve(options.initialValue)
-      : actual.select(options)) as typeof actual.select,
-    confirm: ((options: Parameters<typeof actual.confirm>[0]) => clack.answer
-      ? Promise.resolve(true)
-      : actual.confirm(options)) as typeof actual.confirm,
-  };
-});
-
+import * as clack from "@clack/prompts";
 import {
   normalizeHostname,
   normalizePathPrefix,
@@ -65,6 +46,7 @@ import {
   type ServiceRecords,
 } from "../packages/cli/src/admin/options.ts";
 import { createAdminState } from "../packages/cli/src/admin/context.ts";
+import { CLACK_SERVICE_CONFIGURE_PROMPTS, type ServiceConfigurePrompts } from "../packages/cli/src/admin/service-policy.ts";
 import { projectInfo } from "../packages/cli/src/config.ts";
 import { approveNetworkCandidate } from "../packages/cli/src/control/approvals.ts";
 import { captureDesiredPolicyCandidate } from "../packages/cli/src/control/candidates.ts";
@@ -1393,6 +1375,15 @@ describe("runfree service CLI: user-defined services", () => {
     expect(fs.existsSync(path.join(tmp, ".runfree/network-policy.json"))).toBe(false);
   });
 
+  test("configure asks with the clack prompts unless the caller answers them", () => {
+    expect(CLACK_SERVICE_CONFIGURE_PROMPTS).toEqual({
+      multiselect: clack.multiselect,
+      select: clack.select,
+      text: clack.text,
+      confirm: clack.confirm,
+    });
+  });
+
   test("configure keeps a saved hostRules setting when it re-enables the service", async () => {
     const hostRules = { "registry.npmjs.org": { writeAction: "deny" as const } };
     const saved = desiredServiceEntry(SERVICES.node, { hostRules, writeMode: "read-only" });
@@ -1416,12 +1407,18 @@ describe("runfree service CLI: user-defined services", () => {
     const tty = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
     Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
     Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: true });
-    clack.answer = true;
+    // Accept each prompt's initial value and confirm.
+    const prompts: Partial<ServiceConfigurePrompts> = {
+      multiselect: async (options) => options.initialValues ?? [],
+      select: async (options) => options.initialValue ?? "",
+      confirm: async () => true,
+    };
     try {
       // The apply mirrors `service configure`'s enableDesired: plan, then the
       // typed desired mutation.
       const result = await runAdmin(() => serviceConfigureIntent({ id: "node", reloadProxy: false }, {
         currentEntry: saved,
+        prompts,
         apply: async (input) => {
           const plan = planDesiredServiceEnable(input);
           await mutateDesiredService(context, io, "project", { kind: "enable", id: plan.id, entry: plan.entry });
@@ -1429,7 +1426,6 @@ describe("runfree service CLI: user-defined services", () => {
       }));
       expect(result.status, result.stderr).toBe(0);
     } finally {
-      clack.answer = false;
       Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: tty.stdin });
       Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: tty.stdout });
     }

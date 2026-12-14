@@ -2,32 +2,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import util from "node:util";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-// `runfree mcp configure` drives clack prompts on a TTY. A test that sets
-// `clack.select`/`clack.confirm` answers them; every other test gets clack.
-const clack = vi.hoisted(() => ({
-  select: undefined as undefined | ((options: { message: string; options: Array<{ value: string; label: string }> }) => Promise<unknown>),
-  confirm: undefined as undefined | ((options: { message: string }) => Promise<unknown>),
-}));
-vi.mock("@clack/prompts", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@clack/prompts")>();
-  return {
-    ...actual,
-    select: ((options: Parameters<typeof actual.select>[0]) => clack.select
-      ? clack.select(options as never)
-      : actual.select(options)) as typeof actual.select,
-    confirm: ((options: Parameters<typeof actual.confirm>[0]) => clack.confirm
-      ? clack.confirm(options)
-      : actual.confirm(options)) as typeof actual.confirm,
-  };
-});
-
+import * as clack from "@clack/prompts";
 import type { HostServicesJson } from "@runfree/runtime-contracts/host-services";
 import type { PolicyJson } from "@runfree/runtime-contracts/network-policy";
 import { createAdminState } from "../packages/cli/src/admin/context.ts";
 import type { McpEnableInput } from "../packages/cli/src/admin/admin-core.ts";
-import { type McpLoopbackDeps, printable } from "../packages/cli/src/admin/mcp-admin.ts";
+import { CLACK_CONFIGURE_PROMPTS, type McpConfigurePrompts, type McpLoopbackDeps, printable } from "../packages/cli/src/admin/mcp-admin.ts";
 import type { HostPortOwner } from "../packages/cli/src/host-service-port-owner.ts";
 import type { DiscoveryDeps } from "../packages/cli/src/admin/mcp-discovery.ts";
 import {
@@ -2365,11 +2347,6 @@ async function withTty<T>(action: () => Promise<T>): Promise<T> {
 }
 
 describe("loopback MCP admin surfaces", () => {
-  afterEach(() => {
-    clack.select = undefined;
-    clack.confirm = undefined;
-  });
-
   test("T4: enable of a loopback entry makes no network call, asks only for the approval, and offers no login", async () => {
     writeProjectLoopbackServer();
     const prompts = answers(true);
@@ -2451,21 +2428,27 @@ describe("loopback MCP admin surfaces", () => {
     expect(result.stdout).toContain("to reach the host: runfree host-service add mcp-8089 --port 8089\n");
   });
 
+  test("configure asks with the clack prompts unless the caller answers them", () => {
+    expect(CLACK_CONFIGURE_PROMPTS).toEqual({ select: clack.select, text: clack.text, confirm: clack.confirm });
+  });
+
   test("S7: configure shows the loopback review before the save prompt and offers no OAuth login", async () => {
     writeProjectLoopbackServer();
     const selects: string[] = [];
-    clack.select = async ({ message, options }) => {
-      selects.push(message);
-      expect(options.map((option) => option.value)).toEqual(["keep", "approve"]);
-      return "approve";
-    };
-    clack.confirm = async ({ message }) => {
-      console.log(`<<prompt: ${message}>>`);
-      return true;
+    const prompts: Partial<McpConfigurePrompts> = {
+      select: async ({ message, options }) => {
+        selects.push(message);
+        expect(options.map((option) => option.value)).toEqual(["keep", "approve"]);
+        return "approve";
+      },
+      confirm: async ({ message }) => {
+        console.log(`<<prompt: ${message}>>`);
+        return true;
+      },
     };
 
     const result = await withTty(() => runAdmin(async () => {
-      expect(await mcpConfigureIntent({ agents: [parseMcpAgent("claude")], server: "astro" }, { loopback: loopbackDeps(ASTRO_HOST_SERVICES).deps })).toEqual({});
+      expect(await mcpConfigureIntent({ agents: [parseMcpAgent("claude")], server: "astro" }, { loopback: loopbackDeps(ASTRO_HOST_SERVICES).deps, prompts })).toEqual({});
     }));
 
     expect(result.status, result.stderr).toBe(0);
@@ -2542,9 +2525,8 @@ describe("loopback MCP admin surfaces", () => {
     }
     const explained = await runAdmin(() => mcpExplainIntent({ agent: "claude", server: "remote", json: false }, { loopback: deps }));
     expect(explained.status, explained.stderr).toBe(0);
-    clack.confirm = async () => false;
     const configured = await withTty(() => runAdmin(async () => {
-      expect(await mcpConfigureIntent({ agents: [parseMcpAgent("claude")], server: "tool" }, { loopback: deps })).toEqual({});
+      expect(await mcpConfigureIntent({ agents: [parseMcpAgent("claude")], server: "tool" }, { loopback: deps, prompts: { confirm: async () => false } })).toEqual({});
     }));
     expect(configured.status, configured.stderr).toBe(0);
     expect(reads).toBe(0);
@@ -2632,15 +2614,17 @@ describe("loopback MCP admin surfaces", () => {
 
   test("F2: configure refuses when .mcp.json changes during the review and writes no approval", async () => {
     writeProjectLoopbackServer();
-    clack.select = async () => "approve";
-    clack.confirm = async () => {
-      // The agent rewrites the project config while the person reads the review.
-      writeProjectLoopbackServer("astro", "http://127.0.0.1:9999/mcp");
-      return true;
+    const prompts: Partial<McpConfigurePrompts> = {
+      select: async () => "approve",
+      confirm: async () => {
+        // The agent rewrites the project config while the person reads the review.
+        writeProjectLoopbackServer("astro", "http://127.0.0.1:9999/mcp");
+        return true;
+      },
     };
 
     const result = await withTty(() => runAdmin(async () => {
-      await mcpConfigureIntent({ agents: [parseMcpAgent("claude")], server: "astro" }, { loopback: loopbackDeps(ASTRO_HOST_SERVICES).deps });
+      await mcpConfigureIntent({ agents: [parseMcpAgent("claude")], server: "astro" }, { loopback: loopbackDeps(ASTRO_HOST_SERVICES).deps, prompts });
     }));
 
     expect(result.status).not.toBe(0);
