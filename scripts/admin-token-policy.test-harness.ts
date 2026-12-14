@@ -33,6 +33,7 @@ import {
 } from "../packages/cli/src/admin/options.ts";
 import { flushWarnings } from "../packages/cli/src/warnings.ts";
 import { runCliInProcess, spawnCli } from "../tests/support/in-process-cli.ts";
+import { withoutFsync } from "../tests/support/without-fsync.ts";
 
 export const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
 
@@ -319,19 +320,9 @@ export function tokenSyncRuntimeContext(env: NodeJS.ProcessEnv = {}) {
 // minimal empty desired policy is captured, approved, and published once per
 // test project — swapping the project policy file back afterwards so each
 // test's own policy fixture is untouched.
-// Fixture publication only: approvals and the effective generation fsync every
-// state file, which against a temp dir is pure disk latency (about a quarter
-// of this suite). The admin action under test runs outside this and keeps its
-// real fsyncs; durability is proven in component-state-v2.test.ts.
-function publishFixtureWithoutFsync(publish: () => void): void {
-  const fsyncSync = fs.fsyncSync;
-  fs.fsyncSync = () => {};
-  try {
-    publish();
-  } finally {
-    fs.fsyncSync = fsyncSync;
-  }
-}
+// Fixture publication only: it runs without fsync (about a quarter of this
+// suite). The admin action under test runs outside it and keeps its real
+// fsyncs.
 
 export function ensureSelectedEffectiveControls(): void {
   const project = adminProjectInfoForTokenSync();
@@ -341,7 +332,7 @@ export function ensureSelectedEffectiveControls(): void {
   fs.mkdirSync(path.dirname(policyPath), { recursive: true });
   fs.writeFileSync(policyPath, '{"version":2,"hosts":[]}\n');
   try {
-    publishFixtureWithoutFsync(() => {
+    withoutFsync(() => {
       const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
       approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
       approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
@@ -365,7 +356,7 @@ export function selectEffectiveControlsFromProjectPolicy(): void {
   // compiled from the same hosts and tokens with the version stamp added.
   fs.writeFileSync(policyPath, `${JSON.stringify({ version: 2, ...JSON.parse(original) }, null, 2)}\n`);
   try {
-    publishFixtureWithoutFsync(() => {
+    withoutFsync(() => {
       const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
       approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
       approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");

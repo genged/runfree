@@ -37,6 +37,7 @@ import {
 import { readSessionHostStatus, writeSessionHostStatus } from "./session-host-status.ts";
 import type { ProjectLifecycleLock } from "./sessions.ts";
 import type { CaptureResult } from "./types.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 const CONTAINER_ID = "c".repeat(64);
 const FORWARDER_ID = "a".repeat(64);
@@ -173,17 +174,20 @@ function build(scenario: Scenario): Harness {
     ...(scenario.bound === false ? {} : { containerId: CONTAINER_ID }),
     overrides: { ...owner.overrides },
   });
-  writeSessionContainerRecordV2(stateDir, SESSION_TEST_PROJECT, record);
-  if (scenario.stamped !== false) {
-    writeSessionHostStatus(stateDir, {
-      v: 1,
-      sessionId: record.sessionId,
-      lastHeartbeatAt: "2026-09-29T20:00:00.000Z",
-      aliveUntil: "2026-09-29T20:00:00.000Z",
-      served: "unknown",
-      terminal: "revoking",
-    });
-  }
+  // Fixture state: the record and status a reclaim starts from.
+  withoutFsync(() => {
+    writeSessionContainerRecordV2(stateDir, SESSION_TEST_PROJECT, record);
+    if (scenario.stamped !== false) {
+      writeSessionHostStatus(stateDir, {
+        v: 1,
+        sessionId: record.sessionId,
+        lastHeartbeatAt: "2026-09-29T20:00:00.000Z",
+        aliveUntil: "2026-09-29T20:00:00.000Z",
+        served: "unknown",
+        terminal: "revoking",
+      });
+    }
+  });
 
   const events: string[] = [];
   const proxyAnswers: ProxyAnswer[] = Array.isArray(scenario.proxy) ? [...scenario.proxy] : [scenario.proxy];

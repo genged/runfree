@@ -11,6 +11,7 @@ import {
 } from "./component-state.ts";
 import { activeRuntimePlanFromContext, type ActiveRuntimePlan } from "./plan.ts";
 import type { RuntimeContext } from "./types.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 /**
  * Publishes and selects the runtime generation a startup would record for this
@@ -50,6 +51,7 @@ export function selectEffectiveRuntimeGenerationForTest(context: RuntimeContext)
     fs.writeFileSync(path.join(root, "agent", "compose.yaml"), plan.renderedCompose);
     fs.writeFileSync(runtimeGenerationManifestPath(stateDir, digest), serializeRuntimeGenerationManifest(manifest), { mode: 0o600 });
   }
-  selectEffectiveRuntimeGeneration(stateDir, digest);
+  // Fixture state: the pointer write is not what any caller tests.
+  withoutFsync(() => selectEffectiveRuntimeGeneration(stateDir, digest));
   return activeRuntimePlanFromContext(context);
 }

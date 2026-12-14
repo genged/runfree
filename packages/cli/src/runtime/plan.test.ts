@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { defaultConfig, projectControlPaths, type ProjectInfo } from "../config.ts";
 import { approveNetworkCandidate, approveRuntimeIsolationControl } from "../control/approvals.ts";
@@ -26,35 +26,35 @@ import { createAllocatedSessionContainerRecordV2 } from "./session-containers.ts
 import { createSessionLaunchTarget } from "./session-launch.ts";
 import { createSessionImageDeclarationProof } from "./session-image-declarations.ts";
 import type { RuntimeContext } from "./types.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 let tmp: string;
 
 beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-plan-"));
-  // Control publication fsyncs every state file; against a temp dir that is
-  // pure disk latency. Durability is proven in component-state-v2.test.ts.
-  vi.spyOn(fs, "fsyncSync").mockImplementation(() => {});
 });
 
 afterEach(() => {
-  vi.restoreAllMocks();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
 
 // Runtime environment generation requires a selected effective control
 // generation; publish a minimal one per fixture state dir (idempotent).
+// Fixture state only, so it is published without fsync.
 function ensureSelectedControls(projectRoot: string, project: ProjectInfo): void {
   if (fs.existsSync(path.join(project.paths.controlProxyDir, "active.json"))) return;
   fs.mkdirSync(path.dirname(project.paths.policyPath), { recursive: true });
   if (!fs.existsSync(project.paths.policyPath)) {
     fs.writeFileSync(project.paths.policyPath, '{"version":2,"hosts":[]}\n');
   }
-  const candidate = captureDesiredPolicyCandidate(projectRoot, project.paths.controlCandidatesDir);
-  approveNetworkCandidate(projectRoot, project, candidate, "network-project", "interactive");
-  approveNetworkCandidate(projectRoot, project, candidate, "network-local", "interactive");
-  approveRuntimeIsolationControl(projectRoot, project, "interactive");
-  publishEffectivePolicyGeneration(projectRoot, project);
+  withoutFsync(() => {
+    const candidate = captureDesiredPolicyCandidate(projectRoot, project.paths.controlCandidatesDir);
+    approveNetworkCandidate(projectRoot, project, candidate, "network-project", "interactive");
+    approveNetworkCandidate(projectRoot, project, candidate, "network-local", "interactive");
+    approveRuntimeIsolationControl(projectRoot, project, "interactive");
+    publishEffectivePolicyGeneration(projectRoot, project);
+  });
 }
 
 function projectInfo(projectRoot: string): ProjectInfo {
@@ -275,10 +275,12 @@ test("every plan reads the selected effective policy generation again", () => {
     hosts: [],
     hostServices: { idb: { target: "host-loopback", port: 10882 } },
   }));
-  const candidate = captureDesiredPolicyCandidate(projectRoot, project.paths.controlCandidatesDir);
-  approveNetworkCandidate(projectRoot, project, candidate, "network-project", "interactive");
-  approveNetworkCandidate(projectRoot, project, candidate, "network-local", "interactive");
-  const selected = publishEffectivePolicyGeneration(projectRoot, project);
+  const selected = withoutFsync(() => {
+    const candidate = captureDesiredPolicyCandidate(projectRoot, project.paths.controlCandidatesDir);
+    approveNetworkCandidate(projectRoot, project, candidate, "network-project", "interactive");
+    approveNetworkCandidate(projectRoot, project, candidate, "network-local", "interactive");
+    return publishEffectivePolicyGeneration(projectRoot, project);
+  });
 
   const second = createRuntimePlan(context, { dockerSubnets: [], persistNetwork: false });
 
@@ -315,10 +317,12 @@ test("a declared service parameter passes through only in a plan made from the g
   entry.resolved.parameters = [{ key: "region", envVar: "ACME_REGION", description: "Acme region" }];
   entry.resolved.agentEnv = [...(entry.resolved.agentEnv ?? []), "ACME_REGION"];
   fs.writeFileSync(project.paths.policyPath, JSON.stringify({ version: 2, hosts: [], services: { rust: entry } }));
-  const candidate = captureDesiredPolicyCandidate(projectRoot, project.paths.controlCandidatesDir);
-  approveNetworkCandidate(projectRoot, project, candidate, "network-project", "interactive");
-  approveNetworkCandidate(projectRoot, project, candidate, "network-local", "interactive");
-  const selected = publishEffectivePolicyGeneration(projectRoot, project, { agentEnvValues: { ACME_REGION: "eu-west-1" } });
+  const selected = withoutFsync(() => {
+    const candidate = captureDesiredPolicyCandidate(projectRoot, project.paths.controlCandidatesDir);
+    approveNetworkCandidate(projectRoot, project, candidate, "network-project", "interactive");
+    approveNetworkCandidate(projectRoot, project, candidate, "network-local", "interactive");
+    return publishEffectivePolicyGeneration(projectRoot, project, { agentEnvValues: { ACME_REGION: "eu-west-1" } });
+  });
 
   const after = createRuntimePlan(context, { dockerSubnets: [], persistNetwork: false });
   expect(after.execution.composeEnv.RUNFREE_AGENT_ENV_FILE).toBe(selected.agentEnvPath);

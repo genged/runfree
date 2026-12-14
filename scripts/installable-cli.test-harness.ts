@@ -31,6 +31,7 @@ import type { ActiveRuntimePlan } from "../packages/cli/src/runtime/plan.ts";
 import { selectEffectiveRuntimeGenerationForTest } from "../packages/cli/src/runtime/effective-generation.test-harness.ts";
 import { createRuntimeSecurityContract } from "../packages/cli/src/runtime/security-contract.ts";
 import { runCliInProcess, spawnCli, type CliRunOptions, type CliRunResult } from "../tests/support/in-process-cli.ts";
+import { withoutFsync } from "../tests/support/without-fsync.ts";
 
 export const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
 export const cliPath = path.join(repoRoot, "bin/runfree.js");
@@ -165,11 +166,7 @@ export function runtimeTargetForTsCliProject(project: ProjectInfo): {
   plan: ActiveRuntimePlan;
 } {
   if (project.config.version >= 4 && !readActiveControlSelection(project)) {
-    const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
-    approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
-    approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
-    approveRuntimeIsolationControl(tmp, project, "interactive");
-    publishEffectivePolicyGeneration(tmp, project);
+    publishSelectedControlsFixture(project);
   }
   fs.mkdirSync(path.dirname(project.paths.claudeMcpConfigPath), { recursive: true });
   if (!fs.existsSync(project.paths.claudeMcpConfigPath)) {
@@ -186,13 +183,21 @@ export function runtimeTargetForTsCliProject(project: ProjectInfo): {
   return { contract: createRuntimeSecurityContract(plan), plan };
 }
 
+// Fixture state only: approves the project's current desired controls and
+// selects the generation compiled from them. The CLI command a test is about
+// runs outside this, with real fsync.
+function publishSelectedControlsFixture(project: ProjectInfo): void {
+  withoutFsync(() => {
+    const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
+    approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
+    approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
+    approveRuntimeIsolationControl(tmp, project, "interactive");
+    publishEffectivePolicyGeneration(tmp, project);
+  });
+}
+
 export function selectCurrentDesiredControlsForTsCliProject(): void {
-  const project = projectInfo(tmp, tsCliEnv());
-  const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
-  approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
-  approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
-  approveRuntimeIsolationControl(tmp, project, "interactive");
-  publishEffectivePolicyGeneration(tmp, project);
+  publishSelectedControlsFixture(projectInfo(tmp, tsCliEnv()));
 }
 
 export function runtimeContractHashForTsCliProject(project: ProjectInfo): string {

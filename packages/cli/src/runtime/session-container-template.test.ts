@@ -55,6 +55,7 @@ import {
   transitionProvisioningRunningSessionContainerToAttachedV2,
   type SessionContainerRecordV2,
 } from "./session-containers.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 const PROJECT_ROOT = "/host/worktrees/payments";
 const STATE_ROOT = "/host/runfree/state/payments";
@@ -789,11 +790,14 @@ describe("effective policy generation binding (A5)", () => {
     const env = { XDG_STATE_HOME: stateHome, XDG_CONFIG_HOME: path.join(stateHome, "config") };
     const project = realProjectInfo(root, env);
     fs.writeFileSync(project.paths.policyPath, policyJson);
-    const candidate = captureDesiredPolicyCandidate(root, project.paths.controlCandidatesDir);
-    approveNetworkCandidate(root, project, candidate, "network-project", "interactive");
-    approveNetworkCandidate(root, project, candidate, "network-local", "interactive");
-    approveRuntimeIsolationControl(root, project, "interactive");
-    const generation = publishEffectivePolicyGeneration(root, project);
+    // Fixture state: the generation a template is rendered from.
+    const generation = withoutFsync(() => {
+      const candidate = captureDesiredPolicyCandidate(root, project.paths.controlCandidatesDir);
+      approveNetworkCandidate(root, project, candidate, "network-project", "interactive");
+      approveNetworkCandidate(root, project, candidate, "network-local", "interactive");
+      approveRuntimeIsolationControl(root, project, "interactive");
+      return publishEffectivePolicyGeneration(root, project);
+    });
     return {
       project,
       env,

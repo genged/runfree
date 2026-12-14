@@ -77,6 +77,7 @@ import { flushWarnings } from "../packages/cli/src/warnings.ts";
 import { ProxyPolicyDenialError, beforeAllowedRequest, classifyWrite, hostFromUrl } from "../packages/proxy/src/policy.ts";
 import { runCliInProcess, spawnCli } from "../tests/support/in-process-cli.ts";
 import { cliEntryArgv } from "../tests/support/prebuilt-entry.ts";
+import { withoutFsync } from "../tests/support/without-fsync.ts";
 
 const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
 
@@ -1078,9 +1079,12 @@ function writeApprovedDesiredFixture(policy: DesiredNetworkPolicyJson): void {
   });
   const env = adminTestEnv();
   const project = projectInfo(tmp, env);
-  const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
-  approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
-  approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
+  // Fixture state: the approved bases a service command starts from.
+  withoutFsync(() => {
+    const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
+    approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
+    approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
+  });
 }
 
 function userServicesDir(): string {
