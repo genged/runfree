@@ -244,6 +244,11 @@ export function replaceFileAtomically(filePath: string, contents: string): void 
   fs.renameSync(tmpPath, filePath);
 }
 
+// For a test that waits a write-approval hold out: the proxy's test seam for
+// a hold shorter than the host's 5 s minimum. A test that decides a hold
+// keeps the ordinary window, so a loaded host cannot time its decision out.
+export const SHORT_WRITE_APPROVAL_HOLD_ENV = { PROXY_TEST_WRITE_APPROVAL_HOLD_MS: "1500" } as const;
+
 // A hang backstop, not a budget: every caller waits for something that must
 // happen, and a loaded host can take well past 8 s to start a proxy child.
 export async function waitUntil(predicate: () => boolean, label: string, timeoutMs = 20_000): Promise<void> {

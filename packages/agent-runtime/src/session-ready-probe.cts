@@ -147,10 +147,12 @@ export async function probeUntilActive(options: Readonly<{
   port: number;
   connect?: ProbeConnect;
   nowMs?: () => number;
+  /** The run's budget when a test shortens it; `TOTAL_TIMEOUT_MS` otherwise. */
+  totalTimeoutMs?: number;
 }>): Promise<number> {
   const connect = options.connect ?? ((connectOptions) => net.connect(connectOptions));
   const nowMs = options.nowMs ?? (() => performance.now());
-  const deadline = nowMs() + TOTAL_TIMEOUT_MS;
+  const deadline = nowMs() + (options.totalTimeoutMs ?? TOTAL_TIMEOUT_MS);
   let code = EXIT_UNREACHABLE;
   for (;;) {
     const remaining = deadline - nowMs();
@@ -177,6 +179,13 @@ function parsePort(value: string | undefined): number | undefined {
   return Number(value);
 }
 
+/** A whole number of milliseconds from 1 to `TOTAL_TIMEOUT_MS`: the seam shortens a run, never lengthens it. */
+function parseTotalTimeoutMs(value: string | undefined): number | undefined {
+  if (value === undefined || value === "") return TOTAL_TIMEOUT_MS;
+  if (!/^[1-9][0-9]{0,3}$/.test(value) || Number(value) > TOTAL_TIMEOUT_MS) return undefined;
+  return Number(value);
+}
+
 async function main(): Promise<number> {
   const host = process.env.PROXY_IP;
   if (typeof host !== "string" || !IPV4_LITERAL.test(host)) {
@@ -191,7 +200,16 @@ async function main(): Promise<number> {
     process.stderr.write("session-ready-probe: RUNFREE_SESSION_READY_PROBE_PORT must be a TCP port\n");
     return EXIT_USAGE;
   }
-  return await probeUntilActive({ host, port });
+  // Test seam only, like the port: a unit test of a run that is never
+  // answered `active` would otherwise wait out the whole budget every time.
+  // It only shortens a run, and a shorter run only makes the entry start the
+  // next one sooner; the entry's own wait bound is unchanged.
+  const totalTimeoutMs = parseTotalTimeoutMs(process.env.RUNFREE_SESSION_READY_PROBE_TOTAL_TIMEOUT_MS);
+  if (totalTimeoutMs === undefined) {
+    process.stderr.write(`session-ready-probe: RUNFREE_SESSION_READY_PROBE_TOTAL_TIMEOUT_MS must be a whole number of milliseconds from 1 to ${TOTAL_TIMEOUT_MS}\n`);
+    return EXIT_USAGE;
+  }
+  return await probeUntilActive({ host, port, totalTimeoutMs });
 }
 
 if (require.main === module) {

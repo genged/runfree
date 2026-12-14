@@ -115,6 +115,7 @@ import { classifyLfsBatchRequest } from "./lfs-classify.js";
 import {
   approvalsDecisionsDirFromEnv,
   approvalsPendingDirFromEnv,
+  WRITE_APPROVAL_HOLD_SECONDS_MIN,
   writeApprovalHoldSecondsFromEnv,
   writeApprovalsStatusPath,
 } from "@runfree/runtime-contracts/write-approvals";
@@ -254,13 +255,26 @@ function writeApprovalGeneration(): string {
   return `${currentPolicy.generation};mcp=${currentMcpOperationPolicy?.generation ?? "unavailable"}`;
 }
 
+// Test seam only: a hold shorter than the host's 5 s minimum, in whole
+// milliseconds, so a test of the hold timeout does not wait the minimum out.
+// Host-controlled (compose) like every proxy env var, and never rendered by
+// the host. It can only shorten a hold, and a shorter hold only refuses the
+// held write sooner; anything else reads the host-resolved window.
+function writeApprovalHoldSeconds(): number {
+  const raw = process.env.PROXY_TEST_WRITE_APPROVAL_HOLD_MS;
+  if (raw !== undefined && /^[1-9]\d{0,3}$/.test(raw) && Number(raw) < WRITE_APPROVAL_HOLD_SECONDS_MIN * 1000) {
+    return Number(raw) / 1000;
+  }
+  return writeApprovalHoldSecondsFromEnv();
+}
+
 // Approve-on-write: holds classified writes on `ask` hosts until a host-side
 // decision arrives (root-owned decision files; see approvals.ts). Session
 // state (grants, deny-all) lives only in this process.
 const writeApprovals = createWriteApprovalManager({
   pendingDir: approvalsPendingDirFromEnv(),
   decisionsDir: approvalsDecisionsDirFromEnv(),
-  holdSeconds: writeApprovalHoldSecondsFromEnv(),
+  holdSeconds: writeApprovalHoldSeconds(),
   generation: writeApprovalGeneration,
   // Host-controlled (compose) like every proxy env var; only the test
   // harness sets it, so real runtimes keep the root-owner requirement.

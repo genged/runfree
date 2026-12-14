@@ -20,6 +20,7 @@ import {
   tmp,
   waitUntil,
   type RunningProxy,
+  SHORT_WRITE_APPROVAL_HOLD_ENV,
 } from "./server.test-harness.ts";
 
 const OWN_UID = String(process.getuid?.() ?? 0);
@@ -89,10 +90,11 @@ async function startAskProxy(
   dirs: ApprovalDirs,
   policy: unknown = askPolicy(),
   sessionFile: Parameters<typeof startProxy>[0]["sessionFile"] = undefined,
+  extraEnv: NodeJS.ProcessEnv = {},
 ): Promise<{ proxy: RunningProxy; upstream: Awaited<ReturnType<typeof startHttpsUpstream>> }> {
   const upstream = await startHttpsUpstream();
   const proxy = await startProxy({
-    extraEnv: approvalEnv(dirs),
+    extraEnv: { ...approvalEnv(dirs), ...extraEnv },
     policy,
     secretFiles: { example: "real-proxy-token\n" },
     ...(sessionFile !== undefined ? { sessionFile } : {}),
@@ -289,7 +291,7 @@ describe("proxy server approve-on-write", () => {
   test("a held write times out fail-closed with the retry remedy", async () => {
     const dirs = approvalDirs();
     attachWatcher(dirs);
-    const { proxy, upstream } = await startAskProxy(dirs);
+    const { proxy, upstream } = await startAskProxy(dirs, askPolicy(), undefined, SHORT_WRITE_APPROVAL_HOLD_ENV);
 
     const held = await httpsViaProxy({
       proxyPort: proxy.port,
@@ -304,5 +306,34 @@ describe("proxy server approve-on-write", () => {
     expect(upstream.requests).toHaveLength(0);
     await proxy.waitForOutput(/"outcome":"timeout"/);
     expect(fs.readdirSync(dirs.pendingDir).filter((entry) => entry.endsWith(".json"))).toHaveLength(0);
+    // The hold that timed out was the shortened one.
+    expect(proxy.output()).toMatch(/proxy-approval-request: \{[^\n]*"holdSeconds":1\.5[,}]/);
+  }, 30_000);
+
+  test.each([
+    ["the minimum itself", "5000"],
+    ["longer than the minimum", "60000"],
+    ["zero", "0"],
+    ["a fraction", "1500.5"],
+    ["not a number", "soon"],
+  ])("the short-hold test seam cannot set a hold of %s: the host's window applies", async (_label, value) => {
+    // The seam only shortens a hold below the minimum. Anything else must
+    // leave the host-resolved window (5 s here) in force.
+    const dirs = approvalDirs();
+    attachWatcher(dirs);
+    const { proxy, upstream } = await startAskProxy(dirs, askPolicy(), undefined, { PROXY_TEST_WRITE_APPROVAL_HOLD_MS: value });
+
+    const held = httpsViaProxy({
+      proxyPort: proxy.port,
+      targetPort: upstream.port,
+      method: "POST",
+      path: "/v1/slow",
+      body: "payload",
+    }).catch(() => undefined);
+    await proxy.waitForOutput(/proxy-approval-request: \{[^\n]*"holdSeconds":5[,}]/);
+    // Not waited out: stopping the proxy ends the hold.
+    await proxy.stop();
+    await held;
+    expect(upstream.requests).toHaveLength(0);
   }, 30_000);
 });
