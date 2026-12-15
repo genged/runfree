@@ -14,7 +14,8 @@ import childProcess from "node:child_process";
 import { commandExistsArgv } from "../../packages/cli/src/command-exists.ts";
 import { captureAsync } from "../../packages/cli/src/runtime/async-capture.ts";
 import { failClosedSpawnStatus } from "../../packages/cli/src/runtime/spawn-status.ts";
-import type { RuntimeIO } from "../../packages/cli/src/runtime/types.ts";
+import { runtimeValidationMarkerStatus } from "../../packages/cli/src/runtime/state.ts";
+import type { RuntimeContext, RuntimeIO } from "../../packages/cli/src/runtime/types.ts";
 
 const CAPTURE_MAX_BYTES = 32 * 1024 * 1024;
 
@@ -61,4 +62,21 @@ export function createMatrixRuntimeIO(): RuntimeIO {
       throw new Error("internal session admission runners refuse runtime admin mutation");
     },
   };
+}
+
+/**
+ * The runners' read of the proxy's validation marker, retried once when the
+ * read itself failed (todo 193). Under a loaded daemon one `docker exec cat`
+ * can fail without saying anything about the file. A missing or stale marker
+ * is an answer, not a failed read, and is returned at once.
+ */
+export function readRuntimeValidationMarkerForRunner(
+  context: RuntimeContext,
+  io: RuntimeIO,
+  options: Readonly<{ contractHash?: string }>,
+): ReturnType<typeof runtimeValidationMarkerStatus> {
+  const first = runtimeValidationMarkerStatus(context, io, options);
+  if (!first.issue?.startsWith("could not read runtime validation marker")) return first;
+  process.stderr.write(`runtime validation marker read failed, retrying once: ${first.issue}\n`);
+  return runtimeValidationMarkerStatus(context, io, options);
 }

@@ -28,9 +28,8 @@ import {
   tryAcquireProjectLifecycleLock,
   type ProjectLifecycleLock,
 } from "../../packages/cli/src/runtime/sessions.ts";
-import { runtimeValidationMarkerStatus } from "../../packages/cli/src/runtime/state.ts";
 import type { RuntimeIO } from "../../packages/cli/src/runtime/types.ts";
-import { createMatrixRuntimeIO } from "./session-admission-matrix-io.ts";
+import { createMatrixRuntimeIO, readRuntimeValidationMarkerForRunner } from "./session-admission-matrix-io.ts";
 import { renderFailure } from "./session-admission-failure.ts";
 
 const WORKER_NONCE_ENV = "RUNFREE_SESSION_ADMISSION_MATRIX_WORKER_NONCE";
@@ -504,7 +503,7 @@ async function runWorker(options: SessionAdmissionMatrixOptions): Promise<Sessio
     const activePlan = activeRuntimePlanFromContext(generatedContext);
     const activeContext = runtimeContextFromActivePlan(activePlan);
     const contract = createRuntimeSecurityContract(activePlan);
-    const validation = runtimeValidationMarkerStatus(activeContext, io, {
+    const validation = readRuntimeValidationMarkerForRunner(activeContext, io, {
       contractHash: contract.contractHash,
     });
     if (!validation.proof || validation.issue) {

@@ -165,7 +165,16 @@ export function runtimeValidationMarkerStatus(
     ["cat", RUNTIME_VALIDATION_MARKER_PATH],
     { user: ROOT_UID_GID },
   );
-  if (result.status !== 0) return { issue: "runtime validation marker is missing" };
+  if (result.status !== 0) {
+    // Only `cat`'s own answer proves absence. A daemon error or a killed exec
+    // says nothing about the file, and calling it missing hides the cause.
+    if (result.status === 1 && /No such file or directory/u.test(result.stderr)) {
+      return { issue: "runtime validation marker is missing" };
+    }
+    return {
+      issue: `could not read runtime validation marker: ${compactDiagnostic(`${result.stderr}\n${result.stdout}`) || `exit ${result.status}`}`,
+    };
+  }
   return runtimeValidationMarkerProof(context, result.stdout, proxyId, { ...options, components });
 }
 
