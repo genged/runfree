@@ -47,6 +47,7 @@ import {
 import { dockerClientEnvOptions, filterValues, type RuntimeDocker } from "./docker.ts";
 import { createDockerClient, type DockerClient } from "./docker-client.ts";
 import { removeHelperState, sweepProjectHelpers } from "./ephemeral-helper-residue.ts";
+import { managedProjectAgentImageIds } from "./images.ts";
 import {
   enumerateSessionContainerRecordsV2,
   listIllegibleSessionContainerRegistryAsidesV2,
@@ -218,9 +219,9 @@ function composeResourcesPresent(input: FencedProjectDestroyInput, composeProjec
     () => client.listContainers({ all: true, quiet: true, filters }),
     () => client.listObjects("network", { quiet: true, filters }),
     () => client.listObjects("volume", { quiet: true, filters }),
-    // Compose labels the images it builds; `down --rmi local` is the only
-    // remover for those, so image-only residue still needs the teardown.
-    () => client.listObjects("image", { quiet: true, filters }),
+    // No image listing: the Compose file has never had a `build:` service, so
+    // Compose has never created an image to leave behind, and a label-filtered
+    // image listing makes the daemon open every image on the host.
   ];
   for (const listing of listings) {
     const listed = listing();
@@ -678,6 +679,37 @@ function removeForcedLifecycleState(
  * `destroy --force` remains the explicit remedy for evidence Runfree cannot
  * bind to an exact record.
  */
+/**
+ * The project's own agent images, removed as destroy's last effect.
+ *
+ * The project image is built outside Compose under an explicit tag, so the
+ * Compose teardown never removes it; without this step every destroyed
+ * project left one image behind, and the next image listing on the host paid
+ * for all of them. It runs only after every container this project owned is
+ * gone and its records are deleted: an image is garbage, never authority, so
+ * nothing above waits on it, and discovery never relies on those records
+ * (`managedProjectAgentImageIds` asks the daemon by name and authorizes by an
+ * exact label re-inspection).
+ *
+ * Removal is by exact image id and never forced, so Docker itself refuses an
+ * image a container still uses or a user gave another tag. A refusal or a
+ * failed discovery keeps the image, warns, and leaves the exit status alone:
+ * `runfree destroy` on the destroyed project retries the same step.
+ */
+function removeProjectAgentImages(input: FencedProjectDestroyInput): void {
+  let ids: string[];
+  try {
+    ids = managedProjectAgentImageIds(input.context, input.io, projectHash(input.context.projectRoot));
+  } catch (error) {
+    warn(`project agent images were kept because they could not be identified exactly: ${error instanceof Error ? error.message : String(error)}; re-run \`${remedy.destroy()}\``);
+    return;
+  }
+  if (ids.length === 0) return;
+  if (input.docker.removeImages(ids) !== 0) {
+    warn(`Docker kept ${ids.length === 1 ? "a project agent image" : `${ids.length} project agent images`} (still in use or tagged elsewhere); re-run \`${remedy.destroy()}\` once nothing uses ${ids.length === 1 ? "it" : "them"}`);
+  }
+}
+
 export function runFencedProjectRebuildTeardown(input: FencedProjectRebuildTeardownInput): number {
   const teardownInput: FencedProjectDestroyInput = Object.freeze({
     ...input,
@@ -1134,6 +1166,7 @@ export function runFencedProjectDestroy(input: FencedProjectDestroyInput): numbe
   // CLI died. Reaching here, every project-labelled container is gone, helpers
   // included, so there is nothing left to sweep.
   removeHelperState(stateDir);
+  removeProjectAgentImages(input);
 
   console.log("destroyed");
   return 0;

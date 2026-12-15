@@ -681,7 +681,7 @@ describe("credential watcher cancellation (F08)", () => {
     }).toEqual({ watcherGone: true, providersRunning: [], completed: false, removals: 0, ...before });
   });
 
-  // Node only: under Bun (1.3.14) a socket on the inherited pipe emits no end
+  // Node only: under Bun (still in 1.4.5) a socket on the inherited pipe emits no end
   // or close, so a pipe closed by a parent that stays alive wakes nothing.
   // There a deliberate stop is the stop protocol's SIGTERM, covered above.
   reproduction("lifetime EOF while the parent is still alive during an op read changes nothing", async () => {

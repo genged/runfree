@@ -49,6 +49,7 @@ import {
 import { sessionHostStatusPath, writeSessionHostStatus } from "./session-host-status.ts";
 import type { ProjectLifecycleLock } from "./sessions.ts";
 import type { CaptureResult, RuntimeContext, RuntimeIO } from "./types.ts";
+import { flushWarnings, pendingWarningsForTest } from "../warnings.ts";
 
 // The fixture registry is pinned to SESSION_TEST_PROJECT, so project identity
 // derivation is pinned to the same values rather than to a hash of the
@@ -142,7 +143,14 @@ function harness(options: {
   failResidueStop?: boolean;
   agentSessions?: unknown[];
   composeNetworkRemains?: boolean;
-  composeImageRemains?: boolean;
+  /**
+   * Images the daemon holds. `tagged` ones answer the project's tag-pattern
+   * listing, the rest the untagged listing; `labels: null` is an image built
+   * with no labels.
+   */
+  images?: readonly Readonly<{ id: string; tagged: boolean; labels: Record<string, string> | null }>[];
+  failImageListing?: boolean;
+  failImageRemove?: boolean;
   inspectOperationalError?: boolean;
   composeDownFailsWhileResidueRemains?: boolean;
   composeDownFails?: boolean;
@@ -251,7 +259,22 @@ function harness(options: {
     }
     if (args[0] === "volume" && args[1] === "ls") return ok("");
     if (args[0] === "image" && args[1] === "ls") {
-      return ok(options.composeImageRemains ? "sha256:1234\n" : "");
+      if (options.failImageListing) return fail("Cannot connect to the Docker daemon");
+      const images = options.images ?? [];
+      if (args.includes("reference=runfree/agent-project:0123456789ab-*")) {
+        return ok(images.filter((image) => image.tagged).map((image) => `${image.id}\n`).join(""));
+      }
+      if (args.includes("dangling=true")) {
+        return ok(images.filter((image) => !image.tagged).map((image) => `${image.id}\n`).join(""));
+      }
+      throw new Error(`unexpected image listing: ${args.join(" ")}`);
+    }
+    if (args[0] === "image" && args[1] === "inspect") {
+      const requested = args.slice(2);
+      return ok(JSON.stringify(requested.map((id) => {
+        const image = (options.images ?? []).find((candidate) => candidate.id === id);
+        return { Id: id, Config: { Labels: image?.labels ?? null } };
+      })));
     }
     throw new Error(`unexpected docker invocation: ${args.join(" ")}`);
   };
@@ -277,6 +300,10 @@ function harness(options: {
     )),
     composeDown: vi.fn(composeDown),
     destroyProject: vi.fn(composeDown),
+    removeImages: vi.fn((ids: string[]) => {
+      calls.push(["remove-images", ...ids]);
+      return options.failImageRemove ? 1 : 0;
+    }),
     activeAgentSessions: vi.fn(() => options.agentSessions ?? []),
   } as unknown as RuntimeDocker;
 
@@ -1106,10 +1133,69 @@ describe("fenced project destroy", () => {
     expect(fs.lstatSync(recordsRoot).isSymbolicLink()).toBe(true);
   });
 
-  test("runs Compose teardown when only a Compose-built local image remains", () => {
-    const { input, composeDownCalls } = harness({ project: undefined, proxyId: undefined, composeImageRemains: true });
-    expect(runFencedProjectDestroy(input)).toBe(0);
-    expect(composeDownCalls).toEqual([COMPOSE_PROJECT]);
+  describe("project agent images", () => {
+    const OWN_LABELS = Object.freeze({
+      "io.runfree.managed": "true",
+      "io.runfree.project-id": "0123456789ab",
+      "io.runfree.image-role": "agent-project",
+    });
+    const OWN_TAGGED = `sha256:${"1".repeat(64)}`;
+    const OWN_UNTAGGED = `sha256:${"2".repeat(64)}`;
+    const OTHER_PROJECT = `sha256:${"3".repeat(64)}`;
+    const UNLABELLED = `sha256:${"4".repeat(64)}`;
+    const FOREIGN_WITH_OUR_TAG = `sha256:${"5".repeat(64)}`;
+    const IMAGES = [
+      { id: OWN_TAGGED, tagged: true, labels: OWN_LABELS },
+      { id: OWN_UNTAGGED, tagged: false, labels: OWN_LABELS },
+      { id: OTHER_PROJECT, tagged: false, labels: { ...OWN_LABELS, "io.runfree.project-id": "ba9876543210" } },
+      { id: UNLABELLED, tagged: false, labels: null },
+      { id: FOREIGN_WITH_OUR_TAG, tagged: true, labels: { "io.runfree.managed": "true" } },
+    ];
+
+    beforeEach(() => flushWarnings());
+
+    test("destroy removes exactly this project's agent images by id, after the Compose teardown", () => {
+      const { input, calls } = harness({ images: IMAGES });
+      expect(runFencedProjectDestroy(input)).toBe(0);
+      const removals = calls.filter((call) => call[0] === "remove-images");
+      expect(removals).toEqual([["remove-images", OWN_TAGGED, OWN_UNTAGGED]]);
+      expect(calls.findIndex((call) => call[0] === "remove-images"))
+        .toBeGreaterThan(calls.findIndex((call) => call[0] === "compose-down"));
+      expect(pendingWarningsForTest()).toEqual([]);
+    });
+
+    test("no image is listed by label: the daemon is asked by tag pattern and for untagged images only", () => {
+      const { input, calls } = harness({ images: IMAGES });
+      expect(runFencedProjectDestroy(input)).toBe(0);
+      const imageListings = calls.filter((call) => call[1] === "image" && call[2] === "ls");
+      expect(imageListings.length).toBeGreaterThan(0);
+      for (const listing of imageListings) {
+        expect(listing.some((arg) => arg.startsWith("label="))).toBe(false);
+      }
+    });
+
+    test("an image Docker refuses to remove is kept with a warning naming the retry, and destroy still completes", () => {
+      const { input, stateDir } = harness({ images: IMAGES, failImageRemove: true });
+      expect(runFencedProjectDestroy(input)).toBe(0);
+      expect(fs.existsSync(sessionContainerRecordsRoot(stateDir))).toBe(false);
+      expect(pendingWarningsForTest().map((event) => event.message).join("\n"))
+        .toMatch(/Docker kept 2 project agent images .*re-run `runfree destroy`/u);
+    });
+
+    test("an image listing failure removes no image and warns, without failing destroy", () => {
+      const { input, calls } = harness({ images: IMAGES, failImageListing: true });
+      expect(runFencedProjectDestroy(input)).toBe(0);
+      expect(calls.some((call) => call[0] === "remove-images")).toBe(false);
+      expect(pendingWarningsForTest().map((event) => event.message).join("\n"))
+        .toMatch(/project agent images were kept because they could not be identified exactly/u);
+    });
+
+    test("a destroy that refuses removes no image", () => {
+      const { input, stateDir, calls } = harness({ images: IMAGES, failSessionRemove: true });
+      writeRecord(stateDir, attachedRecord());
+      expect(runFencedProjectDestroy(input)).toBe(1);
+      expect(calls.some((call) => call[0] === "remove-images")).toBe(false);
+    });
   });
 
   test("rediscovers an interrupted illegible-registry aside: plain destroy refuses, --force clears it", () => {

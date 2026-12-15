@@ -762,9 +762,14 @@ export function createRuntimeDocker(
       // and are therefore invisible to `--remove-orphans`; the fenced sequence
       // in `destroy.ts` revokes and removes them by record-bound id around
       // this call, and it is the only production caller.
+      // No `--rmi local`: the Compose file has never had a `build:` service, so
+      // there is no Compose-built image to remove, and the flag makes Compose
+      // open every image on the host (seconds with hundreds of images). The
+      // project agent image is built outside Compose; destroy removes it by
+      // exact id after this teardown.
       const options = withProfiles(composeOptions(), HOST_RELAY_COMPOSE_PROFILE);
       const status = createDockerClient(io, { ...options, env: composeTeardownEnv(composeFile(), options.env) })
-        .terminal.compose(composeArgs(project, "down", ["-v", "--rmi", "local", "--remove-orphans"]));
+        .terminal.compose(composeArgs(project, "down", ["-v", "--remove-orphans"]));
       clearRuntimeCaches();
       if (status !== 0) return status;
       return removeProjectSessionVolumes(project);

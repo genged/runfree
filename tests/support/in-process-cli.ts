@@ -8,8 +8,10 @@
 //   process.env       exactly `env` (so a child the CLI spawns without naming
 //                     an environment inherits what it inherited before)
 //   process.cwd()     `cwd`
-//   process.argv      what Node gives the spawned entry, so a CLI that starts
-//                     itself again starts the entry under test, not the worker
+//   process.execPath  what the compiled CLI sees as its own process (the
+//   process.argv      executable, and Bun's virtual entry as argv[1]), so a
+//   process.execArgv  CLI that starts itself again starts the compiled CLI,
+//                     not the worker; Node with tsx when it was not built
 //   stdout, stderr    captured: `console`, `process.stdout.write` and
 //                     `process.stderr.write`
 //   stdin and TTYs    none: no stream reports a terminal
@@ -35,7 +37,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { Writable } from "node:stream";
 import { vi } from "vitest";
 
-import { cliEntryArgv } from "./prebuilt-entry.ts";
+import { cliCommand, cliProcessIdentity } from "./prebuilt-entry.ts";
 
 export type CliRunResult = {
   status: number | null;
@@ -50,9 +52,10 @@ export type CliRunOptions = {
   input?: string;
 };
 
-/** Spawns the CLI entry under test as a real process. */
+/** Spawns the CLI under test (the compiled executable) as a real process. */
 export function spawnCli(args: readonly string[], options: CliRunOptions): CliRunResult {
-  const result = childProcess.spawnSync(process.execPath, [...cliEntryArgv(), ...args], {
+  const cli = cliCommand();
+  const result = childProcess.spawnSync(cli.command, [...cli.args, ...args], {
     cwd: options.cwd,
     encoding: "utf8",
     env: options.env,
@@ -113,13 +116,14 @@ export async function runCliInProcess(args: readonly string[], options: CliRunOp
   const stdout: string[] = [];
   const stderr: string[] = [];
   const refused: string[] = [];
-  const entry = cliEntryArgv();
+  const identity = cliProcessIdentity();
 
   const saved = {
     env: { ...process.env },
     cwd: process.cwd(),
     argv: process.argv,
     execArgv: process.execArgv,
+    execPath: process.execPath,
     exitCode: process.exitCode,
     console: globalThis.console,
     stdoutWrite: process.stdout.write,
@@ -138,8 +142,9 @@ export async function runCliInProcess(args: readonly string[], options: CliRunOp
   try {
     replaceEnv(options.env);
     if (saved.cwd !== options.cwd) process.chdir(options.cwd);
-    process.argv = [process.execPath, entry[entry.length - 1], ...args];
-    process.execArgv = entry.slice(0, -1);
+    process.execPath = identity.execPath;
+    process.argv = [identity.execPath, identity.entry, ...args];
+    process.execArgv = [...identity.execArgv];
     process.exitCode = undefined;
     globalThis.console = new Console({ stdout: captureStream(stdout), stderr: captureStream(stderr) });
     process.stdout.write = captureWrite(stdout);
@@ -192,6 +197,7 @@ export async function runCliInProcess(args: readonly string[], options: CliRunOp
     process.exitCode = saved.exitCode;
     process.execArgv = saved.execArgv;
     process.argv = saved.argv;
+    process.execPath = saved.execPath;
     if (process.cwd() !== saved.cwd) process.chdir(saved.cwd);
     replaceEnv(saved.env);
     running = false;

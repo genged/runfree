@@ -19,7 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { cliEntryArgv, sessionAdmissionCrashEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand, sessionAdmissionCrashEntryArgv } from "../../support/prebuilt-entry.ts";
 import { LIVE_RUNTIME_BACKENDS, type LiveRuntimeBackend } from "./backends.ts";
 import { liveRunToken } from "./run-token.ts";
 
@@ -317,7 +317,7 @@ export function provisionLiveFixture(options: ProvisionLiveFixtureOptions): Live
       // wrapper would; `--workspace` names the project either way.
       const finishPhase = startLivePhase(`fixture: runfree ${args.slice(0, 2).join(" ")}`);
       try {
-        return capture(process.execPath, [...cliEntryArgv(), "--workspace", projectRoot, ...args], {
+        return capture(cliCommand().command, [...cliCommand().args, "--workspace", projectRoot, ...args], {
           cwd: options.repoRoot,
           env: { ...env, RUNFREE_INVOCATION_CWD: options.repoRoot, RUNFREE_PROJECT_ROOT: options.repoRoot },
         });
@@ -394,6 +394,12 @@ export function destroyLiveFixture(fixture: LiveFixture, options: DestroyLiveFix
     const left = volumes.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
     if (volumes.status !== 0 || left.length > 0) {
       throw new Error(`runfree destroy left ${project} volumes behind: ${describeOutput(volumes.output || left.join(" "))}`);
+    }
+    // ...and its agent image: one leaked per fixture made every later image
+    // listing on the host slower, so a regression here slows the whole suite.
+    const images = docker(["image", "ls", "-q", "--filter", `reference=runfree/agent-project:${project.replace(/^runfree-/u, "")}-*`]);
+    if (images.status !== 0 || images.stdout.trim() !== "") {
+      throw new Error(`runfree destroy left ${project} agent images behind: ${describeOutput(images.output || images.stdout)}`);
     }
   }
   if (options.keepHostState) {

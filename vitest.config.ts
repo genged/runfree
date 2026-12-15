@@ -55,8 +55,9 @@ const PARALLEL_WORKERS = "100%";
 // (tests/support/in-process-cli.ts) and spawn the prebuilt bundle only where
 // a real process is the point, so they run in the parallel group.
 
-// The one file that spawns the real bin/runfree.js wrapper (node → tsx → full
-// CLI, ~1.5s per spawn uncontended and far worse under 12-way CPU
+// The one file that spawns the real bin/runfree.js wrapper (node → the
+// declared Bun running the CLI's TypeScript, or tsx without it; ~1.5s per
+// spawn through tsx uncontended and far worse under 12-way CPU
 // oversubscription — a single spawn was observed at 24s inside the parallel
 // group, brushing the 30s hang backstop). It runs after the parallel group,
 // where its handful of spawns take seconds. It does not overlap the

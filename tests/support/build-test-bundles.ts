@@ -16,8 +16,9 @@ import path from "node:path";
 
 import type { TestProject } from "vitest/node";
 
+import { BUN_COMPILE_FLAGS } from "../../scripts/bun-compile-flags.ts";
 import {
-  CLI_BUNDLE_PATH,
+  CLI_BINARY_PATH,
   CREDENTIAL_WATCH_HARNESS_BUNDLE_PATH,
   CREDENTIAL_WATCH_HARNESS_ENTRY_SOURCE,
   PROXY_SERVER_BUNDLE_PATH,
@@ -33,12 +34,17 @@ import {
 const CLI_BUNDLE_ENTRY = path.join(repoRoot, "packages", "cli", "src", "cli.ts");
 const PROXY_SERVER_BUNDLE_ENTRY = path.join(repoRoot, "packages", "proxy", "src", "server.ts");
 
-export type BundleSpec = Readonly<{ entry: string; outfile: string; external: readonly string[] }>;
+export type BundleSpec = Readonly<{
+  entry: string;
+  outfile: string;
+  external: readonly string[];
+  /** Compile an executable with the release flags instead of a Node bundle. */
+  compile?: boolean;
+}>;
 
-// Fully bundled, mirroring the shipped binary. Workspace package exports
-// point at TypeScript sources, so the CLI's dependencies cannot be
-// externalized anyway.
-const CLI_BUNDLE: BundleSpec = { entry: CLI_BUNDLE_ENTRY, outfile: CLI_BUNDLE_PATH, external: [] };
+// The executable `pnpm build:bin` ships, built with the same flags: every
+// spawned CLI (`cliCommand()`) is the CLI users run.
+const CLI_BINARY: BundleSpec = { entry: CLI_BUNDLE_ENTRY, outfile: CLI_BINARY_PATH, external: [], compile: true };
 
 /**
  * A package's third-party dependencies, as `bun build --external` patterns.
@@ -58,7 +64,7 @@ function thirdPartyExternals(packageDir: string): readonly string[] {
 
 /** What the ordinary (non-Docker) suite spawns. */
 export const UNIT_BUNDLES: readonly BundleSpec[] = [
-  CLI_BUNDLE,
+  CLI_BINARY,
   // Third-party dependencies stay external: `mockttp-adapter.ts` pins mockttp
   // internals through `createRequire`, and a bundled second mockttp instance
   // would not share the trusted-socket metadata of the one loaded from disk
@@ -82,7 +88,7 @@ export const UNIT_BUNDLES: readonly BundleSpec[] = [
  * was minutes of pure interpreter startup per `make test-runtime`.
  */
 export const LIVE_BUNDLES: readonly BundleSpec[] = [
-  CLI_BUNDLE,
+  CLI_BINARY,
   { entry: SESSION_ADMISSION_CRASH_ENTRY_SOURCE, outfile: SESSION_ADMISSION_CRASH_BUNDLE_PATH, external: [] },
   { entry: SESSION_ADMISSION_MATRIX_ENTRY_SOURCE, outfile: SESSION_ADMISSION_MATRIX_BUNDLE_PATH, external: [] },
 ];
@@ -103,6 +109,23 @@ export function resolveDeclaredBun(bunw: string = BUNW_PATH): BunResolution {
 /** The side file Bun writes a bundle's source map to. */
 function sourceMapPath(outfile: string): string {
   return `${outfile}.map`;
+}
+
+function compileBinary(bun: string, entry: string, outfile: string): void {
+  fs.mkdirSync(path.dirname(outfile), { recursive: true });
+  // Staged and renamed into place, like a bundle.
+  const staging = `${outfile}.building-${process.pid}`;
+  const result = childProcess.spawnSync(bun, ["build", entry, ...BUN_COMPILE_FLAGS, `--outfile=${staging}`], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  if (result.error || result.status !== 0 || !fs.existsSync(staging)) {
+    fs.rmSync(staging, { force: true });
+    throw new Error(
+      `test bundle build failed for ${path.relative(repoRoot, entry)}:\n${result.stderr ?? String(result.error)}`,
+    );
+  }
+  fs.renameSync(staging, outfile);
 }
 
 function buildBundle(bun: string, entry: string, outfile: string, external: readonly string[]): void {
@@ -161,7 +184,10 @@ export function buildAll(bundles: readonly BundleSpec[], bunw: string = BUNW_PAT
     );
     return;
   }
-  for (const { entry, outfile, external } of bundles) buildBundle(resolution.bun, entry, outfile, external);
+  for (const { entry, outfile, external, compile } of bundles) {
+    if (compile) compileBinary(resolution.bun, entry, outfile);
+    else buildBundle(resolution.bun, entry, outfile, external);
+  }
 }
 
 const builtThisInvocation = new Set<string>();

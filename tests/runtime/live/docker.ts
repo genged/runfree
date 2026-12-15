@@ -237,24 +237,28 @@ export function waitUntil(predicate: () => boolean, options: WaitOptions): void 
 }
 
 /**
- * The built project agent image, resolved by its daemon labels.
+ * The built project agent image, resolved by its tag and proved by its labels.
  *
  * The cutover removed the shared `agent` Compose service, so its image is no
- * longer discoverable through a running container. The project agent image is
- * still tagged with the exact role and project-id labels the product sets at
- * build time, so it is asked of the daemon by those — scoped to this project,
- * never recomputing the tag — rather than through a container that no longer
- * exists. A per-session container runs this same image, so a test container
- * built from it still behaves like an admitted session.
+ * longer discoverable through a running container. It is asked of the daemon
+ * by the project's own tag pattern (a label filter makes the daemon open every
+ * image on the host), then each candidate's role and project-id labels are
+ * checked, so a foreign image wearing the tag is never taken for it. A
+ * per-session container runs this same image, so a test container built from
+ * it still behaves like an admitted session.
  */
 export function projectAgentImageId(project: string): string {
   const projectId = project.replace(/^runfree-/u, "");
-  const ids = [...new Set(dockerOrThrow("project agent image lookup", [
-    "images", "--no-trunc",
-    "--filter", `label=${RUNFREE_IMAGE_ROLE_LABEL}=${AGENT_PROJECT_IMAGE_ROLE}`,
-    "--filter", `label=${PROJECT_ID_LABEL}=${projectId}`,
-    "--format", "{{.ID}}",
+  const candidates = [...new Set(dockerOrThrow("project agent image lookup", [
+    "images", "--no-trunc", "--quiet",
+    "--filter", `reference=runfree/agent-project:${projectId}-*`,
   ]).split("\n").map((line) => line.trim()).filter(Boolean))];
+  const ids = candidates.filter((id) => {
+    const labels = JSON.parse(dockerOrThrow("project agent image labels", [
+      "image", "inspect", "--format", "{{json .Config.Labels}}", id,
+    ]).trim() || "null") as Record<string, string> | null;
+    return labels?.[RUNFREE_IMAGE_ROLE_LABEL] === AGENT_PROJECT_IMAGE_ROLE && labels[PROJECT_ID_LABEL] === projectId;
+  });
   if (ids.length !== 1) {
     throw new Error(`expected exactly one project agent image for ${project}, found ${ids.length}`);
   }

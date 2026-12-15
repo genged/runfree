@@ -367,7 +367,9 @@ is missing, the start changes nothing and the proxy replacement decides.
 Without `--force` it refuses live sessions and unclaimed containers carrying
 this project's label. It tears down in the same safe order as rebuild, and
 also removes the session containers (which Compose does not own), volumes,
-and local images.
+and, as its last step, the project's own agent images. Image removal is by
+exact image id and never forced: an image Docker refuses to remove is kept
+with a warning, and running destroy again retries it.
 
 Teardown of utilities and networks, forced or not, removes only exact Docker
 IDs that Runfree inspected and proved it owns. Names and runtime shape

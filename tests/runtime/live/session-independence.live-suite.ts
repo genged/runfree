@@ -109,17 +109,18 @@ import { samplePeerRequests } from "./warm-peer-support.ts";
 
 /**
  * Sessions carried across the replacement. The spec words this as "dozens"; the
- * gate runs eight.
+ * gate runs three, and `make test-runtime-stress` runs 24.
  *
  * At 24 the case cost ~196 s, nearly all of it ramping and tearing down
  * sessions rather than exercising the replacement. What the restoration
  * allowance (Q5) bounds is the *restoration* — every live session re-served by
  * the new proxy inside one allowance, with no relaunch — and that is a
- * per-session proof the case makes individually, so it holds at eight exactly
- * as it held at 24. Raise it via `RUNFREE_LIVE_REPLACEMENT_SESSIONS` to re-run
- * the literal scale proof.
+ * per-session proof the case makes individually, so it holds at three exactly
+ * as it held at 24. More than one session keeps "every session, none
+ * relaunched" a claim about several. Raise it via
+ * `RUNFREE_LIVE_REPLACEMENT_SESSIONS` to re-run the literal scale proof.
  */
-const REPLACEMENT_SURVIVOR_SESSIONS = Number(process.env.RUNFREE_LIVE_REPLACEMENT_SESSIONS ?? 8);
+const REPLACEMENT_SURVIVOR_SESSIONS = Number(process.env.RUNFREE_LIVE_REPLACEMENT_SESSIONS ?? 3);
 const REPLACEMENT_SURVIVOR_LAUNCH_WORKERS = 4;
 /** Long enough that no session's lease lapses while the replacement runs. */
 const REPLACEMENT_SURVIVOR_LEASE_ENV = {

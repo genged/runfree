@@ -55,7 +55,7 @@ import { RUNTIME_ADMISSION_CONTRACT_EPOCH } from "../../../packages/cli/src/runt
 import { HEADLESS_RUN_LOCK_DIRNAME } from "../../../packages/cli/src/runtime/headless-run-lock.ts";
 import type { HeadlessRunJson } from "../../../packages/cli/src/runtime/headless-run-record.ts";
 import { SESSION_CONTAINER_LABELS } from "../../../packages/cli/src/runtime/session-containers.ts";
-import { cliEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand } from "../../support/prebuilt-entry.ts";
 import { composeProjectName, composeServiceContainerId, docker, dockerOrThrow } from "./docker.ts";
 import {
   assertFilesPathExercised,
@@ -100,6 +100,14 @@ const HEADLESS_DENIAL_BOUND_MS = 15_000;
  * a warm runtime); everything past that is time the case only waits.
  */
 const WAITED_OUT_TIMEOUT_SECONDS = 30;
+/**
+ * The final-event grace the lingering case runs with. The product's 30 s grace
+ * is shortened through its host-only, shorten-only test override; what the
+ * case proves is that the grace (not the timeout) ends the run and keeps its
+ * success, which does not depend on the length. It stays well above the
+ * stub's own gap between printing its result and reaching its linger.
+ */
+const LINGER_GRACE_MS = 3_000;
 
 /** The write probe host. Every case starts and ends with it at `writeAction=allow`. */
 const WRITE_HOST = "runfree-headless-write.invalid";
@@ -308,8 +316,8 @@ function startRun(
   env: NodeJS.ProcessEnv = {},
 ): StartedRun {
   const child = childProcess.spawn(
-    process.execPath,
-    [...cliEntryArgv(), "--workspace", fixture.projectRoot, "run", "claude", "--prompt-file", promptFile, ...flags],
+    cliCommand().command,
+    [...cliCommand().args, "--workspace", fixture.projectRoot, "run", "claude", "--prompt-file", promptFile, ...flags],
     {
       cwd: REPO_ROOT,
       env: { ...fixture.env, RUNFREE_INVOCATION_CWD: REPO_ROOT, RUNFREE_PROJECT_ROOT: REPO_ROOT, ...env },
@@ -550,8 +558,8 @@ type Watcher = Readonly<{ output: () => string; stop: () => Promise<void> }>;
 
 async function startApprovalsWatcher(fixture: LiveFixture): Promise<Watcher> {
   const child = childProcess.spawn(
-    process.execPath,
-    [...cliEntryArgv(), "--workspace", fixture.projectRoot, "approvals", "--watch", "--no-bell"],
+    cliCommand().command,
+    [...cliCommand().args, "--workspace", fixture.projectRoot, "approvals", "--watch", "--no-bell"],
     {
       cwd: REPO_ROOT,
       env: { ...fixture.env, RUNFREE_INVOCATION_CWD: REPO_ROOT, RUNFREE_PROJECT_ROOT: REPO_ROOT },
@@ -717,9 +725,11 @@ describe("headless runs (runfree run) on the real backend", () => {
     const tag = "linger";
     let run: StartedRun | undefined;
     try {
-      // The bound is far above the 30 s grace, so only the grace can end it.
+      // The bound is far above the shortened grace, so only the grace can end it.
       const started = Date.now();
-      run = startRun(fixture, writePrompt(fixture, { tag, lingerAfterResult: true }), ["--timeout", "300s"]);
+      run = startRun(fixture, writePrompt(fixture, { tag, lingerAfterResult: true }), ["--timeout", "300s"], {
+        RUNFREE_TEST_HEADLESS_FINAL_EVENT_GRACE_MS: String(LINGER_GRACE_MS),
+      });
       const outcome = await finishRun(run, 300_000 + RUN_READY_TIMEOUT_MS, "lingering run");
       const elapsedMs = Date.now() - started;
       expect(fs.existsSync(path.join(stubDir(fixture, tag), "result-printed")), "the stub never printed its result").toBe(true);

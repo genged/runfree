@@ -260,38 +260,60 @@ function buildRuntimeProxyImage(
 }
 
 const GC_IMAGE_INSPECT_MAX_BYTES = 16 * 1024 * 1024;
+const GC_IMAGE_LIST_MAX_BYTES = 128 * 1024;
+const GC_IMAGE_CANDIDATE_LIMIT = 1_024;
+
+function boundedImageIdListing(
+  client: ReturnType<typeof createDockerClient>,
+  filters: readonly string[],
+): string[] {
+  const result = client.listObjects("image", { quiet: true, noTrunc: true, filters: [...filters] });
+  if (result.status !== 0 || Buffer.byteLength(result.stdout) > GC_IMAGE_LIST_MAX_BYTES) {
+    throw new Error("Docker could not list the bounded project-agent image candidates");
+  }
+  const ids = result.stdout.trim().split(/\s+/u).filter(Boolean);
+  if (ids.some((id) => !/^sha256:[a-f0-9]{64}$/u.test(id))) {
+    throw new Error("Docker returned an invalid project-agent image candidate");
+  }
+  return ids;
+}
 
 /**
- * The L5d pre-removal re-check: one uncached `docker image inspect id1…idN`.
+ * This project's managed agent images, found by name and authorized by an
+ * exact re-inspection.
  *
- * Fail-closed contract: overall exit status 0 is required (a vanished id fails
- * the whole cleanup rather than quietly shrinking the set), the output must be
- * a strict JSON array of exactly N elements matched by `Id` value — never
- * positionally — every listed id must appear exactly once, each element
- * re-verifies the managed/project/role labels, and stdout is bounded. Any
- * deviation throws, which `cleanupRunfreeImages` turns into a skipped cleanup.
+ * Discovery asks the daemon only what it can answer without reading every
+ * image: the project's own tag pattern (`runfree/agent-project:<id>-*`, the
+ * only name Runfree has ever given a project image) and the untagged images a
+ * rebuild leaves behind on the classic image store. A label filter is exact
+ * but makes the daemon open every image's config, which costs seconds on a
+ * host with hundreds of images and sat on every start and destroy.
+ *
+ * Discovery is not authority. The L5d pre-removal re-check is one uncached
+ * `docker image inspect id1…idN`, fail-closed: overall exit status 0 is
+ * required (a vanished id fails the whole call rather than quietly shrinking
+ * the set), the output must be a strict JSON array of exactly N elements
+ * matched by `Id` value — never positionally — every listed id must appear
+ * exactly once, and stdout is bounded. Any deviation throws, which callers
+ * turn into a skipped cleanup. Only an image whose managed, project, and role
+ * labels are exactly this project's is returned; anything else the name or
+ * untagged listing surfaced (another project's untagged image, a foreign
+ * image given this project's tag) is not this project's and is never
+ * returned.
  */
-function exactManagedProjectAgentImageIds(
+export function managedProjectAgentImageIds(
   context: RuntimeContext,
   io: RuntimeIO,
   projectId: string,
 ): string[] {
+  if (!/^[a-f0-9]{12}$/u.test(projectId)) throw new Error("project id is invalid for image discovery");
   const client = createDockerClient(io, dockerClientEnvOptions(context));
-  const result = client.listObjects("image", {
-    quiet: true, noTrunc: true,
-    filters: [
-      `label=${RUNFREE_MANAGED_IMAGE_LABEL}=true`,
-      `label=${PROJECT_ID_LABEL}=${projectId}`,
-      `label=${RUNFREE_IMAGE_ROLE_LABEL}=${AGENT_PROJECT_IMAGE_ROLE}`,
-    ],
-  });
-  if (result.status !== 0 || Buffer.byteLength(result.stdout) > 128 * 1024) {
-    throw new Error("Docker could not list the bounded managed project-agent image set");
-  }
-  const ids = result.stdout.trim().split(/\s+/u).filter(Boolean);
-  if (ids.length > 1_024 || new Set(ids).size !== ids.length
-    || ids.some((id) => !/^sha256:[a-f0-9]{64}$/u.test(id))) {
-    throw new Error("Docker returned an invalid managed project-agent image set");
+  const ids = [...new Set([
+    ...boundedImageIdListing(client, [`reference=runfree/agent-project:${projectId}-*`]),
+    ...boundedImageIdListing(client, ["dangling=true"]),
+  ])];
+  if (ids.length > GC_IMAGE_CANDIDATE_LIMIT) {
+    throw new Error("Docker returned more project-agent image candidates than cleanup inspects");
   }
   if (ids.length === 0) return ids;
   const inspect = client.inspect(ids, { type: "image" }, { maxBuffer: GC_IMAGE_INSPECT_MAX_BYTES });
@@ -317,22 +339,24 @@ function exactManagedProjectAgentImageIds(
       throw new Error("managed project-agent image re-inspection returned duplicate or unidentified elements");
     }
     const config = Reflect.get(element, "Config");
-    const labels = config && typeof config === "object" ? Reflect.get(config, "Labels") : undefined;
-    if (labels === undefined || labels === null || typeof labels !== "object" || Array.isArray(labels)) {
+    if (!config || typeof config !== "object") {
+      throw new Error("managed project-agent image re-inspection returned an unreadable config");
+    }
+    // An image built with no labels reports `null`: it carries no Runfree
+    // identity, so it is not this project's. Any other non-object is refused.
+    const labels: unknown = Reflect.get(config, "Labels") ?? {};
+    if (typeof labels !== "object" || labels === null || Array.isArray(labels)) {
       throw new Error("managed project-agent image re-inspection returned unreadable labels");
     }
     labelsById.set(id, labels as Record<string, unknown>);
   }
-  for (const id of ids) {
+  return ids.filter((id) => {
     const labels = labelsById.get(id);
-    if (!labels
-      || labels[RUNFREE_MANAGED_IMAGE_LABEL] !== "true"
-      || labels[PROJECT_ID_LABEL] !== projectId
-      || labels[RUNFREE_IMAGE_ROLE_LABEL] !== AGENT_PROJECT_IMAGE_ROLE) {
-      throw new Error("managed project-agent image identity changed during cleanup inspection");
-    }
-  }
-  return ids;
+    if (!labels) throw new Error("managed project-agent image re-inspection did not return exactly the listed set");
+    return labels[RUNFREE_MANAGED_IMAGE_LABEL] === "true"
+      && labels[PROJECT_ID_LABEL] === projectId
+      && labels[RUNFREE_IMAGE_ROLE_LABEL] === AGENT_PROJECT_IMAGE_ROLE;
+  });
 }
 
 const MATERIALIZATION_DIRECTORY_PATTERN = /^sha256-([a-f0-9]{64})$/u;
@@ -611,7 +635,7 @@ export function cleanupRunfreeImages(
 
     const staleImageIds = build
       ? unreferencedSessionAgentImageIds(
-          exactManagedProjectAgentImageIds(context, io, projectId),
+          managedProjectAgentImageIds(context, io, projectId),
           accounting,
         )
       : [];

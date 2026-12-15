@@ -22,7 +22,7 @@ import {
   type WizardIO,
   type WizardUiPlanSelection,
 } from "./init-wizard.ts";
-import { cliEntryArgv } from "../../../tests/support/prebuilt-entry.ts";
+import { cliCommand } from "../../../tests/support/prebuilt-entry.ts";
 
 const repoRoot = path.resolve(new URL("../../..", import.meta.url).pathname);
 const templatesDir = path.join(repoRoot, "packages/cli/templates");
@@ -547,7 +547,7 @@ describe("runInitWizard", () => {
 
 describe("non-interactive init never prompts", () => {
   function runTsCli(projectRoot: string, args: string[]): childProcess.SpawnSyncReturns<string> {
-    return childProcess.spawnSync(process.execPath, [...cliEntryArgv(), "--workspace", projectRoot, ...args], {
+    return childProcess.spawnSync(cliCommand().command, [...cliCommand().args, "--workspace", projectRoot, ...args], {
       cwd: repoRoot,
       encoding: "utf8",
       // Piped stdio: stdin/stdout are not TTYs, so the wizard must not run.

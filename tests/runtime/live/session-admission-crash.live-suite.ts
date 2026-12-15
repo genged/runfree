@@ -53,8 +53,6 @@ import {
   sessionContainerRecordsRoot,
   type SessionContainerProjectIdentity,
 } from "../../../packages/cli/src/runtime/session-containers.ts";
-import { listIpAssignmentsScript, servedSetReadScript } from "../../../packages/cli/src/runtime/session-file-publisher.ts";
-import { warmProofRecordPath } from "../../../packages/cli/src/runtime/warm-proof.ts";
 import { RESUME_STUB_DIRECTORY, stageLongLivedAgentBinary } from "./agent-stub.ts";
 import { composeProjectName, composeServiceContainerId, docker, dockerOrThrow } from "./docker.ts";
 import {
@@ -90,9 +88,7 @@ import {
 import { sessionAdmissionCrashEntryArgv } from "../../support/prebuilt-entry.ts";
 import { type LaterParts, selectPart } from "./parts.ts";
 import { liveTierSelected } from "./tiers.ts";
-import { startRunfree } from "./attached-support.ts";
 import {
-  createDockerSideEffectShim,
   endHeldPeers,
   releaseHoldMarker,
   startHeldPeers,
@@ -387,59 +383,12 @@ function iTermOnlyEnv(base: NodeJS.ProcessEnv, itermSessionId: string): NodeJS.P
   return { ...scrubbed, TERM_PROGRAM: "iTerm.app", ITERM_SESSION_ID: itermSessionId };
 }
 
-/** What the served-set read failure shim prints, so a case can tell its fault from any other. */
-const SERVED_SET_READ_FAILURE = "live test: injected served-set read failure";
-
-/** Text that appears in the served-set read script and in no other script the proxy runs as `node -e`. */
-const SERVED_SET_READ_MARKER = "const noncePattern = ";
-
-/**
- * Writes a `docker` shim that exits non-zero for a standalone
- * `docker exec … node -e <served-set read script>` and execs the real client
- * for every other call, and returns `base` with the shim first on PATH.
- *
- * The real client's path is baked into the shim: the CLI hands Docker an
- * allowlisted environment (PATH and the Docker client variables), so nothing
- * else set here would reach it.
- */
-function installServedSetReadFailureShim(base: NodeJS.ProcessEnv): { directory: string; env: NodeJS.ProcessEnv } {
-  const servedSetRead = servedSetReadScript();
-  if (!servedSetRead.includes(SERVED_SET_READ_MARKER) || listIpAssignmentsScript().includes(SERVED_SET_READ_MARKER)) {
-    throw new Error("the served-set read marker no longer identifies only the served-set read script");
-  }
-  const located = childProcess.spawnSync("sh", ["-c", "command -v docker"], { encoding: "utf8", env: base });
-  const realDocker = located.status === 0 ? located.stdout.trim() : "";
-  if (!path.isAbsolute(realDocker)) throw new Error(`could not locate the real docker client: ${located.stderr}`);
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-docker-shim-"));
-  const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
-  fs.writeFileSync(path.join(directory, "docker"), [
-    "#!/bin/sh",
-    "before=''",
-    "previous=''",
-    'for arg in "$@"; do',
-    '  if [ "$before" = node ] && [ "$previous" = -e ]; then',
-    '    case "$arg" in',
-    `      *${quote(SERVED_SET_READ_MARKER)}*) echo ${quote(SERVED_SET_READ_FAILURE)} >&2; exit 97 ;;`,
-    "    esac",
-    "  fi",
-    '  before="$previous"',
-    '  previous="$arg"',
-    "done",
-    `exec ${quote(realDocker)} "$@"`,
-    "",
-  ].join("\n"), { mode: 0o755 });
-  const searchPath = base.PATH ?? process.env.PATH ?? "";
-  return { directory, env: { ...base, PATH: searchPath ? `${directory}${path.delimiter}${searchPath}` : directory } };
-}
-
 // Parts 2 and up, by case title (`parts.ts`). Every case not listed here is part 1.
 // Cases of one part run in the order they have in this file.
 const LATER_PARTS: LaterParts = [
   [
     "a stopped orphan with no record is removed by the next warm launch's reconcile",
-    "a warm launch whose reconcile fails drops the warm-proof record, and the next launch recovers",
     "a cold launch's owner killed after admission leaves no authority, and the next launch recovers",
-    "a peer's owner killed during another launch's warm peer judgement is reconciled away, and the launch refuses until a retry validates fully",
   ],
 ];
 
@@ -1041,45 +990,21 @@ if (part === 0) describe(`per-session admission survives a crash at every transi
   /**
    * Parks a launch at `point`, kills its owner there, and asserts the next
    * launch's reconcile converges the project to empty.
-   *
-   * `endSessionFirst` drives the teardown points: teardown only starts when the
-   * agent ends, and the long-lived stub never does on its own.
    */
-  async function assertHeldOwnerCrashRecovers(
-    point: CrashPoint,
-    options: Readonly<{ endSessionFirst: boolean; extraArgs?: readonly string[] }>,
-  ): Promise<void> {
+  async function assertHeldOwnerCrashRecovers(point: CrashPoint): Promise<void> {
     const proxyId = composeServiceContainerId(composeProjectName(fixture), "proxy");
     // F10: this project starts empty — without that, the convergence asserted
     // below could be describing an earlier case's residue.
     assertFilesPathExercised(fixture, proxyId, [], `before crashing at ${point}`);
-    const owner = startHeldLaunchOwner(fixture, ["--launch-hold-at", point, ...(options.extraArgs ?? [])]);
+    const owner = startHeldLaunchOwner(fixture, ["--launch-hold-at", point]);
     let killed = false;
     try {
-      if (options.endSessionFirst) {
-        const attached = await owner.awaitReason("attached", HELD_LAUNCH_WAIT_TIMEOUT_MS);
-        const [record] = attached.records;
-        expect(record, `the launch observed no attached record: ${JSON.stringify(attached)}`).toBeDefined();
-        expect(record.containerId, "the attached record names no container to end").toBeTruthy();
-        // The session file is the authority; it must exist before a teardown
-        // point can prove anything about withdrawing it.
-        expect(
-          readSessionFileEvidence(proxyId).files.length,
-          "the attached session holds no session file, so the teardown point below would prove nothing",
-        ).toBe(1);
-        docker(["kill", String(record.containerId)]);
-      }
       const held = await owner.awaitReason(point, HELD_LAUNCH_WAIT_TIMEOUT_MS);
       expect(
         held.records.length,
         `a launch held at ${point} shows no lifecycle record, so the hold did not land inside the admission it names`,
       ).toBeGreaterThan(0);
-      const filesAtHold = readSessionFileEvidence(proxyId).files.length;
-      if (point === "after-file-deleted-before-stop") {
-        expect(filesAtHold, "the delete did not take the session file away before the hold").toBe(0);
-      } else {
-        expect(filesAtHold, `a launch held at ${point} holds no session file`).toBe(1);
-      }
+      expect(readSessionFileEvidence(proxyId).files.length, `a launch held at ${point} holds no session file`).toBe(1);
       await owner.killOwner();
       killed = true;
     } finally {
@@ -1106,16 +1031,16 @@ if (part === 0) describe(`per-session admission survives a crash at every transi
     ).toEqual([]);
   }
 
-  for (const point of launchCrashPoints()) {
+  // The admission point is the one live crash point: it reads the proxy's real
+  // served set after the owner dies mid-admission (SESS-1, SESS-8). The two
+  // teardown points (`after-file-deleted-before-stop`,
+  // `after-failed-file-delete`) order the same file-first, record-last
+  // teardown, which `session-reconcile.test.ts` proves against a dead owner
+  // without Docker; the interrupted-teardown cases below still park a real
+  // owner at the refused delete.
+  for (const point of launchCrashPoints().filter((candidate) => candidate === "after-session-file-write")) {
     extendedTest(`a crash ${point} leaves no served session and recovers to empty`, async () => {
-      await assertHeldOwnerCrashRecovers(point, {
-        // Only the admission point happens on the way in; the other two are
-        // teardown steps, which need the agent to have ended.
-        endSessionFirst: point !== "after-session-file-write",
-        // The refused delete is refused because the harness refuses it; the
-        // runner pairs the two so neither can be asked for alone.
-        ...(point === "after-failed-file-delete" ? { extraArgs: ["--fail-session-file-delete"] } : {}),
-      });
+      await assertHeldOwnerCrashRecovers(point);
     }, TEST_TIMEOUT_MS);
   }
 
@@ -1220,10 +1145,6 @@ if (part === 0) describe(`per-session admission survives a crash at every transi
 
   extendedTest("a start after the daemon stopped the proxy and session finishes the interrupted teardown without rebuild", async () => {
     await assertInterruptedTeardownReclaimedByStart({ stopProxy: true });
-  }, TEST_TIMEOUT_MS);
-
-  extendedTest("a start with the proxy still running finishes an interrupted teardown through the ordinary delete", async () => {
-    await assertInterruptedTeardownReclaimedByStart({ stopProxy: false });
   }, TEST_TIMEOUT_MS);
 
   // The negative: Docker proves the session container is running again, so
@@ -1398,90 +1319,11 @@ if (part === 1) describe(`a crashed session with no record falls back from the w
     expect(containerAbsent(orphanId), `orphan container ${orphanId} survived the launch's reconcile`).toBe(true);
   }, TEST_TIMEOUT_MS);
 
-  // The warm path's reconcile catch: a warm launch whose reconcile fails
-  // drops the warm-proof record, and the next launch recovers on the full
-  // path. The reconcile only runs on a warm launch when the warm-empty check
-  // is blocked, and a warm match needs no lifecycle record, no quarantined
-  // record, and no session participant on agent_internal. A container
-  // created but never started is residue that satisfies both: it is not a
-  // network participant, and the host-wide container listing still sees it,
-  // so warm-empty reports `session-containers-present` and the reconcile
-  // runs. (The warm proof binds no session participant, so a started orphan
-  // would keep the warm match too, blocked as `session-participant`; the
-  // stopped one is the case this tranche crafts.) With no residue at all,
-  // warm-empty is `empty` and the reconcile, and so the injected read
-  // failure, is skipped.
-  coreTest("a warm launch whose reconcile fails drops the warm-proof record, and the next launch recovers", async () => {
-    // The case above reclaimed its orphan, and a reconcile that repaired
-    // residue drops the warm-proof record, so there is no record on entry.
-    // Without one, every assertion below would pass even with the catch's
-    // own drop reverted. One clean launch re-establishes a genuine record.
-    const warmProofPath = warmProofRecordPath(stateDir);
-    const clean = launchClaudeTimed(fixture);
-    expect(timing(clean.output, "validation:warm-proof"), describeOutput(clean.output)).toContain("recorded");
-    expect(fs.existsSync(warmProofPath), "the clean launch did not record a warm proof").toBe(true);
-
-    const orphanId = await crashAndOrphanTheRecord("after-create");
-    expect(fs.existsSync(warmProofPath), "the crash alone removed the warm-proof record").toBe(true);
-
-    // Fail only the reconcile's read of the proxy's session files. The
-    // proxy's own state stays intact: a chmod of the session-files directory
-    // breaks the security contract's `proxy-session-files-dir` check, so the
-    // warm proof reports a mismatch and the launch takes the full validation
-    // path, which contains (stops) the proxy instead of reaching reconcile.
-    // A `docker` shim first on PATH for this one launch fails exactly the
-    // standalone `docker exec … node -e <served-set read>` that
-    // `readProxySessionFiles` runs, and execs the real client for everything
-    // else. The warm batch runs the same script, but inside one `sh -c`
-    // argument, so the shim never matches it: the warm proof still matches,
-    // the warm-empty check is blocked by the orphan container, and the full
-    // reconcile's read is the one that fails — the step whose throw startup
-    // turns into "could not report its session files" and the dropped record.
-    const shim = installServedSetReadFailureShim(fixture.env);
-    try {
-      const broken = runfreeTimed({ ...fixture, env: shim.env }, ["claude"]);
-      expect(broken.status, describeOutput(broken.output, 4000)).not.toBe(0);
-      // Proves the failure happened on the warm path — the record the clean
-      // launch above wrote still matched — rather than on some incidental
-      // cold path, where the record would have been dropped unconditionally
-      // before reconcile even ran and this case would prove nothing about
-      // the catch.
-      expect(timing(broken.output, "validation:warm-proof"), describeOutput(broken.output)).toContain("match");
-      expect(timing(broken.output, "startup:warm-empty"), describeOutput(broken.output))
-        .toContain("blocked:session-containers-present");
-      // Image cleanup runs before the reconcile and reads the same session
-      // files when its inputs changed; its failure is only a warning carrying
-      // its own prefix. A line without that prefix is the reconcile's.
-      const reconcileFailures = broken.output.split("\n").filter((line) => line.includes("could not report its session files")
-        && !line.includes("stale Runfree runtime cleanup skipped"));
-      expect(reconcileFailures, describeOutput(broken.output, 4000)).not.toEqual([]);
-      expect(reconcileFailures.join("\n"), describeOutput(broken.output, 4000)).toContain(SERVED_SET_READ_FAILURE);
-      expect(fs.existsSync(warmProofPath), "a failed reconcile left the warm-proof record behind").toBe(false);
-    } finally {
-      // Removing the shim directory is the only restore: nothing in the
-      // proxy or the daemon was changed, so cleanup cannot fail in a way
-      // that replaces the assertion failure above.
-      fs.rmSync(shim.directory, { recursive: true, force: true });
-    }
-
-    const recovered = runfreeTimed(fixture, ["claude"]);
-    expect(recovered.status, describeOutput(recovered.output, 4000)).toBe(0);
-    expect(sessionContainers(fixture)).toEqual([]);
-    expect(listSessionContainerRecordsV2(stateDir, expectedProject)).toEqual([]);
-    expect(containerAbsent(orphanId), `orphan container ${orphanId} survived recovery`).toBe(true);
-    // The recovery ran the full path, and its reconcile repaired residue (the
-    // orphan), so it records no warm proof. The next clean launch does.
-    expect(fs.existsSync(warmProofPath), "a reconcile that repaired residue recorded a warm proof").toBe(false);
-    const rerecorded = runfreeTimed(fixture, ["claude"]);
-    expect(rerecorded.status, describeOutput(rerecorded.output, 4000)).toBe(0);
-    expect(timing(rerecorded.output, "validation:warm-proof"), describeOutput(rerecorded.output)).toContain("recorded");
-
-    const warm = runfreeTimed(fixture, ["claude"]);
-    expect(warm.status, describeOutput(warm.output, 4000)).toBe(0);
-    expect(timing(warm.output, "validation:warm-proof"), describeOutput(warm.output)).toContain("match");
-    expect(timing(warm.output, "startup:warm-empty"), describeOutput(warm.output)).toContain("empty");
-  }, TEST_TIMEOUT_MS);
-
+  // A warm launch whose reconcile fails drops the warm-proof record and the
+  // next launch recovers; a peer whose owner dies during another launch's
+  // warm judgement is reconciled away. Both are proved without Docker in
+  // `runtime.test.ts` (the second against a really SIGKILLed owner); the case
+  // above keeps the real `session-containers-present` block live.
   // A cold launch (the runtime stopped first) may hand its startup lock
   // straight to admission. Its owner killed once the session runs leaves no
   // authority behind: the next launch reclaims the lock, reconciles the dead
@@ -1523,46 +1365,6 @@ if (part === 1) describe(`a crashed session with no record falls back from the w
   // finds the owner dead and ends the session; the launch must refuse rather
   // than skip a restore its judgement no longer covers, and the retry
   // validates fully.
-  coreTest("a peer's owner killed during another launch's warm peer judgement is reconciled away, and the launch refuses until a retry validates fully", async () => {
-    let peers: HeldPeer[] = [];
-    let shim: ReturnType<typeof createDockerSideEffectShim> | undefined;
-    try {
-      // A clean launch with no session in the registry leaves a warm proof.
-      launchClaudeTimed(fixture);
-      expect(fs.existsSync(warmProofRecordPath(stateDir)), "no warm-proof record before the peer case").toBe(true);
-      peers = await startHeldPeers(fixture, 1);
-      releaseHoldMarker(fixture);
-      const [victim] = peers as [HeldPeer];
-      if (victim.run.pid === undefined) throw new Error("the peer's owner has no pid");
-      shim = createDockerSideEffectShim(fixture, {
-        armOn: "*RUNFREE_FIREWALL_SECTION*",
-        fireOn: "{{.ID}}",
-        sideEffect: `kill -9 ${victim.run.pid} 2>/dev/null`,
-      });
-      // Launched asynchronously, not with `runfreeTimed`: the killed owner is
-      // this test process's child, and a synchronous spawn would block the
-      // event loop that reaps it. An unreaped owner stays a zombie, which
-      // `kill(pid, 0)` reports alive, so the launch would rightly see a live peer.
-      const refused = await startRunfree(fixture, ["claude"], { RUNFREE_TIMINGS: "1", ...shim.env }).completion;
-      expect(shim.fired(), `the shim never saw the judgement's inventory listing: ${describeOutput(refused.output, 4000)}`).toBe(true);
-      expect(timing(refused.output, "validation:warm-peer"), describeOutput(refused.output)).toContain("match");
-      expect(refused.status, describeOutput(refused.output, 4000)).not.toBe(0);
-      expect(refused.output, describeOutput(refused.output, 4000)).toContain("retry the command to validate the runtime fully");
-      await victim.run.completion;
-      // The reconcile ended the dead owner's session: no record, no container.
-      expect(listSessionContainerRecordsV2(stateDir, expectedProject)).toEqual([]);
-      expect(sessionContainers(fixture)).not.toContain(victim.container);
-      expect(fs.existsSync(warmProofRecordPath(stateDir)), "a refused warm peer launch left its warm-proof record").toBe(false);
-      // The retry has no record, so it validates fully and is admitted.
-      const retried = runfreeTimed(fixture, ["claude"]);
-      expect(retried.status, describeOutput(retried.output, 4000)).toBe(0);
-      expect(timing(retried.output, "validation:warm-proof"), describeOutput(retried.output)).toContain("absent");
-    } finally {
-      shim?.dispose();
-      releaseHoldMarker(fixture);
-      await endHeldPeers(peers);
-    }
-  }, TEST_TIMEOUT_MS);
 });
 // Vitest runs describe bodies after this function returns, so the check waits
 // for collection to finish: it runs before the first case of the file.

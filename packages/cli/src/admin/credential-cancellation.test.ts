@@ -287,7 +287,7 @@ report({ cause: lifetime.stopCause() ?? null });
     expect(probe.lines()).toEqual([{ cause: null }]);
   }, 60_000);
 
-  // Node only: Bun 1.3.14's net.Socket on an inherited pipe emits no end,
+  // Node only: Bun's net.Socket (still in 1.4.5) on an inherited pipe emits no end,
   // close or error when the parent closes its end, so getppid plus the parent
   // poll is the portable path (the tests above).
   test.runIf(runtime === "node")("a closed lifetime pipe stops the lifetime at the next event-loop turn", async () => {

@@ -48,7 +48,7 @@ import { validateNetworkPolicy } from "@runfree/runtime-contracts/network-policy
 import { compileDesiredPolicies } from "./compiler.ts";
 import { prepareMcpRuntime } from "../runtime/mcp.ts";
 import { readActiveControlSelection } from "./effective.ts";
-import { ControlLockBusyError, controlLockPath, tryAcquireControlLock } from "./lock.ts";
+import { ControlLockBusyError, controlLockPath, setControlLockBusyWaitForTest, tryAcquireControlLock } from "./lock.ts";
 import type { HostServiceAdmit } from "./host-service-approval-admission.ts";
 import { desiredPolicyReviewLines } from "./review-render.ts";
 
@@ -402,6 +402,11 @@ describe("quiesced control workflow", () => {
   });
 
   describe("a launch's control preparation while the control lock is busy", () => {
+    // These cases prove the launch's own outer retry, so the inner bounded
+    // wait in `withControlLock` is set to refuse at once here.
+    beforeEach(() => setControlLockBusyWaitForTest({ waitMs: 0 }));
+    afterEach(() => setControlLockBusyWaitForTest(undefined));
+
     function approvingIO(): RuntimeIO {
       const approving = io();
       approving.isInteractive = () => true;
@@ -476,7 +481,25 @@ describe("quiesced control workflow", () => {
       }
     });
 
-    test("an admin approval still fails fast on the same busy lock", async () => {
+    test("a typed approval waits for a holder that releases, then records its approval", async () => {
+      const held = tryAcquireControlLock(context.project);
+      expect(held).toBeDefined();
+      let sleeps = 0;
+      setControlLockBusyWaitForTest({
+        waitMs: 15_000,
+        sleep: () => { sleeps += 1; if (sleeps === 2) held?.release(); },
+        log: () => {},
+      });
+      try {
+        await approveNetworkControl(context, io(), "network-project", { mechanism: "digest-command" });
+        expect(readControlApprovalSelection(root, context.project)).toBeDefined();
+        expect(sleeps).toBe(2);
+      } finally {
+        held?.release();
+      }
+    });
+
+    test("a typed approval still refuses a holder that outlasts the bound, recording nothing", async () => {
       const held = tryAcquireControlLock(context.project);
       expect(held).toBeDefined();
       try {

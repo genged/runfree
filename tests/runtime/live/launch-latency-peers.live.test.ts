@@ -8,16 +8,18 @@
 //
 //   - a warm launch beside a held live peer takes the warm peer path (no full
 //     validation, no restore) while the peer's requests keep being answered;
-//     a peer whose owner died, or whose session file lapsed while its owner
-//     was stopped (a host sleep), is a miss that validates fully, and the warm
-//     path comes back once the residue is repaired or the owner wakes;
+//     a peer whose session file lapsed while its owner was stopped (a host
+//     sleep) is a miss that validates fully, and the warm path comes back once
+//     the owner wakes (a peer whose owner died is the same miss, proved
+//     against a really killed owner in `runtime.test.ts`);
 //   - one session's exit while its credential watcher is mid-read stops that
 //     read without touching the shared proxy credential: a peer session's
 //     value, status, watcher, and requests to the credential's host carry on
 //     (credential watcher cancellation).
 //
-// The peer-scaling measurement (extended) launches beside 10 held peers
-// (`LAUNCH_PEER_COUNTS`) and a larger stress count with churn, and writes each launch's
+// The peer-scaling case (extended) launches beside a few held peers and a
+// churning stress step; `make test-runtime-stress` runs it at 10 peers and a
+// larger stress count (`LAUNCH_PEER_COUNTS`), and writes each launch's
 // validation, reconcile/restore, lock hold, handoff/preflight, readiness and
 // exit phases to `LAUNCH_PEER_SCALING_REPORT` when set.
 
@@ -66,7 +68,7 @@ import {
   type HeldLaunches,
   type HeldPeer,
 } from "./warm-peer-support.ts";
-import { LAUNCH_PEER_STRESS_ENV, launchPeerStress, readDockerMemoryBytes } from "./workers.ts";
+import { LAUNCH_PEER_FULL_SCALE_ENV, LAUNCH_PEER_STRESS_ENV, launchPeerStress, readDockerMemoryBytes } from "./workers.ts";
 
 // The fast paths are part of the trust boundary's proof (a warm launch must
 // never skip what a changed runtime needs), so those cases are core; the
@@ -253,34 +255,6 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
     }
   }, TEST_TIMEOUT_MS);
 
-  coreTest("a peer whose owner died is a warm peer miss: the launch validates fully, reconciles it away, and the warm path comes back", async () => {
-    let peers: HeldPeer[] = [];
-    try {
-      peers = await startHeldPeers(fixture, 1);
-      releaseHoldMarker(fixture);
-      const [dead] = peers as [HeldPeer];
-      // SIGKILL the owner's whole process group: its session container keeps
-      // running, its record and session file stay, and nothing tidies them.
-      dead.run.cancel();
-      await dead.run.completion;
-      const launched = launchClaudeTimed(fixture);
-      expect(timing(launched.output, "validation:warm-peer"), describeOutput(launched.output)).toContain("miss:peer-owner-dead");
-      expect(milliseconds(launched.output, "runtime-validation"), describeOutput(launched.output)).toBeGreaterThan(0);
-      // The dead peer lost its authority to the reconcile the full path ran.
-      expect(sessionContainers(fixture)).not.toContain(dead.container);
-      // That reconcile repaired residue, so it recorded nothing: the next
-      // launch validates fully and records, and the one after is warm.
-      const recorded = launchClaudeTimed(fixture);
-      expect(timing(recorded.output, "validation:warm-proof"), describeOutput(recorded.output)).toContain("recorded");
-      const warm = launchClaudeTimed(fixture);
-      expect(timing(warm.output, "validation:warm-proof"), describeOutput(warm.output)).toContain("match");
-    } finally {
-      releaseHoldMarker(fixture);
-      await endHeldPeers(peers);
-      await forceCleanSessions(fixture);
-    }
-  }, TEST_TIMEOUT_MS);
-
   coreTest("a peer whose session file lapsed while its owner slept is a miss, and after it wakes the launch beside it is warm", async () => {
     const proxyId = composeServiceContainerId(composeProjectName(fixture), "proxy");
     let peers: HeldPeer[] = [];
@@ -327,14 +301,22 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
   // The default steps are 10 peers and the stress count. Beside no peer and
   // beside one are the warm cases of `launch-latency.live.test.ts` and the
   // first case here; `LAUNCH_PEER_COUNTS=0,1,10` measures them for a report.
-  extendedTest("peer scaling: warm launches beside 10 held peers, and a stress count with churn", async () => {
-    const { stress, note } = launchPeerStress({ configured: process.env[LAUNCH_PEER_STRESS_ENV], dockerMemoryBytes: readDockerMemoryBytes });
+  extendedTest("peer scaling: warm launches beside held peers, and a stress count with churn", async () => {
+    const fullScale = process.env[LAUNCH_PEER_FULL_SCALE_ENV] === "1";
+    const { stress, note } = launchPeerStress({
+      configured: process.env[LAUNCH_PEER_STRESS_ENV],
+      fullScale,
+      dockerMemoryBytes: readDockerMemoryBytes,
+    });
     // Written directly, like the suite's timing lines: console output from a live case is not shown.
     if (note) process.stderr.write(`${note}\n`);
     // A step larger than the stress count would hold more peers than memory allows.
-    const counts = (process.env.LAUNCH_PEER_COUNTS ?? "10").split(",").map(Number)
+    // The gate holds 3 steady peers and a churning step of 4, two launches
+    // each: every launch is still judged beside live peers, and churn still
+    // swaps a peer between launches. The scale run measures 10 and 24.
+    const counts = (process.env.LAUNCH_PEER_COUNTS ?? (fullScale ? "10" : "3")).split(",").map(Number)
       .filter((count) => count <= stress).sort((left, right) => left - right);
-    const runsPerCount = Number(process.env.LAUNCH_PEER_RUNS ?? "3");
+    const runsPerCount = Number(process.env.LAUNCH_PEER_RUNS ?? (fullScale ? "3" : "2"));
     for (const value of [...counts, stress, runsPerCount]) expect(Number.isSafeInteger(value) && value >= 0).toBe(true);
     const samples: Array<Record<string, number | string | boolean | undefined>> = [];
     let peers: HeldPeer[] = [];

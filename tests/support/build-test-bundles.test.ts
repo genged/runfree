@@ -3,7 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { buildAll } from "./build-test-bundles.ts";
+import { BUN_COMPILE_FLAGS } from "../../scripts/bun-compile-flags.ts";
+import { buildAll, LIVE_BUNDLES, UNIT_BUNDLES } from "./build-test-bundles.ts";
+import { resolveRunfreeSelfInvocation } from "../../packages/cli/src/runtime.ts";
+import { CLI_BINARY_PATH, CLI_ENTRY_SOURCE, cliProcessIdentity } from "./prebuilt-entry.ts";
 
 let tmp: string;
 
@@ -67,6 +70,58 @@ describe("test bundle setup", () => {
     expect(fs.readFileSync(`${outfile}.map`, "utf8")).toBe("map");
     // Nothing of the staging directory is left beside the bundle.
     expect(fs.readdirSync(path.dirname(outfile)).sort()).toEqual(["bundle.mjs", "bundle.mjs.map"]);
+  });
+
+  test("a compiled entry gets exactly the release compile flags, not the Node bundle flags", () => {
+    const binDir = path.join(tmp, "declared-bin");
+    fs.mkdirSync(binDir);
+    const argsLog = path.join(tmp, "args");
+    // Records its argv, one per line, and writes the staging --outfile.
+    executable(
+      path.join(binDir, "bun"),
+      `#!/bin/sh\nfor arg in "$@"; do printf '%s\\n' "$arg" >> '${argsLog}'; case "$arg" in --outfile=*) printf binary > "\${arg#--outfile=}" ;; esac; done\n`,
+    );
+    const bunw = path.join(tmp, "bunw");
+    executable(bunw, `#!/bin/sh\necho '${binDir}'\n`);
+    const entry = path.join(tmp, "entry.ts");
+    const outfile = path.join(tmp, "out", "runfree");
+
+    buildAll([{ entry, outfile, external: [], compile: true }], bunw);
+
+    const args = fs.readFileSync(argsLog, "utf8").trim().split("\n");
+    expect(args.slice(0, 2 + BUN_COMPILE_FLAGS.length)).toEqual(["build", entry, ...BUN_COMPILE_FLAGS]);
+    expect(args.filter((arg) => arg === "--target=node" || arg.startsWith("--sourcemap"))).toEqual([]);
+    expect(fs.readFileSync(outfile, "utf8")).toBe("binary");
+  });
+
+  test("both suites spawn the CLI as the compiled executable", () => {
+    for (const bundles of [UNIT_BUNDLES, LIVE_BUNDLES]) {
+      expect(bundles.filter((spec) => spec.outfile === CLI_BINARY_PATH)).toEqual([
+        expect.objectContaining({ compile: true }),
+      ]);
+    }
+  });
+
+  test("a CLI run in-process starts itself again as the compiled CLI, or through tsx without it", () => {
+    const identity = cliProcessIdentity();
+    const self = resolveRunfreeSelfInvocation({
+      argv: [identity.execPath, identity.entry, "credential", "sync"],
+      execArgv: [...identity.execArgv],
+      execPath: identity.execPath,
+      existsSync: fs.existsSync,
+      sameExistingFile: (left, right) => fs.realpathSync(left) === fs.realpathSync(right),
+    });
+    if (fs.existsSync(CLI_BINARY_PATH)) {
+      expect(self).toEqual({ command: CLI_BINARY_PATH, args: [] });
+    } else {
+      expect(self).toEqual({ command: process.execPath, args: ["--import", "tsx", CLI_ENTRY_SOURCE] });
+    }
+  });
+
+  test("the Homebrew packaging script compiles with the same flags as the release build", () => {
+    const script = fs.readFileSync(path.join(__dirname, "..", "..", "scripts", "package-homebrew-artifacts.sh"), "utf8");
+    expect(script).toContain(`--compile --bytecode --format=esm \\`);
+    expect(BUN_COMPILE_FLAGS.join(" ")).toBe("--compile --bytecode --format=esm");
   });
 
   test("a bundle build failure with the declared Bun still fails the run", () => {

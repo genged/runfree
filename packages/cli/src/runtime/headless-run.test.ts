@@ -21,6 +21,8 @@ import {
   countHeadlessDenials,
   decideHeadlessRunExit,
   HEADLESS_FINAL_EVENT_GRACE_MS,
+  HEADLESS_FINAL_EVENT_GRACE_OVERRIDE_ENV,
+  headlessFinalEventGraceMs,
   runHeadlessAgent,
   type HeadlessRunDeps,
 } from "./headless-run.ts";
@@ -334,6 +336,28 @@ describe("the never-ask rule", () => {
     });
     expect(await run(h)).toBe(0);
     expect(interactive).toBe(false);
+  });
+});
+
+describe("headlessFinalEventGraceMs", () => {
+  const grace = (value?: string) => headlessFinalEventGraceMs(
+    value === undefined ? {} : { [HEADLESS_FINAL_EVENT_GRACE_OVERRIDE_ENV]: value },
+  );
+
+  test("is 30 s unless the host environment shortens it", () => {
+    expect(grace()).toBe(30_000);
+    expect(grace("3000")).toBe(3_000);
+  });
+
+  test("can never lengthen the grace or go below 1 s", () => {
+    expect(grace("30001")).toBe(30_000);
+    expect(grace("999999999")).toBe(30_000);
+    expect(grace("0")).toBe(1_000);
+    expect(grace("10")).toBe(1_000);
+  });
+
+  test.each(["", "-5", "3e3", "3000ms", " 3000", "3000.5", "1234567890"])("ignores the malformed value %j", (value) => {
+    expect(grace(value)).toBe(30_000);
   });
 });
 

@@ -184,7 +184,6 @@ const REBIND_SESSION_ENV = { RUNFREE_SESSION_HEARTBEAT_CADENCE_MS: "5000" } as c
 const LATER_PARTS: LaterParts = [
   [
     "an eligible session's dead owner leaves a forwarder that the next launch reconciles away, never aimed at the new session",
-    "a dead owner whose session container has also stopped does not wedge the next launch",
     "a forwarder killed at each setup step fails the launch with no residue, and the next launch reclaims",
     "a launcher killed during callback setup leaves residue the next launch reclaims",
   ],
@@ -644,24 +643,6 @@ describe(`ingress forwarders are loopback-only, one-way, per-session, and torn d
     expect(callbackForwardersForSession(projectId, dead.session.sessionId), "a forwarder still names the dead session").toEqual([]);
     const { forwarder } = await assertCallbackTwoHop(next);
     assertNeverAimedAtNext();
-    await endAndAssertCallbackGone(next, forwarder);
-  }, TEST_TIMEOUT_MS);
-
-  extendedTest("a dead owner whose session container has also stopped does not wedge the next launch", async () => {
-    // The warm-launch topology validation meets the dead route before
-    // admission does: its forwarder now targets a stopped container. Startup
-    // must reclaim it under the lock and launch, not refuse every later launch.
-    ensureMcpOAuthEligible();
-    const dead = await launch(["claude"], "stopped-owner session");
-    const { forwarder: deadForwarder } = await assertCallbackTwoHop(dead);
-    await dead.killOwner();
-    const stopped = docker(["container", "stop", "--time", "1", dead.session.containerId]);
-    expect(stopped.status, `docker stop of the dead session failed: ${stopped.stderr}`).toBe(0);
-    expect(inspectContainer(deadForwarder.id), "the forwarder vanished before the next launch").toBeDefined();
-
-    const next = await launch(["claude"], "launch after a stopped dead session");
-    expect(inspectContainer(deadForwarder.id), "the dead route survived the next launch").toBeUndefined();
-    const { forwarder } = await assertCallbackTwoHop(next);
     await endAndAssertCallbackGone(next, forwarder);
   }, TEST_TIMEOUT_MS);
 

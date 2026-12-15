@@ -11,18 +11,19 @@
 //   - a warm launch after a full validation matches its warm proof, skips the
 //     full runtime validation, the image cleanup inventory, and the separate
 //     IP-assignment read, and is admitted under the lock startup handed off;
-//   - `runfree up` always validates fully and rewrites the warm proof;
 //   - an in-place `docker restart` of the proxy is a warm-proof mismatch, and
 //     the launch still succeeds on the full path;
 //   - a firewall changed inside the running proxy (same container, same
 //     start time) is a warm-proof mismatch, full validation refuses it and
 //     contains the proxy, and the next launch reclaims the warm path;
-//   - a cold launch either publishes the sources it read before the lock
-//     under that lock and hands it to admission, or, past the 8 s startup
-//     allowance or on a deferral, releases it before reading them again;
 //   - a normal numeric exit takes the short teardown (spec open decision 3:
 //     the exited container's inspection proves it stopped before removal),
 //     and the session container is gone afterwards.
+//
+// Proved without Docker instead (`runtime.test.ts`): the warm-empty skip of
+// the startup reconcile, `runfree up` always validating fully, and the cold
+// launch's lock handoff. A real cold launch's handoff stays live in the
+// crash tranche's killed-cold-owner case.
 //
 // The two measurement cases run only when asked for. The cold measurement
 // runs with `LAUNCH_COLD_REPORT` set and writes `LAUNCH_COLD_RUNS` (default 3)
@@ -126,29 +127,6 @@ describe("launch latency: sub-second launch plan Phase B", () => {
     expect(sessionContainers(fixture)).toEqual([]);
   }, TEST_TIMEOUT_MS);
 
-  coreTest("a warm launch with no session state skips the startup reconcile", () => {
-    // The previous case already left the project with no session file, no
-    // lifecycle record and no session container, so this launch's own
-    // evidence proves the empty state the skip depends on.
-    const warm = launchClaudeTimed(fixture);
-    const output = warm.output;
-    expect(timing(output, "startup:warm-empty"), describeOutput(output)).toContain("empty");
-    expect(timing(output, "startup:reconcile-sessions"), describeOutput(output)).toContain("skipped warm-empty");
-    expect(timing(output, "launch-handoff"), describeOutput(output)).toContain("minted");
-  }, TEST_TIMEOUT_MS);
-
-  coreTest("runfree up always validates fully, and the next launch is warm again", () => {
-    const up = runfreeTimed(fixture, ["up"]);
-    expect(up.status, describeOutput(up.output)).toBe(0);
-    expect(milliseconds(up.output, "validation:topology"), describeOutput(up.output)).toBeGreaterThan(0);
-    expect(timing(up.output, "validation:warm-proof")).toContain("recorded");
-    // Image cleanup is not validation: with its inputs unchanged since the
-    // last completed pass, `up` skips it as a launch does.
-    expect(timing(up.output, "image-cleanup"), describeOutput(up.output)).toContain("skipped inputs-unchanged");
-    const warm = launchClaudeTimed(fixture);
-    expect(timing(warm.output, "validation:warm-proof"), describeOutput(warm.output)).toContain("match");
-  }, TEST_TIMEOUT_MS);
-
   coreTest("an in-place proxy restart is a warm-proof mismatch, and the launch validates fully", () => {
     const project = composeProjectName(fixture);
     const proxyId = composeServiceContainerId(project, "proxy");
@@ -182,41 +160,6 @@ describe("launch latency: sub-second launch plan Phase B", () => {
     launchClaudeTimed(fixture);
     const recorded = launchClaudeTimed(fixture);
     expect(timing(recorded.output, "validation:warm-proof"), describeOutput(recorded.output)).toContain("recorded");
-    const warm = launchClaudeTimed(fixture);
-    expect(timing(warm.output, "validation:warm-proof"), describeOutput(warm.output)).toContain("match");
-  }, TEST_TIMEOUT_MS);
-
-  // A cold launch (the runtime stopped, so startup recreates it) read every
-  // source before the lock. When startup still holds the lock within its 8 s
-  // allowance, it publishes that prepared set under the lock and hands the
-  // lock to admission. Past the allowance, or when the publication defers, it
-  // releases the lock, reads the sources again, and syncs outside it. Both
-  // are correct; which one a cold launch takes depends on how long the full
-  // validation held the lock, so the case pins each path's own consistency.
-  coreTest("a cold launch hands its lock straight to admission, or releases it before reading sources again", () => {
-    const stopped = runfreeTimed(fixture, ["stop"]);
-    expect(stopped.status, describeOutput(stopped.output)).toBe(0);
-    const cold = launchClaudeTimed(fixture);
-    const output = cold.output;
-    expect(milliseconds(output, "runtime-validation"), describeOutput(output)).toBeGreaterThan(0);
-    const sync = timing(output, "token-sync").filter((detail) => !/^[\d.]+ms$/.test(detail));
-    const handoff = timing(output, "launch-handoff").at(-1);
-    const preflight = timing(output, "admission:preflight-path").at(-1);
-    // Which path ran, kept beside the run's other evidence.
-    const pathTaken = { sync: sync.at(-1), handoff, preflight };
-    if (process.env.LAUNCH_COLD_PATH_REPORT) fs.writeFileSync(process.env.LAUNCH_COLD_PATH_REPORT, `${JSON.stringify(pathTaken)}\n`);
-    if (sync.includes("prepared-source-truth")) {
-      expect(["minted", "skipped hold-span"], describeOutput(output)).toContain(handoff);
-    } else {
-      expect(sync.some((detail) => detail.startsWith("deferred ")), describeOutput(output)).toBe(true);
-      expect(handoff, describeOutput(output)).toMatch(/^skipped /);
-    }
-    // A minted handoff is consumed: admission relied on startup's settled
-    // reconcile under the same lock instead of reconciling again. Otherwise
-    // admission took its own lock and ran its full preflight.
-    expect(preflight, `${JSON.stringify(pathTaken)}\n${describeOutput(output)}`).toBe(handoff === "minted" ? "handoff" : "full");
-    expect(sessionContainers(fixture)).toEqual([]);
-    // The cold launch recorded a warm proof; the next launch is warm again.
     const warm = launchClaudeTimed(fixture);
     expect(timing(warm.output, "validation:warm-proof"), describeOutput(warm.output)).toContain("match");
   }, TEST_TIMEOUT_MS);

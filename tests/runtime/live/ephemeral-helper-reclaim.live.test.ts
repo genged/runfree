@@ -34,6 +34,12 @@
 // Every refusal below is paired with the removal of its cause and a success,
 // the shape the negative admission tranche uses: a refusal for an unrelated
 // reason must not read as a pass.
+//
+// Not repeated here: the next lock holder sweeping a crashed CLI's helper
+// first (`ephemeral-helper-residue.test.ts`) and the exhausted-block refusal
+// with its remedies (`topology.test.ts`). The argv case below already shows,
+// on the real daemon, the address-in-use refusal and that a squatter is never
+// touched.
 
 import childProcess from "node:child_process";
 import fs from "node:fs";
@@ -64,7 +70,7 @@ import {
 import { EPHEMERAL_HELPER_HOSTS } from "../../../packages/cli/src/runtime/session-container-reconciliation.ts";
 import { failClosedSpawnStatus } from "../../../packages/cli/src/runtime/spawn-status.ts";
 import type { CaptureResult as RuntimeCaptureResult } from "../../../packages/cli/src/runtime/types.ts";
-import { cliEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand } from "../../support/prebuilt-entry.ts";
 import {
   composeProjectName,
   docker,
@@ -195,8 +201,8 @@ type RunningRunfree = Readonly<{
  */
 function spawnRunfree(fixture: LiveFixture, args: readonly string[], extraEnv: NodeJS.ProcessEnv = {}): RunningRunfree {
   const child = childProcess.spawn(
-    process.execPath,
-    [...cliEntryArgv(), "--workspace", fixture.projectRoot, ...args],
+    cliCommand().command,
+    [...cliCommand().args, "--workspace", fixture.projectRoot, ...args],
     {
       cwd: REPO_ROOT,
       detached: true,
@@ -768,52 +774,6 @@ describe("ephemeral helpers are bounded, swept by label under the lock, and pinn
     assertNoHelperResidue(identity, "after the recovering up");
   }, TEST_TIMEOUT_MS);
 
-  test("L2 crash: a CLI killed mid-helper leaves residue the next lock holder sweeps first", async () => {
-    restageHelperProfile(fixture, "hang");
-    const crashed = spawnRunfree(fixture, ["up"]);
-    let orphan: ObservedHelper;
-    try {
-      orphan = await observeRunningHelper(identity, crashed);
-    } finally {
-      // The whole process group: the CLI and its Docker client die together,
-      // as on a host crash. The container itself keeps running.
-      killProcessGroup(crashed);
-    }
-    await crashed.completion;
-    await sleep(1_000);
-    expect(containerRunning(orphan.id), "the orphaned helper must outlive the killed CLI").toBe(true);
-    expect(hostHelperRecordExists(identity.stateDir), "the killed run must leave no host record to depend on").toBe(false);
-
-    // The next lock holder sweeps the orphan before anything else. The new
-    // run's own helper still hangs (the profile is unchanged), so this up fails
-    // on it, bounded; what matters is that the orphan went first.
-    const reclaiming = spawnRunfree(fixture, ["up"], { [EPHEMERAL_HELPER_TIMEOUT_OVERRIDE_ENV]: String(SHORTENED_HELPER_TIMEOUT_MS) });
-    let replacement: ObservedHelper;
-    let exit: RunfreeExit;
-    try {
-      replacement = await observeRunningHelper(identity, reclaiming, new Set([orphan.id]));
-      expect(containerExists(orphan.id), "the orphan must be removed before the next helper runs").toBe(false);
-      exit = await reclaiming.completion;
-    } finally {
-      killProcessGroup(reclaiming);
-    }
-    const output = describeOutput(exit.output, 4000);
-    expect(exit.output, `the residue sweep must not refuse: ${output}`).not.toMatch(/could not be confirmed removed/u);
-    expect(exit.output, `the orphan must not surface as an unknown participant: ${output}`).not.toMatch(/unknown participant|untrusted-container/u);
-    expect(exit.status, `the reclaiming up still fails on its own hung helper: ${output}`).not.toBe(0);
-    expect(exit.output).toContain(TIMED_OUT_BATCH_TEXT);
-    expect(containerExists(replacement.id), "the reclaiming up's own hung helper must be removed too").toBe(false);
-    assertNoHelperResidue(identity, "after the reclaiming up");
-
-    // Load-bearing half: the hang removed, up succeeds and a session is
-    // admitted. The admission slice would refuse on any lingering helper.
-    restageHelperProfile(fixture, "slow");
-    const recovered = await runfreeAsync(fixture, ["up"]);
-    expect(recovered.status, `the up after the crash residue was swept must succeed: ${describeOutput(recovered.output, 4000)}`).toBe(0);
-    assertNoHelperResidue(identity, "after the recovered up");
-    runNominalAdmissionSlice({ fixture, backend, agent: "claude", expect: "success" });
-  }, TEST_TIMEOUT_MS);
-
   test("L2 markerless: a never-started helper with no host record does not block admission and the next start reclaims it", async () => {
     // The incident shape: a dependency-prep helper whose client died between
     // create and start stays `created`, and nothing on the host names it.
@@ -851,57 +811,4 @@ describe("ephemeral helpers are bounded, swept by label under the lock, and pinn
     }
   }, TEST_TIMEOUT_MS);
 
-  test("L3: an exhausted helper block refuses with its remedies, never removes a squatter, and clears once freed", async () => {
-    const image = selectedAgentImageId(identity.stateDir);
-    const addresses = EPHEMERAL_HELPER_HOSTS.map((host) => `${identity.prefix}.${host}`);
-    const squatters = new Map<string, string>();
-    const freed = `${identity.prefix}.16`;
-    try {
-      for (const address of addresses) squatters.set(address, startSquatter(image, identity.networkId, address));
-
-      const refused = await runfreeAsync(fixture, ["up"]);
-      const refusedOutput = describeOutput(refused.output, 4000);
-      expect(refused.status, `up must refuse with the helper block exhausted: ${refusedOutput}`).not.toBe(0);
-      expect(refused.output, `the refusal must name the exhausted block: ${refusedOutput}`)
-        .toContain(`no free ephemeral-helper address in ${identity.prefix}.13-.19 on agent_internal`);
-      expect(refused.output, "the refusal must name runfree forward stop").toContain("runfree forward stop");
-      expect(refused.output, "the refusal must name runfree destroy --force").toContain("runfree destroy --force");
-      for (const [address, id] of squatters) {
-        expect(containerRunning(id), `the squatter on ${address} must never be removed or stopped`).toBe(true);
-      }
-      assertNoHelperResidue(identity, "when no helper address was free (no helper may be created)");
-
-      // Free one address. Live, a foreign container on agent_internal is also
-      // an unapproved participant, so up still refuses while the other six
-      // remain; what changes is that the helper now runs, on exactly the
-      // freed address, and the exhaustion refusal is gone.
-      forceRemoveContainer(squatters.get(freed) as string);
-      squatters.delete(freed);
-      const partial = spawnRunfree(fixture, ["up"]);
-      let helper: ObservedHelper;
-      let partialExit: RunfreeExit;
-      try {
-        helper = await observeRunningHelper(identity, partial);
-        partialExit = await partial.completion;
-      } finally {
-        killProcessGroup(partial);
-      }
-      expect(helper.address, "the helper must take the one freed block address").toBe(freed);
-      expect(partialExit.output, "with one address free the block is no longer exhausted").not.toContain("no free ephemeral-helper address");
-      expect(partialExit.output, "the remaining squatters are still refused as unapproved participants")
-        .toContain("agent_internal contains unapproved container");
-      expect(partialExit.status).not.toBe(0);
-      for (const [address, id] of squatters) {
-        expect(containerRunning(id), `the squatter on ${address} must still be running`).toBe(true);
-      }
-      assertNoHelperResidue(identity, "after the helper ran on the freed address");
-    } finally {
-      for (const address of addresses) forceRemoveContainer(squatterName(address));
-    }
-
-    // Load-bearing half: the block free again, up succeeds.
-    const recovered = await runfreeAsync(fixture, ["up"]);
-    expect(recovered.status, `up must succeed once the squatters are gone: ${describeOutput(recovered.output, 4000)}`).toBe(0);
-    assertNoHelperResidue(identity, "after the squatters were removed");
-  }, TEST_TIMEOUT_MS);
 });

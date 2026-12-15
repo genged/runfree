@@ -58,7 +58,7 @@ import { loadUserServiceCatalog, validateUserServiceDefinitionObject } from "../
 import { flushWarnings } from "../packages/cli/src/warnings.ts";
 import { ProxyPolicyDenialError, beforeAllowedRequest, classifyWrite, hostFromUrl } from "../packages/proxy/src/policy.ts";
 import { runCliInProcess, spawnCli } from "../tests/support/in-process-cli.ts";
-import { cliEntryArgv } from "../tests/support/prebuilt-entry.ts";
+import { cliCommand } from "../tests/support/prebuilt-entry.ts";
 import { withoutFsync } from "../tests/support/without-fsync.ts";
 
 const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
@@ -1915,7 +1915,7 @@ describe("CLI smoke: init --yes + service enable node", () => {
       PATH: `${installEmptyRuntimeDockerFake()}${path.delimiter}${process.env.PATH ?? ""}`,
     };
 
-    const init = childProcess.spawnSync(process.execPath, [...cliEntryArgv(), "--workspace", project, "init", "--yes"], {
+    const init = childProcess.spawnSync(cliCommand().command, [...cliCommand().args, "--workspace", project, "init", "--yes"], {
       cwd: repoRoot,
       encoding: "utf8",
       env,
@@ -1924,8 +1924,8 @@ describe("CLI smoke: init --yes + service enable node", () => {
     expect(init.stdout).toContain("network policy:");
 
     const enable = childProcess.spawnSync(
-      process.execPath,
-      [...cliEntryArgv(), "--workspace", project, "service", "enable", "node", "--no-reload"],
+      cliCommand().command,
+      [...cliCommand().args, "--workspace", project, "service", "enable", "node", "--no-reload"],
       { cwd: repoRoot, encoding: "utf8", env },
     );
     expect(enable.status, enable.stderr).toBe(0);
