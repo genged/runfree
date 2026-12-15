@@ -45,6 +45,33 @@ vi.mock("./subjects.ts", async (importOriginal) => {
   };
 });
 
+
+// Records which paths `fsyncSync` was called on, by mapping each descriptor
+// back to the path `openSync` opened it from, so a test can require the
+// parent-directory fsync rather than any fsync.
+function fsyncedPaths(run: () => void): string[] {
+  const opened = new Map<number, string>();
+  const synced: string[] = [];
+  const originalOpen = fs.openSync.bind(fs);
+  const originalFsync = fs.fsyncSync.bind(fs);
+  const openSpy = vi.spyOn(fs, "openSync").mockImplementation(((target: fs.PathLike, ...rest: unknown[]) => {
+    const descriptor = (originalOpen as (...args: unknown[]) => number)(target, ...rest);
+    opened.set(descriptor, String(target));
+    return descriptor;
+  }) as typeof fs.openSync);
+  const fsyncSpy = vi.spyOn(fs, "fsyncSync").mockImplementation((descriptor: number) => {
+    synced.push(opened.get(descriptor) ?? `fd:${descriptor}`);
+    originalFsync(descriptor);
+  });
+  try {
+    run();
+  } finally {
+    fsyncSpy.mockRestore();
+    openSpy.mockRestore();
+  }
+  return synced;
+}
+
 describe("effective control generations", () => {
   let root: string;
   let stateHome: string;
@@ -368,13 +395,8 @@ describe("effective control generations", () => {
     }
     expect(readConvergedPolicyReceipt(project)).toBeUndefined();
 
-    const retryFsync = vi.spyOn(fs, "fsyncSync");
-    try {
-      clearConvergedPolicyReceipt(project);
-      expect(retryFsync).toHaveBeenCalled();
-    } finally {
-      retryFsync.mockRestore();
-    }
+    expect(fsyncedPaths(() => clearConvergedPolicyReceipt(project)))
+      .toEqual([path.dirname(project.paths.controlConvergedPath)]);
   });
 
   test("failed convergence selects and proves the previous generation before reporting rollback", async () => {

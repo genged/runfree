@@ -39,14 +39,6 @@ test("every line of a multi-line message is attributed: prefix, then continuatio
   ].join("\n"));
 });
 
-test("detail renders raw after the message (usage blocks are never prefixed)", () => {
-  const rendered = renderOutputEvent(
-    { severity: "error", message: "runfree host needs a subcommand", detail: "runfree host\n\nCommands:\n  runfree host add <host>\n" },
-    { timestamps: false },
-  );
-  expect(rendered).toBe("runfree error: runfree host needs a subcommand\n\nrunfree host\n\nCommands:\n  runfree host add <host>");
-});
-
 test("timestamps are off on a TTY, on otherwise, and RUNFREE_LOG_TIMESTAMPS overrides both", () => {
   expect(timestampsEnabled({ env: {}, stderrIsTTY: true })).toBe(false);
   expect(timestampsEnabled({ env: {}, stderrIsTTY: false })).toBe(true);

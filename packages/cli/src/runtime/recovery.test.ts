@@ -69,6 +69,24 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 }, 30_000);
 
+// Claude's own saved conversation (`<CLAUDE_CONFIG_DIR>/projects/<cwd>/<id>.jsonl`).
+// The fixtures below write it for every conversation they name, so a row
+// stays resumable unless a test removes it (claude-transcripts.ts).
+function claudeTranscript(conversationId: string, lines: readonly Record<string, unknown>[] = []): string {
+  const dir = path.join(stateDir, "claude", "projects", "-workspace");
+  fs.mkdirSync(dir, { recursive: true });
+  const filePath = path.join(dir, `${conversationId}.jsonl`);
+  const body = [{ type: "user", sessionId: conversationId }, ...lines].map((line) => JSON.stringify(line)).join("\n");
+  fs.writeFileSync(filePath, `${body}\n`, { mode: 0o600 });
+  return filePath;
+}
+
+function ensureClaudeTranscript(conversationId: unknown): void {
+  if (typeof conversationId !== "string" || !/^[0-9a-f-]{36}$/i.test(conversationId)) return;
+  const filePath = path.join(stateDir, "claude", "projects", "-workspace", `${conversationId}.jsonl`);
+  if (!fs.existsSync(filePath)) claudeTranscript(conversationId);
+}
+
 function hostEvidence(id = "rf-20260731-abcdef", overrides: Record<string, unknown> = {}): string {
   const filePath = path.join(stateDir, "sessions", `${id}.json`);
   fs.writeFileSync(filePath, `${JSON.stringify({
@@ -83,6 +101,8 @@ function hostEvidence(id = "rf-20260731-abcdef", overrides: Record<string, unkno
     lastSeenAt: "2026-07-31T00:01:00.000Z",
     ...overrides,
   })}\n`, { mode: 0o600 });
+  ensureClaudeTranscript(overrides.launchConversationId);
+  ensureClaudeTranscript(overrides.resumeConversationId);
   return filePath;
 }
 
@@ -106,6 +126,7 @@ function claudeEvidence(overrides: Record<string, unknown> = {}, pid = 4242): st
     updatedAt: Date.parse("2026-07-31T00:02:00.000Z"),
     ...overrides,
   })}\n`, { mode: 0o600 });
+  ensureClaudeTranscript(overrides.sessionId ?? CLAUDE_SESSION);
   return filePath;
 }
 
@@ -579,7 +600,6 @@ describe("bounded offline recovery inventory", () => {
     const noId = inventory.items.find((item) => item.sourceId === "rf-20260731-noidrec");
 
     expect(withId).toBeDefined();
-    expect(noId).toBeDefined();
     expect(withId?.resumeBlockedReason).toBeUndefined();
     expect(noId?.resumeBlockedReason).toContain("exact Claude recovery");
   });
@@ -609,7 +629,7 @@ describe("bounded offline recovery inventory", () => {
     // and it must keep the newer file — a `Map` built from `[id, item]`
     // pairs over a newest-first array keeps the *last* `set`, which is the
     // oldest, the opposite of what the prompt and picker must show.
-    const older = claudeEvidence({
+    claudeEvidence({
       sessionId: CLAUDE_SESSION,
       name: "older generation",
       updatedAt: Date.parse("2026-07-31T00:01:00.000Z"),
@@ -624,7 +644,6 @@ describe("bounded offline recovery inventory", () => {
 
     expect(inventory.items).toHaveLength(1);
     expect(inventory.items[0]?.evidencePath).toBe(newer);
-    expect(inventory.items[0]?.evidencePath).not.toBe(older);
     expect(inventory.items[0]?.conversationName).toBe("newer generation");
   });
 });
@@ -878,6 +897,31 @@ describe("live classification and launch plans", () => {
       activeSessions: [],
       agentContainerId: "agent-id",
     }).state).toBe("active");
+  });
+
+  // The resume path classifies with its command context (runtime.ts
+  // `resumeRecoveryRuntime`): the inspector comes from the package runtime,
+  // never from a stale pre-generation tree under the project state.
+  test("the live classifier never runs the inspector from a stale legacy runtime tree", () => {
+    hostEvidence(undefined, { outcome: "interrupted", exitStatus: 137, endedAt: "2026-07-31T00:02:00.000Z" });
+    const item = firstItem();
+    const context = runtimeContext();
+    fs.mkdirSync(path.join(context.runtimeRoot, "agent"), { recursive: true });
+    fs.writeFileSync(path.join(context.runtimeRoot, "agent", "inspect-active-sessions.sh"), "package-inspector");
+    fs.mkdirSync(path.join(stateDir, "runtime", "agent"), { recursive: true });
+    fs.writeFileSync(path.join(stateDir, "runtime", "agent", "inspect-active-sessions.sh"), "LEGACY-INSPECTOR");
+    const inputs: Array<string | undefined> = [];
+    const io = {
+      capture: (_command: string, _args: string[], options?: { input?: string }) => {
+        inputs.push(options?.input);
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    } as unknown as RuntimeIO;
+
+    classifyRecoveryItemLive(item, context, io, { activeSessions: [], agentContainerId: "agent-id" });
+
+    expect(inputs).toContain("package-inspector");
+    expect(inputs.join("\n")).not.toContain("LEGACY-INSPECTOR");
   });
 
   test("builds descriptor-owned argv and never interpolates the conversation id into shell source", () => {
@@ -1321,7 +1365,6 @@ describe("transactional claims and evidence consumption", () => {
     const first = await acquireRecoveryClaim(context, item);
     const second = await acquireRecoveryClaim(context, item);
 
-    expect(first).toBeDefined();
     expect(second).toBeUndefined();
     expect(fs.existsSync(first?.path ?? "")).toBe(true);
     first?.release();
@@ -1379,10 +1422,11 @@ describe("transactional claims and evidence consumption", () => {
     }
   });
 
-  test("claims serialize within one conversation and stay concurrent across different conversations", async () => {
+  test("claims stay concurrent across different conversations", async () => {
     // Per-conversation claim keys (section 4, H1): a host record and a Claude
     // record kept unjoined (different conversations here) claim
-    // independently; only sharing one conversation's scope serializes them.
+    // independently; only sharing one conversation's scope serializes them
+    // (proved in "per-conversation claim scope" below).
     const OTHER_SESSION = "22222222-3333-4333-8444-555555555555";
     hostEvidence(undefined, {
       recordVersion: 2,
@@ -1405,17 +1449,6 @@ describe("transactional claims and evidence consumption", () => {
     expect(registryClaim).toBeDefined();
     hostClaim?.release();
     registryClaim?.release();
-
-    // Hand-built to share one conversation's exact scope (same agent, same
-    // conversation id) without going through the scan's own join, proving
-    // the claim layer itself — not just the dedup — enforces one claim per
-    // conversation.
-    const sameConversationHost: RecoveryItem = { ...host, conversationId: registry.conversationId };
-    const first = await acquireRecoveryClaim(runtimeContext(), sameConversationHost);
-    expect(first).toBeDefined();
-    expect(await acquireRecoveryClaim(runtimeContext(), registry)).toBeUndefined();
-    first?.release();
-    expect(await acquireRecoveryClaim(runtimeContext(), registry)).toBeDefined();
   });
 
   test("never unlinks evidence replaced after the claim", async () => {
@@ -1552,26 +1585,6 @@ describe("transactional claims and evidence consumption", () => {
 });
 
 describe("per-conversation claim scope (section 4, H1)", () => {
-  test("two exact claims of different conversations stay concurrent", async () => {
-    const CONVERSATION_A = CLAUDE_SESSION;
-    const CONVERSATION_B = "22222222-3333-4333-8444-555555555555";
-    hostEvidence("rf-20260731-aaaaaa", { recordVersion: 2, launchConversationId: CONVERSATION_A, outcome: "interrupted" });
-    hostEvidence("rf-20260731-bbbbbb", { recordVersion: 2, launchConversationId: CONVERSATION_B, outcome: "interrupted" });
-    const items = scanRecoveryInventory({ env }).items;
-    const itemA = items.find((item) => item.conversationId === CONVERSATION_A);
-    const itemB = items.find((item) => item.conversationId === CONVERSATION_B);
-    if (!itemA || !itemB) throw new Error("missing fixtures");
-    const context = runtimeContext();
-
-    const claimA = await acquireRecoveryClaim(context, itemA);
-    const claimB = await acquireRecoveryClaim(context, itemB);
-
-    expect(claimA).toBeDefined();
-    expect(claimB).toBeDefined();
-    claimA?.release();
-    claimB?.release();
-  });
-
   test("two exact claims of the same conversation cannot both succeed, even built independently", async () => {
     const OTHER_SESSION = "33333333-4444-4333-8444-555555555555";
     hostEvidence(undefined, { recordVersion: 2, launchConversationId: OTHER_SESSION, outcome: "interrupted" });
@@ -2157,8 +2170,6 @@ describe("Codex C1 time-match rows (scanRecoveryInventory)", () => {
     // evidence path and fingerprint — never a Codex file of its own.
     expect(matchRow.evidencePath).toBe(hostRow.evidencePath);
     expect(matchRow.fingerprint).toEqual(hostRow.fingerprint);
-    // A time match is never the one question's default (decision 4).
-    expect(matchRow.conversationSource).not.toBe("host-chosen");
   });
 
   test("a thread with no name in the Codex index gets a codex-match row with no conversationName", () => {
@@ -2958,5 +2969,145 @@ describe("headless host evidence is never offered (headless-run plan C1)", () =>
 
     expect(inventory.items).toEqual([]);
     expect(inventory.invalidFiles).toBe(4);
+  });
+});
+
+// A row names a Claude conversation id, but Claude saves the conversation
+// only after the first message, and /clear or /resume moves a tab to another
+// id. A row whose conversation file is missing would fail at
+// `claude --resume <id>`, so it is not offered, and `--id` refuses it before
+// any runtime work. The file's own title names the row.
+describe("Claude saved conversations (claude-transcripts.ts)", () => {
+  const transcriptPath = (id: string) => path.join(stateDir, "claude", "projects", "-workspace", `${id}.jsonl`);
+  const v2Host = { recordVersion: 2, outcome: "interrupted", exitStatus: 137, endedAt: "2026-07-31T00:02:00.000Z" };
+
+  test("a host row whose conversation was never saved is listed but blocked, and live classification refuses it", () => {
+    hostEvidence(undefined, { ...v2Host, launchConversationId: CLAUDE_SESSION });
+    fs.rmSync(transcriptPath(CLAUDE_SESSION));
+
+    const item = firstItem();
+    expect(item.resumeBlockedReason).toContain("saved no conversation");
+    expect(formatRecoveryInventory(scanRecoveryInventory({ env }))).toContain(item.id);
+    expect(classifyRecoveryItemLive(
+      item,
+      runtimeContext(),
+      { capture: () => ({ status: 1, stdout: "", stderr: "" }) } as unknown as RuntimeIO,
+      { activeSessions: [] },
+    )).toMatchObject({ state: "unverified", reason: expect.stringContaining("saved no conversation") });
+  });
+
+  test("a Claude-reported row whose conversation was never saved is blocked before any container probe", () => {
+    claudeEvidence();
+    fs.rmSync(transcriptPath(CLAUDE_SESSION));
+
+    const item = firstItem();
+    expect(item.resumeBlockedReason).toContain("saved no conversation");
+    const capture = vi.fn(() => ({ status: 1, stdout: "", stderr: "" }));
+    expect(classifyRecoveryItemLive(item, runtimeContext(), { capture } as unknown as RuntimeIO, { activeSessions: [] }))
+      .toMatchObject({ state: "unverified" });
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  test("no projects folder at all means nothing was saved", () => {
+    claudeEvidence();
+    fs.rmSync(path.join(stateDir, "claude", "projects"), { recursive: true });
+
+    expect(firstItem().resumeBlockedReason).toBeDefined();
+  });
+
+  test("a saved conversation in another cwd folder still counts", () => {
+    claudeEvidence();
+    const other = path.join(stateDir, "claude", "projects", "-workspaces-app");
+    fs.mkdirSync(other, { recursive: true });
+    fs.renameSync(transcriptPath(CLAUDE_SESSION), path.join(other, `${CLAUDE_SESSION}.jsonl`));
+
+    expect(firstItem().resumeBlockedReason).toBeUndefined();
+  });
+
+  test("a symlink named like the conversation does not count as saved, and its target is never read", () => {
+    claudeEvidence();
+    const outside = path.join(tmp, "outside.jsonl");
+    fs.writeFileSync(outside, `${JSON.stringify({ type: "ai-title", aiTitle: "outside title" })}\n`);
+    fs.rmSync(transcriptPath(CLAUDE_SESSION));
+    fs.symlinkSync(outside, transcriptPath(CLAUDE_SESSION));
+
+    const item = firstItem();
+    expect(item.resumeBlockedReason).toBeDefined();
+    expect(item.conversationName).not.toBe("outside title");
+  });
+
+  test.skipIf(process.platform === "win32")("a FIFO named like the conversation does not count and does not stall the scan", (ctx) => {
+    claudeEvidence();
+    fs.rmSync(transcriptPath(CLAUDE_SESSION));
+    const made = spawnSync("mkfifo", [transcriptPath(CLAUDE_SESSION)]);
+    if (made.error || made.status !== 0) ctx.skip();
+
+    const startedAt = Date.now();
+    const item = firstItem();
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(item.resumeBlockedReason).toBeDefined();
+  });
+
+  test("a symlinked projects folder makes the scan incomplete, so nothing is hidden and no title is read", () => {
+    claudeEvidence();
+    const projects = path.join(stateDir, "claude", "projects");
+    const elsewhere = path.join(tmp, "elsewhere");
+    fs.mkdirSync(path.join(elsewhere, "-workspace"), { recursive: true });
+    fs.writeFileSync(
+      path.join(elsewhere, "-workspace", `${CLAUDE_SESSION}.jsonl`),
+      `${JSON.stringify({ type: "ai-title", aiTitle: "outside title" })}\n`,
+    );
+    fs.rmSync(projects, { recursive: true });
+    fs.symlinkSync(elsewhere, projects);
+
+    const item = firstItem();
+    expect(item.resumeBlockedReason).toBeUndefined();
+    expect(item.conversationName).toBe("fix recovery");
+  });
+
+  test("the row takes the newest title from the conversation, and a /rename title wins", () => {
+    hostEvidence(undefined, { ...v2Host, launchConversationId: CLAUDE_SESSION });
+    claudeTranscript(CLAUDE_SESSION, [
+      { type: "ai-title", aiTitle: "first guess" },
+      { type: "ai-title", aiTitle: "Staged commit" },
+    ]);
+    expect(firstItem()).toMatchObject({ conversationName: "Staged commit", conversationNameSource: "claude-reported" });
+
+    claudeTranscript(CLAUDE_SESSION, [
+      { type: "custom-title", customTitle: "my rename" },
+      { type: "ai-title", aiTitle: "Staged commit" },
+    ]);
+    expect(firstItem().conversationName).toBe("my rename");
+  });
+
+  test("a transcript title replaces the registry name, and a derived registry name is dropped", () => {
+    claudeEvidence({ name: "workspace-45", nameSource: "derived" });
+    expect(firstItem().conversationName).toBeUndefined();
+
+    claudeTranscript(CLAUDE_SESSION, [{ type: "ai-title", aiTitle: "Website design variants" }]);
+    expect(firstItem().conversationName).toBe("Website design variants");
+  });
+
+  test("a hard-linked transcript counts as saved but its title is not read", () => {
+    claudeEvidence();
+    const filePath = claudeTranscript(CLAUDE_SESSION, [{ type: "ai-title", aiTitle: "linked title" }]);
+    fs.linkSync(filePath, path.join(tmp, "second-link.jsonl"));
+
+    const item = firstItem();
+    expect(item.resumeBlockedReason).toBeUndefined();
+    expect(item.conversationName).toBe("fix recovery");
+  });
+
+  test("only the file's tail is read for the title", () => {
+    claudeEvidence();
+    const filePath = transcriptPath(CLAUDE_SESSION);
+    const padding = "x".repeat(300_000);
+    fs.writeFileSync(filePath, [
+      JSON.stringify({ type: "ai-title", aiTitle: "old head title" }),
+      JSON.stringify({ type: "user", text: padding }),
+      "",
+    ].join("\n"));
+
+    expect(firstItem().conversationName).toBe("fix recovery");
   });
 });

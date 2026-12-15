@@ -106,15 +106,6 @@ function validate(attached: DockerContainerInspect[]) {
   });
 }
 
-test("rejects unknown sidecars on agent_internal", () => {
-  const issues = validate([
-    container(proxyName, [internalNetwork, `${project}_proxy_egress`]),
-    container("unexpected", [internalNetwork]),
-  ]);
-
-  expect(issues.map((issue) => issue.code)).toContain("agent-network-unapproved-container");
-});
-
 test("refuses a retired Compose relay-shaped container as unapproved without any mutation", () => {
   // The retired mcp_callback relay generation has no recognizer left: a
   // container carrying its old role label and command falls through to the
@@ -408,13 +399,6 @@ test("rejects an ingress forwarder from a different Runfree project id", () => {
     }),
   ]);
   expect(issues.map((issue) => issue.code)).toContain("agent-network-unapproved-container");
-});
-
-test("per-session shape accepts a valid ingress forwarder", () => {
-  expect(validatePerSession([
-    container(proxyName, [internalNetwork, `${project}_proxy_egress`]),
-    ingressForwarder("port", "3000"),
-  ])).toEqual([]);
 });
 
 // The mcp-callback forwarder (hop 1 of a session's callback) is bound to

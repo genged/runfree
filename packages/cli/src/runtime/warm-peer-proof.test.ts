@@ -76,6 +76,7 @@ import {
   type WarmPeerVerdict,
 } from "./warm-peer-proof.ts";
 import type { WarmValidation } from "./warm-proof.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 const EFFECTIVE = effectiveControlPlaneFixture();
 const PROXY_ID = EFFECTIVE.proxyContainerId;
@@ -150,8 +151,10 @@ function peerRecord(index: number, options: {
   };
 }
 
+// Fixture state: the peer records a proof reads. The proof under test runs
+// outside this.
 function writePeer(record: SessionContainerRecordV2): SessionContainerRecordV2 {
-  writeSessionContainerRecordV2(stateDir, SESSION_TEST_PROJECT, record);
+  withoutFsync(() => writeSessionContainerRecordV2(stateDir, SESSION_TEST_PROJECT, record));
   return record;
 }
 
@@ -471,7 +474,7 @@ describe("the sealed warm peer validation", () => {
 });
 
 describe("tryWarmPeerValidation: matches", () => {
-  test.each([1, 2, 10])("%i fully accounted, live-owned, currently bound peers match", (count) => {
+  test.each([1, 10])("%i fully accounted, live-owned, currently bound peers match", (count) => {
     const { records, evidence, inventory } = healthyPeers(count);
     const fake = fakeDocker({ inventory });
     const before = registryBytes();

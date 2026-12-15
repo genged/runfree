@@ -27,6 +27,9 @@ import {
   tryAcquireProjectLifecycleLockWithRetry,
 } from "./sessions.ts";
 import type { RuntimeContext, RuntimeIO } from "./types.ts";
+import { builtinAgent } from "../agents.ts";
+import { emit } from "../warnings.ts";
+import { sanitizeForTerminal } from "../../../../scripts/domain-diagnostics.ts";
 
 export type SessionAdmissionResumeResult = Readonly<{
   /** Exit status of the resumed agent process; a signal death maps to 1. */
@@ -73,6 +76,7 @@ export async function resumeInterruptedSessionThroughAdmission(
   const { io, item } = input;
   const agent = builtinProbeAgent(item.agent);
   let preparedRuntime = input.preparedRuntime;
+  let pickerWarned = false;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const context = preparedRuntimeContext(preparedRuntime);
     const classified = validateResumeTarget(context, io, item, { ignoreClaim: false });
@@ -96,6 +100,11 @@ export async function resumeInterruptedSessionThroughAdmission(
             io,
             ...(input.foregroundSpawner ? { foregroundSpawner: input.foregroundSpawner } : {}),
           });
+          const pickerWarning = builtinAgent(agent)?.resume?.pickerWarning;
+          if (pickerWarning !== undefined && current.resume.resume?.conversationId === undefined && !pickerWarned) {
+            pickerWarned = true;
+            emit({ severity: "warning", message: pickerWarning });
+          }
           const outcome = await driver.launchBuiltin(agent, current.resume);
           return {
             status: typeof outcome.status === "number" ? outcome.status : 1,
@@ -177,7 +186,7 @@ function validateResumeTarget(
   if (classified.state !== "interrupted") {
     throw new Error(options.ignoreClaim
       ? `recovery item ${classified.id} became ${classified.state} before the resume launch`
-      : `recovery item ${classified.id} is ${classified.state}; per-session resume requires proven interruption`);
+      : `recovery item ${classified.id} is ${classified.state}${classified.reason === undefined ? "" : ` (${sanitizeForTerminal(classified.reason).slice(0, 240)})`}; per-session resume requires proven interruption`);
   }
   const plan = buildResumeLaunchPlan(context, classified);
   if (!plan) {

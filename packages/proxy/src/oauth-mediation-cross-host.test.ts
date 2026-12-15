@@ -55,7 +55,7 @@ function activate(target: OAuthMediator, policy: PolicyInput): void {
 }
 
 let requestCounter = 0;
-function request(method: string, url: string, body?: string, headers: Record<string, string> = {}): OAuthProxyRequest {
+function request(method: string, url: string, body?: string, headers: Record<string, string | string[]> = {}): OAuthProxyRequest {
   const buffer = body === undefined ? undefined : Buffer.from(body, "utf8");
   requestCounter += 1;
   return {
@@ -513,6 +513,47 @@ describe("path variants of blocked and colliding endpoints", () => {
     // Not declared as JSON, the same text is still read as a form host-wide.
     expect(await target.unmediatedRequestRefusal(request("POST", `https://${TOKEN_HOST}/issues/1/comments`, quoting, { "content-type": "text/plain" }), { allowlisted: true }))
       .toMatchObject({ target: "blocked-endpoint" });
+  });
+
+  // A JSON string, so it parses; an issuer that reads forms sees a full grant.
+  const smuggled = JSON.stringify("&grant_type=refresh_token&refresh_token=R&x=");
+  const notJson: [string, Record<string, string | string[]>][] = [
+    ["a form type with a json parameter", { "content-type": "application/x-www-form-urlencoded; x=json" }],
+    ["text with a json parameter", { "content-type": "text/plain; x=json" }],
+    ["a form type with a json charset", { "content-type": "application/x-www-form-urlencoded;charset=json" }],
+    ["two Content-Type headers", { "content-type": ["application/x-www-form-urlencoded", "application/json"] }],
+  ];
+
+  test.each(notJson)("a JSON-string grant under %s is refused on a blocked endpoint's path variant, before upstream", async (_label, headers) => {
+    const target = mediator({ blockedEndpoints: [{ host: TOKEN_HOST, path: "/oauth/token" }], providers: {} });
+    expect(await target.unmediatedRequestRefusal(request("POST", `https://${TOKEN_HOST}/oauth/token/`, smuggled, headers), { allowlisted: true }))
+      .toMatchObject({ target: "blocked-endpoint", finding: { kind: "grant-shaped", field: "grant_type" } });
+    expect(stateSnapshot()).toBeNull();
+  });
+
+  test.each(notJson)("a JSON-string grant under %s is refused on a colliding endpoint's path variant", async (_label, headers) => {
+    const SHARED = "auth.example.com";
+    const target = mediator({
+      providers: {
+        "mcp:claude-first": ahrefs({ resourceHost: "first.example.com", tokenEndpoints: [{ host: SHARED, path: "/token" }] }),
+        "mcp:claude-second": ahrefs({ resourceHost: "second.example.com", tokenEndpoints: [{ host: SHARED, path: "/token" }] }),
+      },
+    });
+    expect(await target.unmediatedRequestRefusal(request("POST", `https://${SHARED}/token/`, smuggled, headers), { allowlisted: true }))
+      .toMatchObject({ target: "endpoint-collision", finding: { kind: "grant-shaped", field: "grant_type" } });
+    expect(stateSnapshot()).toBeNull();
+  });
+
+  test.each(notJson)("a JSON-string grant under %s is refused on an endpoint host a record names", async (_label, headers) => {
+    const target = mediator({ recordEndpointHosts: [RESOURCE], providers: { "mcp:claude-ahrefs": ahrefs() } });
+    expect(await target.unmediatedRequestRefusal(request("POST", `https://${RESOURCE}/oauth/token/`, smuggled, headers), { allowlisted: true }))
+      .toMatchObject({ target: "record-endpoint-host", finding: { kind: "grant-shaped", field: "grant_type" } });
+    expect(stateSnapshot()).toBeNull();
+  });
+
+  test("the same JSON string declared as application/json passes the host-wide scan", async () => {
+    const target = mediator({ blockedEndpoints: [{ host: TOKEN_HOST, path: "/oauth/token" }], providers: {} });
+    expect(await target.unmediatedRequestRefusal(request("POST", `https://${TOKEN_HOST}/oauth/token/`, smuggled, JSON_TYPE), { allowlisted: true })).toBeUndefined();
   });
 
   test("on a record-only host a JSON body quoting an OAuth URL is still refused", async () => {

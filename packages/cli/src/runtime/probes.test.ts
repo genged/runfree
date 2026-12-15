@@ -1,4 +1,8 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
+import path from "node:path";
 
 import { describe, expect, test } from "vitest";
 
@@ -6,7 +10,6 @@ import type { RuntimeNetwork } from "../network.ts";
 import { proxyHostServiceSetJson, proxyNftablesTableJson } from "../proxy-nftables-proof.fixture.ts";
 import {
   SERVER_UID_DENIAL_BATCH_SCRIPT,
-  SERVER_UID_DENIAL_PROBE_LABELS,
   applyServerUidDenialBatch,
   firewallSectionBatchScript,
   parseFirewallSectionBatch,
@@ -45,6 +48,33 @@ function sectionOutput(sections: Array<{ exit: number; body: string }>): string 
 function probeRecords(exits: number[]): string {
   return `${exits.map((exit, index) => `RUNFREE_FIREWALL_PROBE ${index} exit=${exit}`).join("\n")}\n`;
 }
+
+// Runs a generated batch script under /bin/sh with PATH holding only the given
+// fake commands, so the test observes the script's real framing behavior.
+// Every fake appends its name and arguments to a call log before acting.
+function runWithFakeCommands(script: string, fakes: Record<string, string>): CaptureResult & { calls: string[] } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-probe-fakes-"));
+  try {
+    const log = path.join(dir, "calls.log");
+    for (const [name, body] of Object.entries(fakes)) {
+      const fake = path.join(dir, name);
+      fs.writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' "${name} $*" >> '${log}'\n${body}\n`, { mode: 0o755 });
+    }
+    const result = spawnSync("/bin/sh", ["-c", script], { env: { PATH: dir }, encoding: "utf8" });
+    const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trimEnd().split("\n") : [];
+    return { status: result.status ?? -1, stdout: result.stdout, stderr: result.stderr, calls };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// `timeout SECONDS CMD...` runs CMD; the denial fakes exit 1 like a blocked probe.
+const DENIAL_FAKES = {
+  timeout: 'shift; exec "$@"',
+  dig: "exit 1",
+  nft: "exit 1",
+  ip: "exit 1",
+} as const;
 
 function gatewayStatus(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
@@ -298,7 +328,7 @@ test("matching host_service members pass; the uid 1001 gateway probe rides the s
   expect(serverBatch.slice(0, 3)).toEqual(["exec", "--user", "1001:1001"]);
   expect(serverBatch.join(" ")).toContain("RUNFREE_FIREWALL_PROBE");
   // uid 1001 to a port the policy does not approve, as the sixth record.
-  expect(serverBatch.join(" ")).toContain(`timeout 3 bash -c '</dev/tcp/${GATEWAY}/9'`);
+  expect(serverBatch.join(" ")).toContain(`timeout 1 bash -c '</dev/tcp/${GATEWAY}/9'`);
   expect(serverBatch.join(" ")).toContain("runfree_pid_5=$!");
   expect(serverBatch.join(" ")).not.toContain(`/dev/tcp/${GATEWAY}/5432`);
   // Root to every approved port: the accept is uid 1001 only.
@@ -471,10 +501,21 @@ test("a root-owned 0600 or 0644 regular /etc/hosts passes", () => {
 });
 
 test("firewallSectionBatchScript frames every command in host-declared order and always exits 0", () => {
-  const script = firewallSectionBatchScript(["ip -o route get 1.1.1.1", "nft list set inet runfree_proxy allowed_ipv4"]);
-  expect(script).toContain("runfree_out_0=$({ ip -o route get 1.1.1.1; } 2>&1); runfree_status_0=$?");
-  expect(script).toContain("runfree_out_1=$({ nft list set inet runfree_proxy allowed_ipv4; } 2>&1); runfree_status_1=$?");
-  expect(script.trimEnd().endsWith("exit 0")).toBe(true);
+  // A failing command must not abort the batch, its stderr lands in its own
+  // section, and sections come back in the order the host declared.
+  const result = runWithFakeCommands(
+    firewallSectionBatchScript(["ip -o route get 1.1.1.1", "nft list set inet runfree_proxy allowed_ipv4"]),
+    {
+      ip: "printf 'line one\\nline two\\n'",
+      nft: "printf 'denied\\n' >&2; exit 9",
+    },
+  );
+  expect(result.status).toBe(0);
+  expect(result.calls).toEqual(["ip -o route get 1.1.1.1", "nft list set inet runfree_proxy allowed_ipv4"]);
+  expect(parseFirewallSectionBatch(result, 2)).toEqual([
+    { exit: 0, body: "line one\nline two" },
+    { exit: 9, body: "denied" },
+  ]);
 });
 
 test.each([
@@ -499,13 +540,30 @@ test("parseFirewallSectionBatch preserves per-section exit codes and bodies", ()
   ]);
 });
 
-test("the server-UID denial batch preflights binaries and records every probe in order", () => {
-  expect(SERVER_UID_DENIAL_BATCH_SCRIPT.indexOf("command -v"))
-    .toBeLessThan(SERVER_UID_DENIAL_BATCH_SCRIPT.indexOf("runfree_pid_0"));
-  for (let index = 0; index < SERVER_UID_DENIAL_PROBE_LABELS.length; index += 1) {
-    expect(SERVER_UID_DENIAL_BATCH_SCRIPT).toContain(`wait "$runfree_pid_${index}"; runfree_status_${index}=$?`);
-  }
-  expect(SERVER_UID_DENIAL_BATCH_SCRIPT.trimEnd().endsWith("exit 0")).toBe(true);
+test("the server-UID denial batch records every probe in order and exits 0", () => {
+  // Only the DNS probe to 1.1.1.1 (record 0) succeeds: the gap must surface
+  // under that probe's label, not another's.
+  const result = runWithFakeCommands(SERVER_UID_DENIAL_BATCH_SCRIPT, {
+    ...DENIAL_FAKES,
+    dig: 'case "$*" in *@1.1.1.1*) exit 0 ;; *) exit 1 ;; esac',
+  });
+  expect(result.status).toBe(0);
+  const issues: string[] = [];
+  applyServerUidDenialBatch(issues, result);
+  expect(issues).toEqual(["proxy server UID DNS to 1.1.1.1 unexpectedly succeeded"]);
+});
+
+test("the server-UID denial batch refuses a missing binary before any probe runs", () => {
+  // Without the preflight, a missing `nft` would read as a denial (exit 127)
+  // only after the other probes ran; it must abort the batch instead.
+  const { nft: _nft, ...withoutNft } = DENIAL_FAKES;
+  const result = runWithFakeCommands(SERVER_UID_DENIAL_BATCH_SCRIPT, withoutNft);
+  expect(result.status).toBe(96);
+  expect(result.stderr).toBe("missing probe binary: nft\n");
+  expect(result.calls).toEqual([]);
+  const issues: string[] = [];
+  applyServerUidDenialBatch(issues, result);
+  expect(issues).toEqual(["proxy server UID nftables and route denial batch could not run: missing probe binary: nft"]);
 });
 
 test("all-denied server-UID records add no issues; success and could-not-run are distinguished", () => {

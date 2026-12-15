@@ -9,10 +9,16 @@
 //     waiting out the stop timeout for a PID 1 that drops SIGTERM;
 //   - Ctrl-C reaches the agent through the init, both as a TTY byte and as a
 //     signal the daemon delivers;
-//   - the session entry still gives up with exit 111 when it is never served;
 //   - the handoff wait: a launch reports `attached` only once the entry has
 //     exec'd the agent, and a proxy lost inside that window is recovered after
 //     it, with the agent still starting.
+//
+// Proved without Docker instead: the entry's own exit 111 when it is never
+// served (`scripts/session-entry.test.ts` runs the real script) and a
+// lifecycle command waiting out the handoff window, which is the launch
+// keeping its lock until a poll sees the handoff
+// (`session-admission-driver.test.ts`). The real `container top` handoff
+// detection stays live in the first case below.
 //
 // The project image slows the readiness probe: once the real probe answers
 // `active`, the wrapper sleeps before returning, so the entry execs the agent
@@ -46,7 +52,6 @@ import {
   requiredBackend,
   servedSourceIps,
   startAttachedLaunch,
-  startHeldLaunch,
   startRunfree,
   type LaunchRun,
 } from "./attached-support.ts";
@@ -67,11 +72,8 @@ import {
 const SLOW_PROBE_HOLD_S = 6;
 /** "Well under" Docker's 10 s stop timeout: an init that forwards SIGTERM. */
 const FAST_STOP_BOUND_MS = 5_000;
-/** The entry's own bound (60 s) plus a margin for a slow daemon. */
-const ENTRY_GIVE_UP_WAIT_MS = 90_000;
 const SIGTERM_EXIT = 143;
 const SIGINT_EXIT = 130;
-const ENTRY_TIMEOUT_EXIT = 111;
 /**
  * How long a recovered proxy may take to serve a surviving session again: the
  * heartbeat adopts the replacement on its next beat, which after a run of
@@ -84,8 +86,10 @@ const SESSION_REFILL_WAIT_MS = 90_000;
  * it is returned.
  *
  * The entry resolves the probe next to itself, so replacing the file in place
- * keeps the stock entry, which is the one under test. A failed poll returns at
- * once, so the entry's own give-up bound is unchanged.
+ * keeps the stock entry, which is the one under test. The entry runs the probe
+ * once with `--wait-ms <bound>`; the wrapper passes its arguments through and
+ * returns the probe's status, so the probe still enforces the entry's give-up
+ * bound and only an active answer is held.
  */
 function stageSlowReadinessProbe(fixture: LiveFixture): void {
   const imageDir = path.join(fixture.projectRoot, ".runfree", "image");
@@ -303,93 +307,17 @@ describe("agent session containers run under Docker's init", () => {
     if (state.gone) expect(parseLaunchReport(ended).outcome?.status, describeOutput(ended.output, 3000)).toBe(SIGINT_EXIT);
   }, TEST_TIMEOUT_MS);
 
-  test("the session entry still gives up with exit 111 when the session is never served", async () => {
-    // Held before the session file is written: the entry polls a proxy that
-    // never serves it and gives up at its own bound.
-    const held = await startHeldLaunch(fixture, "before-session-file-write");
-    const record = held.held.records[0];
-    if (!record?.containerId) throw new Error(`the held launch names no container: ${JSON.stringify(held.held)}`);
-    try {
-      await pollUntil(
-        () => !containerExitState(record.containerId as string).running,
-        ENTRY_GIVE_UP_WAIT_MS,
-        "the entry to give up",
-      );
-      expect(containerExitState(record.containerId).exitCode).toBe(ENTRY_TIMEOUT_EXIT);
-    } finally {
-      held.release();
-    }
-    // The hold parks the host inside the running proof's own inspect, so the
-    // resumed launch finds that proof older than its bound and refuses it; it
-    // can never report the entry's exit as its outcome. What it must do is fail
-    // closed: never attached, and nothing left behind.
-    const ended = await held.completion;
-    const report = parseLaunchReport(ended);
-    expect(report.attached, `the never-served launch reported attached: ${describeOutput(ended.output, 3000)}`).toBeNull();
-    expect(report.failure, describeOutput(ended.output, 3000)).toBeDefined();
-    expect(report.after.records).toEqual([]);
-    expect(report.after.residualContainers).toBe(0);
-  }, TEST_TIMEOUT_MS);
-
-  test("a lifecycle command started inside the handoff window runs only after the handoff", async () => {
-    const proxyId = composeServiceContainerId(project, "proxy");
-    const launch = startAttachedLaunch(fixture);
-    // The grant: the proxy serves the new session's file. The held probe keeps
-    // the entry from exec'ing the agent for several seconds after that.
-    await pollUntil(() => servedSourceIps(proxyId).length === 1, 180_000, "the session file to be served");
-    const upStarted = Date.now();
-    const up = startRunfree(fixture, ["up"]);
-    // Sample the handoff from the test's side while `up` waits for the lock.
-    // Bounded: an entry that never hands off fails the assertion below rather
-    // than spinning until the test timeout.
-    let handedOffAt: number | undefined;
-    let containerId: string | undefined;
-    const samplerDeadline = upStarted + 120_000;
-    const sampler = (async () => {
-      while (handedOffAt === undefined && Date.now() < samplerDeadline) {
-        const ids = dockerOrThrow("list session containers", [
-          "ps", "-q", "--no-trunc", "--filter", "label=io.runfree.session-id",
-          "--filter", `label=io.runfree.compose-project=${project}`,
-        ]).trim().split("\n").filter(Boolean);
-        if (ids.length === 1) {
-          containerId = ids[0];
-          if (handoffOf(ids[0] as string) === "handed-off") handedOffAt = Date.now();
-        }
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-    })();
-    const upDone = await up.completion;
-    const upFinishedAt = Date.now();
-    await sampler;
-    expect(upDone.status, `up failed: ${describeOutput(upDone.output, 4000)}`).toBe(0);
-    // Without the handoff wait, `up` takes the lock at once and a warm `up`
-    // finishes inside the held window; with it, `up` cannot finish before the
-    // entry has handed off.
-    expect(handedOffAt, "the entry never handed off").toBeDefined();
-    expect(upFinishedAt, "up finished before the entry handed off").toBeGreaterThanOrEqual(handedOffAt as number);
-    expect(upFinishedAt - upStarted, "up waited out the held window").toBeGreaterThanOrEqual((SLOW_PROBE_HOLD_S - 1) * 1_000);
-    const run = await launch;
-    try {
-      expect(run.output(), "the handoff was observed, not assumed at the ceiling").not.toContain("did not hand off");
-    } finally {
-      if (containerId) docker(["kill", containerId]);
-      await launchEnded(run);
-    }
-  }, TEST_TIMEOUT_MS);
-
   // Availability, not discrimination: the proxy is lost after the entry has
   // seen the grant (its held probe is past the proxy) and before it execs the
   // agent. The launch keeps the lock until the handoff, so the recovery runs
   // after it; the agent starts, and the recovered proxy serves the session
-  // again once its heartbeat adopts the replacement. The case above is the
-  // one that tells the handoff wait apart from the old grant-time release.
+  // again once its heartbeat adopts the replacement.
   //
   // The proxy is stopped only once the entry has seen the grant, never on the
   // proxy's own grant alone: a proxy lost before the entry's first answer
   // leaves the entry waiting on the recovery, and whether a full compatible
   // proxy replacement finishes inside the entry's own 60 s bound is the host's
-  // speed, not the product's. That ordering gives up with exit 111 by design,
-  // which the never-served case above proves.
+  // speed, not the product's. That ordering gives up with exit 111 by design.
   test("a proxy lost between the grant and the handoff is recovered after it, and the agent still starts", async () => {
     const proxyBefore = composeServiceContainerId(project, "proxy");
     const run = startAttachedLaunch(fixture, { extraEnv: FAST_HEARTBEAT_ENV });

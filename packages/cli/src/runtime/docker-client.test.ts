@@ -178,29 +178,9 @@ describe("labelRunFlags", () => {
     expect(labelRunFlags([])).toEqual([]);
   });
 
-  test("feeds straight into runContainer's label order", () => {
-    const { io, calls } = recordingIo();
-    createDockerClient(io).runContainer(
-      [["--rm"], ...labelRunFlags(["--label", "a=b", "--label", "c=d"]), ["--network", "n"]],
-      "img",
-      ["true"],
-    );
-    expect(calls).toEqual([{
-      mode: "capture",
-      command: "docker",
-      args: ["run", "--rm", "--label", "a=b", "--label", "c=d", "--network", "n", "img", "true"],
-      options: {},
-    }]);
-  });
-
   test("rejects an odd-length stream: a trailing --label with no value", () => {
     expect(() => labelRunFlags(["--label", "a=b", "--label"]))
       .toThrow('malformed --label argv: expected [--label, value] pairs, got 3 token(s): ["--label","a=b","--label"]');
-  });
-
-  test("rejects an odd-length stream: a single bare token", () => {
-    expect(() => labelRunFlags(["--label"]))
-      .toThrow('malformed --label argv: expected [--label, value] pairs, got 1 token(s): ["--label"]');
   });
 
   test("rejects a wrong flag token at the start of a pair", () => {

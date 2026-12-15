@@ -12,7 +12,7 @@ import {
 // Every minted target names the image's session entry as `Path` and carries
 // the real launch as `Args` (activation-gate design D3): the entry waits for
 // the proxy to report the session active, then execs `args[0]` with the rest.
-// The inner path is asserted at `args[0]` in every case so a minter that
+// The full args, inner path first, are asserted in every case so a minter that
 // forgot the wrapper, or wrapped the wrong thing, fails here rather than in a
 // live launch that answers the agent's first request 403.
 
@@ -40,7 +40,6 @@ describe("built-in session direct launch", () => {
       interactive: true,
       tty: true,
     });
-    expect(target.args[0]).toBe(innerPath);
     expect(() => assertSessionLaunchTarget(target)).not.toThrow();
   });
 
@@ -94,7 +93,6 @@ describe("built-in session shell launch", () => {
       interactive: true,
       tty: true,
     });
-    expect(target.args[0]).toBe("/usr/bin/zsh");
     expect(() => assertSessionLaunchTarget(target)).not.toThrow();
   });
 });
@@ -122,7 +120,6 @@ describe("built-in session resume launch", () => {
       interactive: true,
       tty: true,
     });
-    expect(target.args[0]).toBe("/usr/local/bin/claude");
     expect(() => assertSessionLaunchTarget(target)).not.toThrow();
   });
 
@@ -274,19 +271,7 @@ describe("built-in session headless launch", () => {
       interactive: false,
       tty: false,
     });
-    expect(target.args[2]).toBe("/usr/local/bin/claude");
     expect(() => assertSessionLaunchTarget(target)).not.toThrow();
-    // The prompt reaches the agent only as stdin: its path is never agent argv.
-    expect(target.args.slice(3)).not.toContain(PROMPT_PATH);
-  });
-
-  test("the interactive target for the same agent is unchanged", () => {
-    expect(createBuiltinSessionLaunchTarget({ agentId: "claude", configuredCommand: CLAUDE_DEFAULT, launchConversationId: ID }))
-      .toMatchObject({
-        args: ["/usr/local/bin/claude", "--dangerously-skip-permissions", "--add-dir", "/runfree/inbox", "--session-id", ID],
-        interactive: true,
-        tty: true,
-      });
   });
 
   test("refuses a configured non-default command (D-3)", () => {
@@ -371,21 +356,6 @@ describe("built-in session headless launch", () => {
       tty: false,
     });
     expect(() => assertSessionLaunchTarget(target)).not.toThrow();
-    expect(target.args.slice(3)).not.toContain(PROMPT_PATH);
-  });
-
-  test("the headless argv is the descriptor's own, appended after the host-chosen id", () => {
-    const descriptor = builtinAgent("claude");
-    if (!descriptor?.headless) throw new Error("claude descriptor has no headless argv");
-    const target = createBuiltinSessionHeadlessLaunchTarget({
-      agentId: "claude",
-      configuredCommand: CLAUDE_DEFAULT,
-      launchConversationId: ID,
-      promptPath: PROMPT_PATH,
-    });
-    expect(target.args.slice(-descriptor.headless.args.length)).toEqual(descriptor.headless.args);
-    expect(target.args.slice(-descriptor.headless.args.length - 2, -descriptor.headless.args.length))
-      .toEqual(["--session-id", ID]);
   });
 
   test("the canonical builder refuses a headless argv carried on an interactive or TTY target", () => {

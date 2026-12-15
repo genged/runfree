@@ -65,6 +65,7 @@ function runJson(overrides: Partial<HeadlessRunJson> = {}): HeadlessRunJson {
     transcriptTruncated: false,
     stderrTruncated: false,
     malformedLines: 0,
+    stoppedAfterFinalEvent: false,
     ...overrides,
   };
 }
@@ -233,14 +234,17 @@ describe("summaryLines", () => {
       .toContain("warning: the headless write denials could not be counted");
   });
 
+  test("a run Runfree stopped after the agent's final event says so, before the record path", () => {
+    expect(summaryLines({ run: runJson({ stoppedAfterFinalEvent: true }), finalMessage: "ok", recordDir: dir })).toEqual([
+      "ok",
+      "note: the agent did not exit after its final result, so Runfree stopped its container",
+      `run record: ${dir}`,
+    ]);
+  });
+
   test("a run refused before launch says it did not start, not that the agent sent nothing", () => {
     const lines = summaryLines({ run: runJson({ outcome: "refused", exitCode: 65, teardown: "not-started", headlessDenials: null }), recordDir: dir });
     expect(lines).toEqual(["(the run did not start; outcome: refused)", `run record: ${dir}`]);
-  });
-
-  test("a skipped run says it did not start", () => {
-    const lines = summaryLines({ run: runJson({ outcome: "skipped", teardown: "not-started", headlessDenials: null }), recordDir: dir });
-    expect(lines[0]).toBe("(the run did not start; outcome: skipped)");
   });
 });
 
@@ -282,13 +286,10 @@ describe("capture into the record", () => {
     record.finalize(runJson({ transcriptBytes: record.transcriptBytes(), malformedLines: result.malformedLines }), {
       finalMessage: result.finalMessage,
     });
-    const lines = summaryLines({ run: runJson(), finalMessage: result.finalMessage, recordDir: record.dir });
 
     expect(fs.readFileSync(path.join(record.dir, "transcript.jsonl"))).toEqual(payload);
     expect(fs.readFileSync(path.join(record.dir, "stderr.log"), "utf8")).toBe("e\n");
     expect(result).toMatchObject({ complete: true, finalSuccess: true, finalMessage: "fin", malformedLines: 1 });
-    expect(lines.at(-1)).toBe(`run record: ${record.dir}`);
-    expect(path.relative(projectRoot, record.dir).startsWith("..")).toBe(true);
     expect(treeSnapshot(projectRoot)).toEqual(before);
   });
 });

@@ -3,8 +3,8 @@
 //
 // Startup runs the deny-by-default probes in one short-lived helper container
 // on the untrusted project agent image, in the agent position on
-// `agent_internal`. The unit suites prove the argv, the marker, and the
-// residue sweep against a fake Docker. This file proves the same claims
+// `agent_internal`. The unit suites prove the argv and the residue sweep
+// against a fake Docker. This file proves the same claims
 // against a real daemon, and it turns every daemon behaviour the design
 // assumes into an explicit assertion, so a wrong assumption fails here with a
 // message that names it:
@@ -34,6 +34,12 @@
 // Every refusal below is paired with the removal of its cause and a success,
 // the shape the negative admission tranche uses: a refusal for an unrelated
 // reason must not read as a pass.
+//
+// Not repeated here: the next lock holder sweeping a crashed CLI's helper
+// first (`ephemeral-helper-residue.test.ts`) and the exhausted-block refusal
+// with its remedies (`topology.test.ts`). The argv case below already shows,
+// on the real daemon, the address-in-use refusal and that a squatter is never
+// touched.
 
 import childProcess from "node:child_process";
 import fs from "node:fs";
@@ -57,15 +63,14 @@ import {
   ephemeralHelperRunArguments,
 } from "../../../packages/cli/src/runtime/ephemeral-helper.ts";
 import {
-  PENDING_CREATE_GRACE_MS,
-  readHelperMarker,
+  legacyHelperMarkerPath,
   sweepProjectHelpers,
   type EphemeralHelperFence,
 } from "../../../packages/cli/src/runtime/ephemeral-helper-residue.ts";
 import { EPHEMERAL_HELPER_HOSTS } from "../../../packages/cli/src/runtime/session-container-reconciliation.ts";
 import { failClosedSpawnStatus } from "../../../packages/cli/src/runtime/spawn-status.ts";
 import type { CaptureResult as RuntimeCaptureResult } from "../../../packages/cli/src/runtime/types.ts";
-import { cliEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand } from "../../support/prebuilt-entry.ts";
 import {
   composeProjectName,
   docker,
@@ -196,8 +201,8 @@ type RunningRunfree = Readonly<{
  */
 function spawnRunfree(fixture: LiveFixture, args: readonly string[], extraEnv: NodeJS.ProcessEnv = {}): RunningRunfree {
   const child = childProcess.spawn(
-    process.execPath,
-    [...cliEntryArgv(), "--workspace", fixture.projectRoot, ...args],
+    cliCommand().command,
+    [...cliCommand().args, "--workspace", fixture.projectRoot, ...args],
     {
       cwd: REPO_ROOT,
       detached: true,
@@ -443,22 +448,12 @@ function hostOf(address: string): number {
 }
 
 // ---------------------------------------------------------------------------
-// The host marker.
+// Host records. Docker alone drives helper reclamation: no run writes a host
+// record, and the acquisition sweep never depends on one.
 // ---------------------------------------------------------------------------
 
-/**
- * A marker whose late-create window is still open is expected after a killed
- * client or a killed CLI (see `ephemeral-helper-residue.ts`); anything else is
- * residue.
- */
-function markerIsResidue(stateDir: string): boolean {
-  const marker = readHelperMarker(stateDir);
-  if (!marker) return false;
-  const until = Math.max(
-    marker.lateCreateUntil === undefined ? Number.NEGATIVE_INFINITY : Date.parse(marker.lateCreateUntil),
-    marker.writtenAt === undefined ? Number.NEGATIVE_INFINITY : Date.parse(marker.writtenAt) + PENDING_CREATE_GRACE_MS,
-  );
-  return !(until > Date.now());
+function hostHelperRecordExists(stateDir: string): boolean {
+  return fs.existsSync(legacyHelperMarkerPath(stateDir));
 }
 
 // ---------------------------------------------------------------------------
@@ -528,16 +523,16 @@ async function observeRunningHelper(
   expect(endpoint.IPAMConfig?.IPv4Address, "C9: the pinned address must be recorded as IPAMConfig.IPv4Address")
     .toBe(address);
 
-  // The host marker is on disk while the helper runs, so a CLI that dies now
-  // leaves the next lock holder a reason to sweep.
-  expect(readHelperMarker(identity.stateDir), "the helper marker must exist while a helper runs").toBeDefined();
+  // No host record while the helper runs: a CLI that dies now leaves residue
+  // the next lock holder finds through Docker alone.
+  expect(hostHelperRecordExists(identity.stateDir), "a helper run must write no host helper record").toBe(false);
 
   return Object.freeze({ id: found, address, firstSeenAt });
 }
 
 function assertNoHelperResidue(identity: ProjectIdentity, when: string): void {
   expect(projectHelperIds(identity.projectId), `no ephemeral-helper container may remain ${when}`).toEqual([]);
-  expect(markerIsResidue(identity.stateDir), `no settled helper marker may remain ${when}`).toBe(false);
+  expect(hostHelperRecordExists(identity.stateDir), `no host helper record may remain ${when}`).toBe(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -650,8 +645,8 @@ describe("ephemeral helpers are bounded, swept by label under the lock, and pinn
   test("the helper argv holds against the real daemon: create-only shape, address-in-use refusal, and a selective sweep", () => {
     // Drives the product's own argv builder and sweep against the daemon
     // directly, outside `up`, so each daemon assumption is observed on its
-    // own. No `up` runs meanwhile, so the lifecycle fence is a stub; the
-    // marker lives in a scratch state root the project never reads.
+    // own. No `up` runs meanwhile, so the lifecycle fence is a stub with a
+    // scratch state root the project never reads.
     const image = selectedAgentImageId(identity.stateDir);
     const scratchState = fs.mkdtempSync(path.join(fixture.ownerRoot, "helper-proof-state-"));
     const fence: EphemeralHelperFence = {
@@ -763,7 +758,6 @@ describe("ephemeral helpers are bounded, swept by label under the lock, and pinn
         actions,
         `the hung helper must have been force-removed (kill then destroy), not exited on its own: ${actions.join(",")} (event stream: ${events.diagnostics()})`,
       ).toEqual(expect.arrayContaining(["kill", "destroy"]));
-      expect(readHelperMarker(identity.stateDir)?.lateCreateUntil, "a killed client must leave a late-create window open").toBeDefined();
       assertNoHelperResidue(identity, "after a timed-out helper");
     } finally {
       events.stop();
@@ -780,103 +774,41 @@ describe("ephemeral helpers are bounded, swept by label under the lock, and pinn
     assertNoHelperResidue(identity, "after the recovering up");
   }, TEST_TIMEOUT_MS);
 
-  test("L2 crash: a CLI killed mid-helper leaves residue the next lock holder sweeps first", async () => {
-    restageHelperProfile(fixture, "hang");
-    const crashed = spawnRunfree(fixture, ["up"]);
-    let orphan: ObservedHelper;
-    try {
-      orphan = await observeRunningHelper(identity, crashed);
-    } finally {
-      // The whole process group: the CLI and its Docker client die together,
-      // as on a host crash. The container itself keeps running.
-      killProcessGroup(crashed);
-    }
-    await crashed.completion;
-    await sleep(1_000);
-    expect(containerRunning(orphan.id), "the orphaned helper must outlive the killed CLI").toBe(true);
-    expect(readHelperMarker(identity.stateDir), "the killed run's marker must remain").toBeDefined();
-
-    // The next lock holder sweeps the orphan before anything else. The new
-    // run's own helper still hangs (the profile is unchanged), so this up fails
-    // on it, bounded; what matters is that the orphan went first.
-    const reclaiming = spawnRunfree(fixture, ["up"], { [EPHEMERAL_HELPER_TIMEOUT_OVERRIDE_ENV]: String(SHORTENED_HELPER_TIMEOUT_MS) });
-    let replacement: ObservedHelper;
-    let exit: RunfreeExit;
-    try {
-      replacement = await observeRunningHelper(identity, reclaiming, new Set([orphan.id]));
-      expect(containerExists(orphan.id), "the orphan must be removed before the next helper runs").toBe(false);
-      exit = await reclaiming.completion;
-    } finally {
-      killProcessGroup(reclaiming);
-    }
-    const output = describeOutput(exit.output, 4000);
-    expect(exit.output, `the residue sweep must not refuse: ${output}`).not.toMatch(/could not be confirmed removed/u);
-    expect(exit.output, `the orphan must not surface as an unknown participant: ${output}`).not.toMatch(/unknown participant|untrusted-container/u);
-    expect(exit.status, `the reclaiming up still fails on its own hung helper: ${output}`).not.toBe(0);
-    expect(exit.output).toContain(TIMED_OUT_BATCH_TEXT);
-    expect(containerExists(replacement.id), "the reclaiming up's own hung helper must be removed too").toBe(false);
-    assertNoHelperResidue(identity, "after the reclaiming up");
-
-    // Load-bearing half: the hang removed, up succeeds and a session is
-    // admitted. The admission slice would refuse on any lingering helper.
-    restageHelperProfile(fixture, "slow");
-    const recovered = await runfreeAsync(fixture, ["up"]);
-    expect(recovered.status, `the up after the crash residue was swept must succeed: ${describeOutput(recovered.output, 4000)}`).toBe(0);
-    assertNoHelperResidue(identity, "after the recovered up");
-    runNominalAdmissionSlice({ fixture, backend, agent: "claude", expect: "success" });
-  }, TEST_TIMEOUT_MS);
-
-  test("L3: an exhausted helper block refuses with its remedies, never removes a squatter, and clears once freed", async () => {
+  test("L2 markerless: a never-started helper with no host record does not block admission and the next start reclaims it", async () => {
+    // The incident shape: a dependency-prep helper whose client died between
+    // create and start stays `created`, and nothing on the host names it.
+    // Earlier releases never swept it, and every admission then refused it as
+    // an untrusted session container.
     const image = selectedAgentImageId(identity.stateDir);
-    const addresses = EPHEMERAL_HELPER_HOSTS.map((host) => `${identity.prefix}.${host}`);
-    const squatters = new Map<string, string>();
-    const freed = `${identity.prefix}.16`;
+    const argv = ephemeralHelperRunArguments({
+      purpose: "dependency-prep",
+      projectId: identity.projectId,
+      image,
+      user: "1000:1000",
+      command: ["true"],
+    });
+    const created = liveCapture("docker", ["create", ...argv.slice(1)], { env: fixture.env, timeout: 60_000 });
+    expect(created.status, `the create-only helper must be created: ${describeOutput(`${created.stdout}${created.stderr}`)}`).toBe(0);
+    const leftover = created.stdout.trim();
+    expect(leftover).toMatch(HEX64);
     try {
-      for (const address of addresses) squatters.set(address, startSquatter(image, identity.networkId, address));
+      expect(inspectContainer(leftover)?.State.Status, "the leftover helper must be in state created").toBe("created");
+      expect(hostHelperRecordExists(identity.stateDir), "no host record may name the leftover helper").toBe(false);
 
-      const refused = await runfreeAsync(fixture, ["up"]);
-      const refusedOutput = describeOutput(refused.output, 4000);
-      expect(refused.status, `up must refuse with the helper block exhausted: ${refusedOutput}`).not.toBe(0);
-      expect(refused.output, `the refusal must name the exhausted block: ${refusedOutput}`)
-        .toContain(`no free ephemeral-helper address in ${identity.prefix}.13-.19 on agent_internal`);
-      expect(refused.output, "the refusal must name runfree forward stop").toContain("runfree forward stop");
-      expect(refused.output, "the refusal must name runfree destroy --force").toContain("runfree destroy --force");
-      for (const [address, id] of squatters) {
-        expect(containerRunning(id), `the squatter on ${address} must never be removed or stopped`).toBe(true);
-      }
-      assertNoHelperResidue(identity, "when no helper address was free (no helper may be created)");
+      // Admission alone: the matrix drives the admission driver directly, with
+      // no startup and so no sweep. The helper is still there, and admission
+      // must not refuse it as an untrusted session container.
+      runNominalAdmissionSlice({ fixture, backend, agent: "claude", expect: "success" });
+      expect(containerExists(leftover), "the admission slice runs no startup, so the helper must still exist").toBe(true);
 
-      // Free one address. Live, a foreign container on agent_internal is also
-      // an unapproved participant, so up still refuses while the other six
-      // remain; what changes is that the helper now runs, on exactly the
-      // freed address, and the exhaustion refusal is gone.
-      forceRemoveContainer(squatters.get(freed) as string);
-      squatters.delete(freed);
-      const partial = spawnRunfree(fixture, ["up"]);
-      let helper: ObservedHelper;
-      let partialExit: RunfreeExit;
-      try {
-        helper = await observeRunningHelper(identity, partial);
-        partialExit = await partial.completion;
-      } finally {
-        killProcessGroup(partial);
-      }
-      expect(helper.address, "the helper must take the one freed block address").toBe(freed);
-      expect(partialExit.output, "with one address free the block is no longer exhausted").not.toContain("no free ephemeral-helper address");
-      expect(partialExit.output, "the remaining squatters are still refused as unapproved participants")
-        .toContain("agent_internal contains unapproved container");
-      expect(partialExit.status).not.toBe(0);
-      for (const [address, id] of squatters) {
-        expect(containerRunning(id), `the squatter on ${address} must still be running`).toBe(true);
-      }
-      assertNoHelperResidue(identity, "after the helper ran on the freed address");
+      // Reclamation: a real start sweeps at lock acquisition.
+      const up = await runfreeAsync(fixture, ["up"]);
+      expect(up.status, `the up after a leftover helper must succeed: ${describeOutput(up.output, 4000)}`).toBe(0);
+      expect(containerExists(leftover), "the start's acquisition sweep must remove the leftover helper").toBe(false);
+      assertNoHelperResidue(identity, "after the start that met a leftover helper");
     } finally {
-      for (const address of addresses) forceRemoveContainer(squatterName(address));
+      forceRemoveContainer(leftover);
     }
-
-    // Load-bearing half: the block free again, up succeeds.
-    const recovered = await runfreeAsync(fixture, ["up"]);
-    expect(recovered.status, `up must succeed once the squatters are gone: ${describeOutput(recovered.output, 4000)}`).toBe(0);
-    assertNoHelperResidue(identity, "after the squatters were removed");
   }, TEST_TIMEOUT_MS);
+
 });

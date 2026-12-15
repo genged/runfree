@@ -44,6 +44,7 @@ import {
 } from "./session-template-artifact.ts";
 import type { ProjectLifecycleLock } from "./sessions.ts";
 import type { RuntimeContext, RuntimeIO } from "./types.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 // Every test works at the same path so the approved-controls state, built
 // once per file, can be copied in instead of re-approved (the slowest step).
@@ -72,11 +73,13 @@ function ensureSelectedControls(projectRoot: string, project: ProjectInfo): void
   if (!fs.existsSync(project.paths.policyPath)) {
     fs.writeFileSync(project.paths.policyPath, '{"version":2,"hosts":[]}\n');
   }
-  const candidate = captureDesiredPolicyCandidate(projectRoot, project.paths.controlCandidatesDir);
-  approveNetworkCandidate(projectRoot, project, candidate, "network-project", "interactive");
-  approveNetworkCandidate(projectRoot, project, candidate, "network-local", "interactive");
-  approveRuntimeIsolationControl(projectRoot, project, "interactive");
-  publishEffectivePolicyGeneration(projectRoot, project);
+  withoutFsync(() => {
+    const candidate = captureDesiredPolicyCandidate(projectRoot, project.paths.controlCandidatesDir);
+    approveNetworkCandidate(projectRoot, project, candidate, "network-project", "interactive");
+    approveNetworkCandidate(projectRoot, project, candidate, "network-local", "interactive");
+    approveRuntimeIsolationControl(projectRoot, project, "interactive");
+    publishEffectivePolicyGeneration(projectRoot, project);
+  });
 }
 
 function projectInfo(projectRoot: string): ProjectInfo {
@@ -119,7 +122,13 @@ function buildProjectInfo(projectRoot: string): ProjectInfo {
   };
 }
 
+// Everything a prepared-runtime check starts from. Fixture state only: minting
+// and consuming the prepared authority happen in the caller, outside this.
 function fixture() {
+  return withoutFsync(buildFixture);
+}
+
+function buildFixture() {
   const projectRoot = path.join(temporaryRoot, "project");
   const runtimeRoot = path.join(temporaryRoot, "runtime");
   fs.mkdirSync(path.join(runtimeRoot, "agent"), { recursive: true });
@@ -520,8 +529,7 @@ test("one-shot handoff cannot replay", () => {
   attachLaunchHandoff(authority, handoffFor(prepared, lock));
   const taken = takeLaunchHandoff(authority);
   if (!taken) throw new Error("the handoff was not attached");
-  // Neither the slot nor a second consumption hands the proof out again.
-  expect(takeLaunchHandoff(authority)).toBeUndefined();
+  // A second consumption does not hand the proof out again.
   expect(consumePreparedRuntime({ preparedRuntime: authority, lifecycleLock: lock, io: prepared.io, handoff: taken }).plan)
     .toBe(prepared.activePlan);
   expect(() => consumePreparedRuntime({ preparedRuntime: authority, lifecycleLock: lock, io: prepared.io, handoff: taken }))

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { APPROVAL_HEADLESS_DENIED_EVENT_PREFIX } from "@runfree/runtime-contracts/write-approvals";
 import { CliError } from "../errors.ts";
+import { credentialInteractionForbidden } from "../admin/credential-interaction.ts";
 import { headlessTerminalModeActive, hostTerminalInteractive } from "../terminal-mode.ts";
 import { pendingWarningsForTest } from "../warnings.ts";
 import type { HeadlessRuntimeHooks, HeadlessRuntimeResult } from "../runtime.ts";
@@ -19,6 +20,9 @@ import {
   countHeadlessDenialEvents,
   countHeadlessDenials,
   decideHeadlessRunExit,
+  HEADLESS_FINAL_EVENT_GRACE_MS,
+  HEADLESS_FINAL_EVENT_GRACE_OVERRIDE_ENV,
+  headlessFinalEventGraceMs,
   runHeadlessAgent,
   type HeadlessRunDeps,
 } from "./headless-run.ts";
@@ -101,6 +105,7 @@ function harness(options: Readonly<{
   askPosture?: boolean;
   denials?: number | null;
   drained?: boolean;
+  credentialPreflight?: HeadlessRunDeps["credentialPreflight"];
 }> = {}): Harness {
   const signals = new EventEmitter();
   let runtimeCalls = 0;
@@ -117,6 +122,7 @@ function harness(options: Readonly<{
     return { status: 0, cancelled: false };
   });
   const deps: Partial<HeadlessRunDeps> = {
+    credentialPreflight: options.credentialPreflight ?? (async () => 0),
     signals,
     stdout: (line) => stdout.push(line),
     now: () => new Date("2026-10-25T12:00:00.000Z"),
@@ -125,6 +131,8 @@ function harness(options: Readonly<{
       if (options.runtime) {
         return await options.runtime(hooks as unknown as HeadlessRuntimeHooks<SessionHeadlessLaunchResult>) as unknown as HeadlessRuntimeResult<T>;
       }
+      const selected = await hooks.afterControlSelection();
+      if (selected !== 0) return { kind: "refused", status: selected };
       const refusal = hooks.beforeLaunch(context);
       if (refusal !== undefined) return { kind: "refused", status: refusal };
       return {
@@ -245,6 +253,113 @@ async function until(predicate: () => boolean): Promise<void> {
   for (let attempt = 0; attempt < 500 && !predicate(); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 2));
   if (!predicate()) throw new Error("condition never held");
 }
+
+describe("the never-ask rule", () => {
+  test("a may-ask binding refuses 65 before the prompt copy and the runtime; the record says refused and the lock is released", async () => {
+    let promptsAtPreflight: string[] | undefined;
+    let recordAtPreflight = false;
+    const h = harness({
+      credentialPreflight: async () => {
+        promptsAtPreflight = inboxPrompts();
+        recordAtPreflight = runDirs().length === 1;
+        console.error("run refused (65): github uses the 1Password app, which may ask");
+        return 65;
+      },
+    });
+    const code = await run(h);
+    expect(code).toBe(65);
+    expect(promptsAtPreflight).toEqual([]);
+    expect(recordAtPreflight).toBe(true);
+    expect(h.runtimeCalls()).toBe(0);
+    expect(h.launchCalls()).toBe(0);
+    expect(inboxPrompts()).toEqual([]);
+    expect(runJson()).toMatchObject({ outcome: "refused", exitCode: 65, teardown: "not-started" });
+    expect(h.released()).toBe(true);
+    expect(credentialInteractionForbidden()).toBe(false);
+  });
+
+  test("a binding the newly selected generation adds refuses 65 after selection, before the prompt copy and Docker", async () => {
+    let calls = 0;
+    let promptsAtSecondCheck: string[] | undefined;
+    const h = harness({
+      credentialPreflight: async () => {
+        calls += 1;
+        if (calls === 1) return 0;
+        promptsAtSecondCheck = inboxPrompts();
+        console.error("run refused (65): github uses the 1Password app, which may ask");
+        return 65;
+      },
+    });
+    expect(await run(h)).toBe(65);
+    expect(calls).toBe(2);
+    expect(promptsAtSecondCheck).toEqual([]);
+    expect(h.launchCalls()).toBe(0);
+    expect(inboxPrompts()).toEqual([]);
+    expect(runJson()).toMatchObject({ outcome: "refused", exitCode: 65, teardown: "not-started" });
+    expect(h.released()).toBe(true);
+  });
+
+  test("a preflight that throws refuses the run the same way", async () => {
+    const h = harness({ credentialPreflight: async () => { throw new Error("token config unreadable"); } });
+    expect(await run(h)).toBe(65);
+    expect(h.runtimeCalls()).toBe(0);
+    expect(inboxPrompts()).toEqual([]);
+    expect(runJson()).toMatchObject({ outcome: "refused", exitCode: 65 });
+  });
+
+  test("the rule is held for the whole run and released after it", async () => {
+    let heldAtPreflight = false;
+    let heldDuringRuntime = false;
+    const h = harness({
+      credentialPreflight: async () => {
+        heldAtPreflight = credentialInteractionForbidden();
+        return 0;
+      },
+      runtime: async () => {
+        heldDuringRuntime = credentialInteractionForbidden();
+        return { kind: "refused", status: 65 };
+      },
+    });
+    await run(h);
+    expect(heldAtPreflight).toBe(true);
+    expect(heldDuringRuntime).toBe(true);
+    expect(credentialInteractionForbidden()).toBe(false);
+  });
+
+  test("the preflight sees the run's headless IO", async () => {
+    let interactive: boolean | undefined;
+    const h = harness({
+      credentialPreflight: async (_context, io) => {
+        interactive = io.isInteractive?.();
+        return 0;
+      },
+    });
+    expect(await run(h)).toBe(0);
+    expect(interactive).toBe(false);
+  });
+});
+
+describe("headlessFinalEventGraceMs", () => {
+  const grace = (value?: string) => headlessFinalEventGraceMs(
+    value === undefined ? {} : { [HEADLESS_FINAL_EVENT_GRACE_OVERRIDE_ENV]: value },
+  );
+
+  test("is 30 s unless the host environment shortens it", () => {
+    expect(grace()).toBe(30_000);
+    expect(grace("3000")).toBe(3_000);
+  });
+
+  test("can never lengthen the grace or go below 1 s", () => {
+    expect(grace("30001")).toBe(30_000);
+    expect(grace("999999999")).toBe(30_000);
+    expect(grace("0")).toBe(1_000);
+    expect(grace("10")).toBe(1_000);
+  });
+
+  test.each(["", "-5", "3e3", "3000ms", " 3000", "3000.5", "1234567890"])("ignores the malformed value %j", (value) => {
+    expect(grace(value)).toBe(30_000);
+  });
+});
 
 describe("decideHeadlessRunExit (spec §3.6)", () => {
   const success = { outcome: "success", exitCode: 0 } as const;
@@ -735,6 +850,136 @@ describe("one stop routine for every way a run ends (spec §3.5)", () => {
   });
 });
 
+describe("an agent that closes its turn but does not exit", () => {
+  const ASSISTANT_LINE = `${JSON.stringify({ type: "assistant", message: { content: [] } })}\n`;
+
+  /**
+   * Prints `lines` (each after `gapMs`), then stays attached until the run
+   * cancels it, like a Claude process kept alive by a background job. The
+   * cancel runs the in-driver half of the stop routine and returns `stopStatus`.
+   */
+  function lingeringAgent(lines: readonly string[], options: Readonly<{ gapMs?: number; stopStatus?: number | null }> = {}): FakeLaunch {
+    return async (input, out) => {
+      input.headless.observer?.allocated({ sessionId: SESSION_ID, containerName: CONTAINER_NAME });
+      input.headless.observer?.containerCreated(CONTAINER_ID);
+      events.push("attached");
+      const { signal, escalate } = input.cancellation;
+      const cancelled = new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+      for (const line of lines) {
+        if (options.gapMs) await new Promise((resolve) => setTimeout(resolve, options.gapMs));
+        if (signal.aborted) break;
+        out.stdout(Buffer.from(line));
+      }
+      await cancelled;
+      events.push("session-file-delete", "stop");
+      await new Promise<void>((resolve) => {
+        if (escalate.aborted) resolve();
+        escalate.addEventListener("abort", () => resolve(), { once: true });
+        setTimeout(resolve, 50);
+      });
+      if (escalate.aborted) events.push("stop-now");
+      out.stdoutEnded?.();
+      return { status: options.stopStatus === undefined ? 143 : options.stopStatus, cancelled: true };
+    };
+  }
+
+  function withGrace(h: Harness, finalEventGraceMs: number): Harness {
+    return { ...h, deps: { ...h.deps, finalEventGraceMs } };
+  }
+
+  const stopped = ["launch", `lock-session:${SESSION_ID}`, "lock-container", "attached", "session-file-delete", "stop", "count-denials", "release"];
+
+  test("is stopped through the stop routine after the grace and keeps the success its final event reports", async () => {
+    const h = withGrace(harness({ launch: lingeringAgent([SUCCESS_LINE]) }), 20);
+    expect(await run(h)).toBe(0);
+    expect(events).toEqual(stopped);
+    expect(runJson()).toMatchObject({
+      outcome: "success",
+      exitCode: 0,
+      agentStatus: 143,
+      teardown: "confirmed",
+      stoppedAfterFinalEvent: true,
+      streamsDrained: true,
+    });
+    const dir = path.join(stateDir, "runs", runDirs()[0] as string);
+    expect(fs.readFileSync(path.join(dir, "result.md"), "utf8")).toBe("all done\n");
+    expect(stdout).toEqual([
+      "all done",
+      "note: the agent did not exit after its final result, so Runfree stopped its container",
+      `run record: ${dir}`,
+    ]);
+    expect(inboxPrompts()).toEqual([]);
+    expect(fs.existsSync(headlessRunLockPath(stateDir))).toBe(false);
+  });
+
+  test("a final error event stopped after the grace is unverified (1), not a success", async () => {
+    const errorLine = `${JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true })}\n`;
+    const h = withGrace(harness({ launch: lingeringAgent([errorLine]) }), 20);
+    expect(await run(h)).toBe(1);
+    expect(runJson()).toMatchObject({ outcome: "unverified", exitCode: 1, stoppedAfterFinalEvent: true });
+  });
+
+  test("its own failing exit during the stop stays a failure", async () => {
+    const h = withGrace(harness({ launch: lingeringAgent([SUCCESS_LINE], { stopStatus: 3 }) }), 20);
+    expect(await run(h)).toBe(3);
+    expect(runJson()).toMatchObject({ outcome: "failed", exitCode: 3, stoppedAfterFinalEvent: true });
+  });
+
+  test("output after the final event cancels the grace, so only the timeout ends the run", async () => {
+    // The result, then more output before the 60 ms grace ends: the turn is
+    // open again and no later closing line arrives.
+    const h = withGrace(harness({ launch: lingeringAgent([SUCCESS_LINE, ASSISTANT_LINE], { gapMs: 10 }) }), 60);
+    expect(await run(h, { timeoutMs: 200 })).toBe(67);
+    expect(runJson()).toMatchObject({ outcome: "timeout", exitCode: 67, stoppedAfterFinalEvent: false });
+  });
+
+  test("without a final event the run is never stopped by the grace", async () => {
+    const h = withGrace(harness({ launch: lingeringAgent([ASSISTANT_LINE]) }), 5);
+    expect(await run(h, { timeoutMs: 100 })).toBe(67);
+    expect(runJson()).toMatchObject({ outcome: "timeout", stoppedAfterFinalEvent: false });
+  });
+
+  test("a signal during that stop only shortens it: the outcome stays the final event's", async () => {
+    const h = withGrace(harness({ launch: lingeringAgent([SUCCESS_LINE]) }), 10);
+    const pending = run(h);
+    await until(() => events.includes("stop"));
+    h.signals.emit("SIGTERM");
+    expect(await pending).toBe(0);
+    expect(events).toContain("stop-now");
+    expect(runJson()).toMatchObject({ outcome: "success", exitCode: 0, stoppedAfterFinalEvent: true });
+  });
+
+  test("a deadline that passes during that stop is not a timeout", async () => {
+    let clockMs = Date.parse("2026-10-25T12:00:00.000Z");
+    const h = withGrace(harness({ launch: lingeringAgent([SUCCESS_LINE]) }), 10);
+    const pending = run({ ...h, deps: { ...h.deps, now: () => new Date(clockMs) } }, { timeoutMs: 1_000 });
+    await until(() => events.includes("stop"));
+    clockMs += 60_000;
+    expect(await pending).toBe(0);
+    expect(runJson()).toMatchObject({ outcome: "success", stoppedAfterFinalEvent: true });
+  });
+
+  test("an agent that exits on its own within the grace is not stopped, and the grace timer is cleared", async () => {
+    const armed: string[] = [];
+    const h = harness();
+    const deps: Partial<HeadlessRunDeps> = {
+      ...h.deps,
+      finalEventGraceMs: 30_000,
+      setTimer: (ms) => {
+        armed.push(`arm:${ms}`);
+        return () => armed.push("clear");
+      },
+    };
+    expect(await run({ ...h, deps })).toBe(0);
+    expect(armed).toEqual(["arm:30000", "clear"]);
+    expect(runJson()).toMatchObject({ outcome: "success", stoppedAfterFinalEvent: false });
+  });
+
+  test("the default grace is 30 seconds", () => {
+    expect(HEADLESS_FINAL_EVENT_GRACE_MS).toBe(30_000);
+  });
+});
+
 // §5 "with a real PTY on both host streams, `run` never prompts, never starts
 // the heartbeat, and never reads fd 0" at the run level (the Task 7 test
 // covers each reader). util-linux `script` only, like that test.
@@ -773,11 +1018,12 @@ const context = {
 let sinks: { stdout(chunk: Buffer): void; stdoutEnded?(): void } | undefined;
 const status = await runHeadlessAgent(context, nodeRuntimeIO, "claude", { promptFile: ${JSON.stringify(promptPath)}, acceptDeniedWrites: false }, {
   stdout: () => {},
-  runtime: async (_c: unknown, io: { confirm(q: string): boolean; isInteractive(): boolean; choosePiProvider(o: unknown[]): unknown }, _a: string, _o: unknown, hooks: { beforeLaunch(c: unknown): number | undefined; launch(i: unknown): Promise<unknown> }) => {
+  runtime: async (_c: unknown, io: { confirm(q: string): boolean; isInteractive(): boolean; choosePiProvider(o: unknown[]): unknown }, _a: string, _o: unknown, hooks: { afterControlSelection(): Promise<number>; beforeLaunch(c: unknown): number | undefined; launch(i: unknown): Promise<unknown> }) => {
     answers.confirm = io.confirm("Enable? [y/N] ");
     answers.interactive = io.isInteractive();
     answers.piProvider = io.choosePiProvider([{ label: "x", value: "custom" }]) ?? null;
     answers.hostInteractive = hostTerminalInteractive();
+    await hooks.afterControlSelection();
     hooks.beforeLaunch(context);
     return { kind: "launched", value: await hooks.launch({ preparedRuntime: {}, activeContext: context, proxyId: "p", reprepare: async () => ({}) }) };
   },
@@ -795,6 +1041,7 @@ const status = await runHeadlessAgent(context, nodeRuntimeIO, "claude", { prompt
   writePosture: () => ({ defaultAskHosts: [], ruleAskHosts: [], askMcp: [], globalAskWithMcp: false, unreadable: [] }),
   uncheckedAuthority: () => ({ hostServices: [], oauthExchanges: [], localMcpServers: [], unreadable: [] }),
   countDenials: () => 0,
+  credentialPreflight: async () => 0,
 });
 answers.status = status;
 answers.fd0Reads = reads.filter((fd) => fd === 0).length;

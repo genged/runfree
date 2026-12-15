@@ -13,7 +13,7 @@ import childProcess from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test } from "vitest";
 
 import { parseEmittedCommandArgs } from "../packages/cli/src/commands/app.ts";
 import { createCommandContext } from "../packages/cli/src/commands/context.ts";
@@ -279,8 +279,15 @@ function extractDocCandidates(file: string, markdown: string): Candidate[] {
   return candidates;
 }
 
+// One project dir serves every parse; parsing never writes to it.
+let parseProjectRoot: string | undefined;
+afterAll(() => {
+  if (parseProjectRoot) fs.rmSync(parseProjectRoot, { recursive: true, force: true });
+});
+
 function parseContext() {
-  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-emitted-commands-"));
+  parseProjectRoot ??= fs.mkdtempSync(path.join(os.tmpdir(), "runfree-emitted-commands-"));
+  const projectRoot = parseProjectRoot;
   return createCommandContext({ projectRoot, invocationCwd: projectRoot, commandName: "", env: { ...process.env } });
 }
 

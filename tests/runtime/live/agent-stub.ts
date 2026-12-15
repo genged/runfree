@@ -48,6 +48,11 @@ import type { LiveFixture } from "./fixture.ts";
  * not prove that per-conversation concurrency rather than one process
  * answering for both. The bare names stay so the single-conversation resume
  * case keeps working unchanged.
+ *
+ * `--session-id <id>` (a fresh launch) saves a one-line conversation file at
+ * `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<cwd>/<id>.jsonl`, as the real
+ * CLI does after the first message. `runfree resume` offers only conversations
+ * Claude saved, so a stub that saved nothing could never be resumed.
  */
 export const RESUME_STUB_DIRECTORY = ".runfree-resume-stub";
 
@@ -55,6 +60,11 @@ export function resumeStub(directory = `/workspace/${RESUME_STUB_DIRECTORY}`): s
   const quoted = `'${directory.replaceAll("'", "'\\''")}'`;
   return `prev=""
 for a in "$@"; do
+  if [ "$prev" = "--session-id" ]; then
+    transcript_dir="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf '%s' "$PWD" | sed 's/[^A-Za-z0-9]/-/g')"
+    mkdir -p "$transcript_dir"
+    printf '{"type":"user","sessionId":"%s"}\\n' "$a" > "$transcript_dir/$a.jsonl"
+  fi
   if [ "$prev" = "--resume" ]; then
     dir=${quoted}
     mkdir -p "$dir"

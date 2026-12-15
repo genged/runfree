@@ -4,11 +4,13 @@ import { describe, expect, test } from "vitest";
 
 import { RUNFREE_VERSION } from "../packages/cli/src/embedded-assets.generated.ts";
 import { projectHash } from "../packages/cli/src/project-identity.ts";
-import { tmp, runTsCli, runCliInProject } from "./installable-cli.test-harness.ts";
+import { tmp, runTsCli, runCliInProject, installCliTestFixture } from "./installable-cli.test-harness.ts";
+
+installCliTestFixture();
 
 describe("installable runfree CLI: help and usage", () => {
-  test("help and --help default to the full hierarchical command reference", () => {
-    const result = runCliInProject(["help"]);
+  test("help and --help default to the full hierarchical command reference", async () => {
+    const result = await runCliInProject(["help"]);
 
     expect(result.status, result.stderr).toBe(0);
     // Hierarchical: sectioned, listing every command group and global options —
@@ -25,14 +27,14 @@ describe("installable runfree CLI: help and usage", () => {
     expect(result.stdout).toContain("runfree help credentials");
 
     // --help and -h render the same reference.
-    const dashHelp = runCliInProject(["--help"]);
+    const dashHelp = await runCliInProject(["--help"]);
     expect(dashHelp.status, dashHelp.stderr).toBe(0);
     expect(dashHelp.stdout).toContain("Project setup:");
     expect(dashHelp.stdout).toContain("Network policy:");
   });
 
-  test("help topics show focused task guidance", () => {
-    const result = runCliInProject(["help", "quickstart"]);
+  test("help topics show focused task guidance", async () => {
+    const result = await runCliInProject(["help", "quickstart"]);
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("Quickstart");
@@ -43,8 +45,8 @@ describe("installable runfree CLI: help and usage", () => {
     expect(result.stdout).not.toContain("runfree mcp approve");
   });
 
-  test("unknown help topics fail with available topics", () => {
-    const result = runCliInProject(["help", "bogus"]);
+  test("unknown help topics fail with available topics", async () => {
+    const result = await runCliInProject(["help", "bogus"]);
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("unknown help topic: bogus");
@@ -52,12 +54,12 @@ describe("installable runfree CLI: help and usage", () => {
     expect(result.stderr).toContain("all");
   });
 
-  test("help all lists every public command group and subcommand", () => {
-    const result = runCliInProject(["help", "all"]);
+  test("help all lists every public command group and subcommand", async () => {
+    const result = await runCliInProject(["help", "all"]);
 
     expect(result.status, result.stderr).toBe(0);
     for (const text of [
-      "runfree [--workspace <project-dir>] [claude|codex|pi]",
+      "runfree [--workspace <project-dir>] [claude|codex|pi|antigravity]",
       "runfree init",
       "runfree image init",
       "runfree image approve-context",
@@ -144,56 +146,49 @@ describe("installable runfree CLI: help and usage", () => {
     expect(result.stdout).not.toContain("runfree prepare");
   });
 
-  test("credential source inspection does not initialize project files", () => {
-    const result = runTsCli(["credential", "source", "list"]);
+  test("credential source inspection does not initialize project files", async () => {
+    const result = await runTsCli(["credential", "source", "list"]);
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toBe("");
     expect(fs.existsSync(path.join(tmp, ".runfree"))).toBe(false);
   });
 
-  test("project-id prints the project hash and compose name without initializing the project", () => {
-    const id = runCliInProject(["project-id"]);
+  test("project-id prints the project hash and compose name without initializing the project", async () => {
+    const id = await runCliInProject(["project-id"]);
     expect(id.status, id.stderr).toBe(0);
     expect(id.stdout.trim()).toBe(projectHash(tmp));
 
-    const composeName = runCliInProject(["project-id", "--compose-name"]);
+    const composeName = await runCliInProject(["project-id", "--compose-name"]);
     expect(composeName.status, composeName.stderr).toBe(0);
     expect(composeName.stdout.trim()).toBe(`runfree-${projectHash(tmp)}`);
 
     expect(fs.existsSync(path.join(tmp, ".runfree"))).toBe(false);
   });
 
-  test("accepts --workspace before a migrated command", () => {
-    const result = runCliInProject(["--workspace", ".", "project-id"]);
-
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout.trim()).toBe(projectHash(tmp));
-  });
-
-  test("rejects --workspace after a migrated command without initializing the project", () => {
-    const result = runCliInProject(["project-id", "--workspace", "."]);
+  test("rejects --workspace after a migrated command without initializing the project", async () => {
+    const result = await runCliInProject(["project-id", "--workspace", "."]);
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("Unknown argument: workspace");
     expect(fs.existsSync(path.join(tmp, ".runfree"))).toBe(false);
   });
 
-  test("reports unknown options on a migrated command as a usage error", () => {
-    const result = runCliInProject(["project-id", "--bogus"]);
+  test("reports unknown options on a migrated command as a usage error", async () => {
+    const result = await runCliInProject(["project-id", "--bogus"]);
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("Unknown argument: bogus");
     expect(fs.existsSync(path.join(tmp, ".runfree"))).toBe(false);
   });
 
-  test("prints command-specific help for migrated commands", () => {
-    const version = runCliInProject(["version", "--help"]);
+  test("prints command-specific help for migrated commands", async () => {
+    const version = await runCliInProject(["version", "--help"]);
     expect(version.status, version.stderr).toBe(0);
     expect(version.stdout).toContain("runfree version");
     expect(version.stdout).toContain("Print the Runfree version");
 
-    const assets = runCliInProject(["assets", "--help"]);
+    const assets = await runCliInProject(["assets", "--help"]);
     expect(assets.status, assets.stderr).toBe(0);
     // Native yargs help: synopsis from the command string + the choices positional.
     expect(assets.stdout).toContain("runfree assets <subcommand>");
@@ -201,11 +196,11 @@ describe("installable runfree CLI: help and usage", () => {
     expect(assets.stdout).toContain("clean");
   });
 
-  test("subcommand help documents grouped, described options (Approach 1 contract)", () => {
+  test("subcommand help documents grouped, described options (Approach 1 contract)", async () => {
     // The value of native per-command help is that every option is documented
     // under its group with a description. Guard the flagship credential command
     // so a dropped describe/group regresses loudly (it otherwise passes silently).
-    const help = runCliInProject(["mcp", "enable", "--help"]);
+    const help = await runCliInProject(["mcp", "enable", "--help"]);
     expect(help.status, help.stderr).toBe(0);
     expect(help.stdout).toContain("runfree mcp enable <agent> <server>");
     expect(help.stdout).toContain("Credential source (choose at most one):");
@@ -215,8 +210,8 @@ describe("installable runfree CLI: help and usage", () => {
     expect(help.stdout).toContain("Bind a previously-saved host-owned source");
   });
 
-  test("assets status reports the installed embedded runtime asset version", () => {
-    const result = runTsCli(["assets", "status"]);
+  test("assets status reports the installed embedded runtime asset version", async () => {
+    const result = await runTsCli(["assets", "status"]);
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain(`version: ${RUNFREE_VERSION}`);

@@ -1,7 +1,14 @@
 import { defineConfig, type TestProjectConfiguration } from "vitest/config";
 
 import { LIVE_RUNTIME_PROJECT, selectLiveProjects } from "./tests/runtime/live/backends.ts";
+import { moduleReplacingTestFiles } from "./tests/support/module-replacing-tests.ts";
 import { CORE_LIVE_FILES, MIXED_LIVE_FILES, selectedLiveTier } from "./tests/runtime/live/tiers.ts";
+import {
+  describeMemoryLimit,
+  LIVE_RUNTIME_WORKERS_ENV,
+  liveRuntimeWorkers,
+  readDockerMemoryBytes,
+} from "./tests/runtime/live/workers.ts";
 
 // These files mutate shared repo state (dist/runtime/**, runtime-inputs.lock.json,
 // embedded-assets.generated.ts, packages/*/dist), so they must not run while any
@@ -12,17 +19,45 @@ const repoMutatingTests = [
   "scripts/update-runtime-input-lock.test.ts",
 ];
 
-// The installable-cli files spawn the prebuilt CLI bundle 15-26 times each
-// from synchronous test bodies. Under Vitest 3 a worker blocked in those
-// spawns for over 60s tripped the RPC heartbeat ("Timeout calling
-// onTaskUpdate") with every test green; Vitest 4 disables that timeout
-// (vitest-dev/vitest#8297), so they run in the parallel group. A capped
-// project is not an option: Vitest 4 requires projects with different
-// `maxWorkers` to run in different sequence groups, which would serialize
-// them after the parallel group instead.
+// The parallel group runs its files in one module cache per worker: each
+// worker loads a product module once, not once per test file. Loading the same
+// modules again for every one of ~350 files took about a fifth of the run
+// (measured on two cores: 52 s of imports, 10 s shared). Files still run one
+// at a time inside a worker, each with its own hooks and its own tests.
+//
+// A file that replaces a module (`vi.mock`, `vi.doMock`) cannot share: the
+// fake would stay loaded for the files after it. Those files run in a second
+// project, each with a module cache of its own, as every file did before. The
+// split is read from the sources (`tests/support/module-replacing-tests.ts`).
+//
+// `RUNFREE_TEST_ISOLATE=1` gives every file its own module cache again. CI
+// sets it: a file that passes only because an earlier file left something
+// loaded fails there. `make test-unit-isolated` is the same run by hand.
+const moduleReplacingTests = moduleReplacingTestFiles(import.meta.dirname);
+const isolateEveryFile = process.env.RUNFREE_TEST_ISOLATE === "1";
 
-// The one file that spawns the real bin/runfree.js wrapper (node → tsx → full
-// CLI, ~1.5s per spawn uncontended and far worse under 12-way CPU
+// One worker per core for the two parallel projects (they share a sequence
+// group, so Vitest requires the same count; it runs groups one after another,
+// never side by side, so a slower one-worker group cannot overlap them).
+//
+// Half the cores was the setting while subprocess spawns booted through tsx
+// (~1.5 s of CPU each) and threads, not forks, ran the files: a worker per
+// core then starved spawned children past their timing bounds. With prebuilt
+// bundles the suite no longer fills a core per worker. Measured on two cores
+// (2026-12-14): at one worker the CPU averaged 43% busy and a core sat idle in
+// 63% of one-second samples, mostly while files waited on child processes
+// and timers; two workers averaged 70% busy and cut the run from 291 s to
+// 171 s, with no failure in four plain runs and one RUNFREE_TEST_ISOLATE=1
+// run. Each worker adds about 250 MB at peak, with its proxies.
+const PARALLEL_WORKERS = "100%";
+
+// The installable-cli files run the CLI inside their worker
+// (tests/support/in-process-cli.ts) and spawn the prebuilt bundle only where
+// a real process is the point, so they run in the parallel group.
+
+// The one file that spawns the real bin/runfree.js wrapper (node → the
+// declared Bun running the CLI's TypeScript, or tsx without it; ~1.5s per
+// spawn through tsx uncontended and far worse under 12-way CPU
 // oversubscription — a single spawn was observed at 24s inside the parallel
 // group, brushing the 30s hang backstop). It runs after the parallel group,
 // where its handful of spawns take seconds. It does not overlap the
@@ -70,20 +105,15 @@ const benchVmSelected = projectSelected(BENCH_VM_PROJECT);
 const pinnedGitSetup = "tests/support/pinned-git.ts";
 const cliE2eTests = ["e2e/**/*.test.ts"];
 const cliE2eLiveTests = ["e2e/**/*.live.test.ts"];
-/**
- * How many live files run at once.
- *
- * Refused rather than defaulted when malformed: silently falling back to 3
- * because someone wrote `TEST_RUNTIME_WORKERS=one` would run a loaded host at
- * the setting they were trying to avoid, and the failure that follows is a
- * memory kill many minutes in.
- */
-const LIVE_RUNTIME_WORKERS_ENV = "TEST_RUNTIME_WORKERS";
-const DEFAULT_LIVE_RUNTIME_WORKERS = 4;
-// The core tier is the per-change gate, run on whatever laptop is at hand;
-// two files at a time keeps Docker Desktop clear of the memory pressure that
-// dropped the daemon mid-run under four (2026-09-25).
-const DEFAULT_CORE_LIVE_RUNTIME_WORKERS = 2;
+// How many live files run at once, before the Docker memory cap
+// (`tests/runtime/live/workers.ts`).
+// Eight is the most the daemon's networks allow, not a memory figure: each
+// file holds three Docker networks, and Docker's default address pools give
+// out about thirty. Memory is the cap's job, so a small Docker VM still runs
+// one to four files. The core tier once ran two at a time because four
+// dropped a Docker Desktop daemon under memory pressure (2026-09-25); that
+// was before the cap, which now lowers both tiers the same way.
+const DEFAULT_LIVE_RUNTIME_WORKERS = 8;
 
 // Which live files the selected tier runs (`tests/runtime/live/tiers.ts`).
 // Core: the core files plus the mixed files, whose extended cases skip.
@@ -93,17 +123,6 @@ const liveRuntimeInclude = liveRuntimeTier === "core"
   ? [...CORE_LIVE_FILES, ...MIXED_LIVE_FILES]
   : liveRuntimeTests;
 const liveRuntimeTierExclude: string[] = liveRuntimeTier === "extended" ? [...CORE_LIVE_FILES] : [];
-
-function liveRuntimeWorkers(): number {
-  const configured = process.env[LIVE_RUNTIME_WORKERS_ENV];
-  if (configured === undefined || configured === "") {
-    return liveRuntimeTier === "core" ? DEFAULT_CORE_LIVE_RUNTIME_WORKERS : DEFAULT_LIVE_RUNTIME_WORKERS;
-  }
-  if (!/^[1-9][0-9]*$/u.test(configured)) {
-    throw new Error(`${LIVE_RUNTIME_WORKERS_ENV} must be a positive integer, got ${JSON.stringify(configured)}`);
-  }
-  return Number(configured);
-}
 
 // The live suite runs on Docker Desktop and on native Docker Engine on Linux;
 // `tests/runtime/live/backends.ts` holds the labels, the host default
@@ -116,6 +135,22 @@ const {
   cliE2e: cliE2eEnabled,
   cliE2eLive: cliE2eLiveEnabled,
 } = selectLiveProjects(process.env, process.argv.slice(2), process.platform);
+
+// Only a run that registers the live project asks Docker for its memory.
+function selectedLiveRuntimeWorkers(): number {
+  if (!liveRuntimeEnabled) return 1;
+  const selected = liveRuntimeWorkers({
+    configured: process.env[LIVE_RUNTIME_WORKERS_ENV],
+    tierDefault: DEFAULT_LIVE_RUNTIME_WORKERS,
+    dockerMemoryBytes: readDockerMemoryBytes,
+  });
+  const note = describeMemoryLimit(selected);
+  if (note) console.warn(note);
+  // Every worker fork loads this config again; inheriting the count keeps
+  // them from each asking Docker and repeating the note.
+  process.env[LIVE_RUNTIME_WORKERS_ENV] = String(selected.workers);
+  return selected.workers;
+}
 
 const commonExclude = [
   ...liveRuntimeTests,
@@ -150,29 +185,31 @@ const liveRuntimeProject: TestProjectConfiguration = {
     // Forks, not threads: a live tranche spawns Docker work and must be
     // killable as a process.
     //
-    // Files run four-at-a-time by default. Each file owns a separate Compose
+    // Files run up to eight at a time by default. Each file owns a separate Compose
     // project with its own networks and its own project-hash-derived callback
     // port, so concurrent files do not share runtime state; what they share is
     // the daemon. The original one-at-a-time setting cited address-pool
     // exhaustion, but that hazard is *leaked* networks accumulating across runs
     // (`tests/runtime/reclaim-sandbox-runtimes.sh`), not concurrent ones —
-    // four files hold twelve networks against Docker's default pools.
+    // eight files hold twenty-four networks against Docker's default pools.
     //
-    // Four rather than three because the first parallel run (Docker Desktop,
+    // More than one because the first parallel run (Docker Desktop,
     // 2026-09-21) measured no contention penalty at all: `attached: peer lock
     // observation` took 35,828 ms beside two other live files, against
     // 35,627 ms in the serial run of 2026-09-11, and `preparation across lease
     // expiry` 55,159 ms against 54,074 ms. Wall clock was 606 s for 1,371 s of
-    // work. Concurrency is not what these phases are waiting on.
+    // work. Concurrency is not what these phases are waiting on. Vitest
+    // starts the files that took longest in the last run first (its results
+    // cache; by file size on a first run), so the wall clock tends to the
+    // longest single file.
     //
     // The real limits are host memory (a 2026-09-06 run was killed by memory
     // pressure even at one worker) and the ~1-in-1000 chance that two generated
-    // project roots hash to the same MCP callback port. Drop to
-    // `TEST_RUNTIME_WORKERS=1` on a loaded host; that is the documented escape
-    // and the configuration every live run before 2026-09-21 was measured
-    // under.
+    // project roots hash to the same MCP callback port. The default is capped
+    // by the Docker daemon's memory; a host loaded by other work still needs
+    // `TEST_RUNTIME_WORKERS=1`, because the cap reads total memory, not free.
     pool: "forks",
-    maxWorkers: liveRuntimeWorkers(),
+    maxWorkers: selectedLiveRuntimeWorkers(),
     isolate: false,
     // A hang backstop far above any healthy tranche, not a budget. The tranches
     // bound their own live work; this only stops a run that has already lost
@@ -272,7 +309,11 @@ export default defineConfig({
         test: {
           name: "parallel",
           include: ["**/*.test.ts"],
-          exclude: [...commonExclude, ...repoMutatingTests, ...binWrapperTests],
+          exclude: [...commonExclude, ...repoMutatingTests, ...binWrapperTests, ...moduleReplacingTests],
+          isolate: isolateEveryFile,
+          // Gives each file the clean process-wide product state a module
+          // cache of its own gave it.
+          setupFiles: ["tests/support/shared-worker-setup.ts"],
           // Prebuilds the CLI and proxy-server bundles the spawn harnesses run
           // (tests/support/prebuilt-entry.ts). Historically the raw tsx spawns
           // took ~1.5s each, and the installable-cli files had to run
@@ -283,12 +324,26 @@ export default defineConfig({
           // per project) and builds once per invocation, so another project
           // may declare it too.
           globalSetup: [pinnedGitSetup, "tests/support/build-test-bundles.ts"],
-          // Many files spawn subprocesses, so a worker per core oversubscribes
-          // the CPU and starves those children past their timing bounds.
-          maxWorkers: "50%",
+          // See PARALLEL_WORKERS for how many and why.
+          maxWorkers: PARALLEL_WORKERS,
           sequence: { groupOrder: 0 },
         },
       },
+      ...(moduleReplacingTests.length > 0
+        ? [{
+          extends: true as const,
+          test: {
+            name: "parallel-isolated",
+            include: moduleReplacingTests,
+            exclude: [...commonExclude, ...repoMutatingTests, ...binWrapperTests],
+            // Same bundles and same sequence group as `parallel`: the two
+            // projects share the workers, and the setup builds once.
+            globalSetup: [pinnedGitSetup, "tests/support/build-test-bundles.ts"],
+            maxWorkers: PARALLEL_WORKERS,
+            sequence: { groupOrder: 0 },
+          },
+        }]
+        : []),
       {
         extends: true,
         test: {

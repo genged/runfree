@@ -7,7 +7,6 @@ import type { HostServicesJson } from "@runfree/runtime-contracts/host-services"
 
 import { hostServiceOwnerWarnings } from "./host-service-port-owner.ts";
 import {
-  LSOF_LISTENERS_ARGS,
   LSOF_LISTENERS_MAX_BUFFER_BYTES,
   hostPortOwnerFromSnapshot,
   hostServiceOwnerWarningsFromSnapshot,
@@ -81,7 +80,6 @@ describe("probeHostListeners", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].command).toBe("/usr/sbin/lsof");
     expect(calls[0].args).toEqual(["-nP", "+c", "0", "-iTCP", "-sTCP:LISTEN", "-Fpcn"]);
-    expect(calls[0].args).toEqual(LSOF_LISTENERS_ARGS);
     expect(calls[0].options?.timeout).toBe(5_000);
     expect(calls[0].options?.maxBuffer).toBe(LSOF_LISTENERS_MAX_BUFFER_BYTES);
     expect(LSOF_LISTENERS_MAX_BUFFER_BYTES).toBe(1024 * 1024);

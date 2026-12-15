@@ -19,7 +19,7 @@ export type ResumeRow = Readonly<{
   item: RecoveryItem;
   match: TerminalMatch;
   source: "host" | "claude-reported" | "codex-match";
-  time: string; // host field: "14:02"
+  time: string; // host field: "14:02" today, "Nov 29 14:02" on an earlier day
   ago: string; // host field: "6 min ago"
   agent: string; // host field
   terminal: string; // host field: "ttys004 (iTerm)" plus " · this terminal" when strong
@@ -126,8 +126,14 @@ function timestampOf(item: RecoveryItem): number {
   return Number.isFinite(parsed) ? parsed : Number.NaN;
 }
 
-function timeOf(ms: number): string {
-  return Number.isFinite(ms) ? new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "-";
+// A bare time made a row from days ago look like one from today, so a row
+// from any other local day also names the day.
+function timeOf(ms: number, now: Date): string {
+  if (!Number.isFinite(ms)) return "-";
+  const date = new Date(ms);
+  const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (date.toDateString() === now.toDateString()) return time;
+  return `${date.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
 }
 
 function agoOf(ms: number, now: Date): string {
@@ -161,7 +167,7 @@ export function buildResumeRow(item: RecoveryItem, current: CurrentTerminal, now
     item,
     match,
     source,
-    time: timeOf(ms),
+    time: timeOf(ms, now),
     ago: agoOf(ms, now),
     agent: sanitizeForTerminal(item.agent).slice(0, AGENT_MAX),
     terminal: terminalOf(item, match),
@@ -223,7 +229,9 @@ export function selectResumeCandidates(input: Readonly<{
 // text (spec section 3, "Labels") cannot shift that block, because it is
 // never reparsed into the host fields — only concatenated beside them.
 export function formatResumeRow(row: ResumeRow): string {
-  const hostFields = [row.agent, row.time, row.terminal].join("  ");
+  const when = row.ago === "-" ? row.time : `${row.time} (${row.ago})`;
+  // "-" means no terminal is known: say nothing rather than print a dash.
+  const hostFields = [row.agent, when, ...(row.terminal === "-" ? [] : [row.terminal])].join("  ");
   const namePart = row.name !== undefined ? `"${row.name}"  ` : "";
   const noteSuffix = row.note !== undefined ? `  (${row.note})` : "";
   return `${namePart}${hostFields}${noteSuffix}`;

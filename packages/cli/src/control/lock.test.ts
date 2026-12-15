@@ -9,7 +9,9 @@ import { projectInfo, type ProjectInfo } from "../config.ts";
 import {
   ControlLockBusyError,
   ControlLockUnsafeError,
+  CONTROL_LOCK_BUSY_WAIT_MS,
   controlLockPath,
+  setControlLockBusyWaitForTest,
   tryAcquireControlLock,
   waitWhileControlLockBusy,
   withControlLock,
@@ -26,22 +28,15 @@ describe("shared control lock", () => {
     fs.mkdirSync(path.join(root, ".runfree"));
     fs.writeFileSync(path.join(root, ".runfree", "network-policy.json"), '{"version":2,"hosts":[]}\n');
     project = projectInfo(root, { XDG_STATE_HOME: stateHome });
+    // Cases that hold the lock on purpose would otherwise sit through the
+    // real 15 s busy wait; the wait's own cases below set what they need.
+    setControlLockBusyWaitForTest({ waitMs: 0 });
   });
 
   afterEach(() => {
+    setControlLockBusyWaitForTest(undefined);
     fs.rmSync(root, { recursive: true });
     fs.rmSync(stateHome, { recursive: true });
-  });
-
-  test("admits only one control operation and releases for the next operation", () => {
-    const first = tryAcquireControlLock(project);
-    expect(first).toBeDefined();
-    expect(tryAcquireControlLock(project)).toBeUndefined();
-
-    first?.release();
-    const next = tryAcquireControlLock(project);
-    expect(next).toBeDefined();
-    next?.release();
   });
 
   test("reclaims a lock proven to belong to an earlier host boot", () => {
@@ -78,20 +73,72 @@ describe("shared control lock", () => {
     replacement?.release();
   });
 
-  test("a busy lock fails withControlLock at once with a typed error and the original message", () => {
-    const held = tryAcquireControlLock(project);
-    expect(held).toBeDefined();
-    const action = vi.fn(() => "ran");
-    let thrown: unknown;
-    try {
-      withControlLock(project, action);
-    } catch (error) {
-      thrown = error;
+  describe("withControlLock while a live holder has the lock", () => {
+    /** A fake clock the wait's own sleeps advance; `onSleep` runs after each one. */
+    function fakeWait(onSleep: (sleeps: number) => void = () => {}) {
+      let clock = 0;
+      let sleeps = 0;
+      const logs: string[] = [];
+      setControlLockBusyWaitForTest({
+        waitMs: CONTROL_LOCK_BUSY_WAIT_MS,
+        now: () => clock,
+        sleep: (ms) => { clock += ms; sleeps += 1; onSleep(sleeps); },
+        log: (line) => logs.push(line),
+      });
+      return { logs, elapsed: () => clock };
     }
-    expect(thrown).toBeInstanceOf(ControlLockBusyError);
-    expect((thrown as Error).message).toBe(`another control operation is in progress (${controlLockPath(project)})`);
-    expect(action).not.toHaveBeenCalled();
-    held?.release();
+
+    test("waits for the holder to release, then runs the action once", () => {
+      const held = tryAcquireControlLock(project);
+      expect(held).toBeDefined();
+      // The holder lets go after three polls, as a session's credential sync would.
+      const wait = fakeWait((sleeps) => { if (sleeps === 3) held?.release(); });
+      const action = vi.fn(() => "ran");
+
+      expect(withControlLock(project, action)).toBe("ran");
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(wait.elapsed()).toBeLessThan(1_000);
+      expect(wait.logs).toEqual([]);
+      expect(fs.existsSync(controlLockPath(project))).toBe(false);
+    });
+
+    test("refuses with the typed error and the original message once the bound is spent, never running the action", () => {
+      const held = tryAcquireControlLock(project);
+      expect(held).toBeDefined();
+      const wait = fakeWait();
+      const action = vi.fn(() => "ran");
+      let thrown: unknown;
+      try {
+        withControlLock(project, action);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(ControlLockBusyError);
+      expect((thrown as Error).message).toBe(`another control operation is in progress (${controlLockPath(project)})`);
+      expect(action).not.toHaveBeenCalled();
+      expect(wait.elapsed()).toBe(CONTROL_LOCK_BUSY_WAIT_MS);
+      // A wait long enough to notice says once what it is waiting for.
+      expect(wait.logs).toEqual([
+        `waiting for the project control lock (another control operation is in progress; lock: ${controlLockPath(project)})`,
+      ]);
+      held?.release();
+    });
+
+    test("a lock left by a dead owner is reclaimed at once, not waited on", () => {
+      const exited = spawnSync(process.execPath, ["-e", ""]);
+      const lockPath = controlLockPath(project);
+      fs.mkdirSync(lockPath, { recursive: true });
+      fs.writeFileSync(path.join(lockPath, "owner.json"), `${JSON.stringify({
+        schemaVersion: 1,
+        pid: exited.pid,
+        nonce: "dead-owner",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      })}\n`);
+      const wait = fakeWait();
+
+      expect(withControlLock(project, () => "ran")).toBe("ran");
+      expect(wait.elapsed()).toBe(0);
+    });
   });
 
   test("a non-directory at the lock path is refused with its remedy, never reported busy", () => {

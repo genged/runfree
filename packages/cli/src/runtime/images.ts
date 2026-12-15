@@ -4,9 +4,9 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import {
-  readEffectiveRuntimeGeneration,
   createRuntimeComponentState,
   readRuntimeGenerationManifest,
+  resolveActiveRuntime,
   runtimeGenerationManifestPath,
   selectEffectiveRuntimeGeneration,
   serializeRuntimeGenerationManifest,
@@ -77,7 +77,13 @@ import {
 } from "./dependency-overlays.ts";
 import { composeProjectName, projectHash } from "./env.ts";
 import { persistGitRepositoryLayout } from "./git-layout.ts";
-import { runtimeContextFromPlan, type ActiveRuntimePlan, type RuntimePlan } from "./plan.ts";
+import {
+  resolveActiveRuntimeForContext,
+  runtimeContextForActiveRuntime,
+  runtimeContextFromPlan,
+  type ActiveRuntimePlan,
+  type RuntimePlan,
+} from "./plan.ts";
 import {
   createSessionTemplateArtifactV1,
   serializeSessionTemplateArtifactV1,
@@ -136,29 +142,10 @@ function verboseRuntimeImage(options: RuntimeImageOptions | undefined, message: 
   if (options?.verbose) runfreeLog(`verbose: ${message}`);
 }
 
-export function projectRuntimeRoot(context: RuntimeContext): string {
-  return path.join(context.project.paths.stateDir, "runtime");
-}
-
 export function generatedRuntimeContextIfAvailable(context: RuntimeContext): RuntimeContext {
-  const manifest = readEffectiveRuntimeGeneration(context.project.paths.stateDir);
-  const legacyRoot = projectRuntimeRoot(context);
-  const runtimeRoot = manifest
-    ? path.dirname(runtimeGenerationManifestPath(context.project.paths.stateDir, manifest.components.materializationDigest))
-    : legacyRoot;
-  if (!fs.existsSync(path.join(runtimeRoot, "agent", "compose.yaml"))) return context;
-  if (manifest && (
-    manifest.projectId !== projectHash(context.projectRoot)
-    || manifest.composeProject !== composeProjectName(context.projectRoot)
-  )) {
-    throw new Error("selected runtime generation belongs to another project");
-  }
-  return {
-    ...context,
-    baseRuntimeRoot: context.baseRuntimeRoot ?? context.runtimeRoot,
-    runtimeRoot,
-    ...(manifest ? { runtimeComponents: manifest.components, agentImage: manifest.images.agent } : {}),
-  };
+  // No live generation yet: startup creates one from the package runtime.
+  const resolved = resolveActiveRuntimeForContext(context);
+  return resolved.kind === "effective" ? runtimeContextForActiveRuntime(context, resolved) : context;
 }
 
 function sortedBuildArgs(args: Record<string, string> | undefined): Array<[string, string]> {
@@ -275,38 +262,60 @@ function buildRuntimeProxyImage(
 }
 
 const GC_IMAGE_INSPECT_MAX_BYTES = 16 * 1024 * 1024;
+const GC_IMAGE_LIST_MAX_BYTES = 128 * 1024;
+const GC_IMAGE_CANDIDATE_LIMIT = 1_024;
+
+function boundedImageIdListing(
+  client: ReturnType<typeof createDockerClient>,
+  filters: readonly string[],
+): string[] {
+  const result = client.listObjects("image", { quiet: true, noTrunc: true, filters: [...filters] });
+  if (result.status !== 0 || Buffer.byteLength(result.stdout) > GC_IMAGE_LIST_MAX_BYTES) {
+    throw new Error("Docker could not list the bounded project-agent image candidates");
+  }
+  const ids = result.stdout.trim().split(/\s+/u).filter(Boolean);
+  if (ids.some((id) => !/^sha256:[a-f0-9]{64}$/u.test(id))) {
+    throw new Error("Docker returned an invalid project-agent image candidate");
+  }
+  return ids;
+}
 
 /**
- * The L5d pre-removal re-check: one uncached `docker image inspect id1…idN`.
+ * This project's managed agent images, found by name and authorized by an
+ * exact re-inspection.
  *
- * Fail-closed contract: overall exit status 0 is required (a vanished id fails
- * the whole cleanup rather than quietly shrinking the set), the output must be
- * a strict JSON array of exactly N elements matched by `Id` value — never
- * positionally — every listed id must appear exactly once, each element
- * re-verifies the managed/project/role labels, and stdout is bounded. Any
- * deviation throws, which `cleanupRunfreeImages` turns into a skipped cleanup.
+ * Discovery asks the daemon only what it can answer without reading every
+ * image: the project's own tag pattern (`runfree/agent-project:<id>-*`, the
+ * only name Runfree has ever given a project image) and the untagged images a
+ * rebuild leaves behind on the classic image store. A label filter is exact
+ * but makes the daemon open every image's config, which costs seconds on a
+ * host with hundreds of images and sat on every start and destroy.
+ *
+ * Discovery is not authority. The L5d pre-removal re-check is one uncached
+ * `docker image inspect id1…idN`, fail-closed: overall exit status 0 is
+ * required (a vanished id fails the whole call rather than quietly shrinking
+ * the set), the output must be a strict JSON array of exactly N elements
+ * matched by `Id` value — never positionally — every listed id must appear
+ * exactly once, and stdout is bounded. Any deviation throws, which callers
+ * turn into a skipped cleanup. Only an image whose managed, project, and role
+ * labels are exactly this project's is returned; anything else the name or
+ * untagged listing surfaced (another project's untagged image, a foreign
+ * image given this project's tag) is not this project's and is never
+ * returned.
  */
-function exactManagedProjectAgentImageIds(
+export function managedProjectAgentImageIds(
   context: RuntimeContext,
   io: RuntimeIO,
   projectId: string,
 ): string[] {
+  if (!/^[a-f0-9]{12}$/u.test(projectId)) throw new Error("project id is invalid for image discovery");
   const client = createDockerClient(io, dockerClientEnvOptions(context));
-  const result = client.listObjects("image", {
-    quiet: true, noTrunc: true,
-    filters: [
-      `label=${RUNFREE_MANAGED_IMAGE_LABEL}=true`,
-      `label=${PROJECT_ID_LABEL}=${projectId}`,
-      `label=${RUNFREE_IMAGE_ROLE_LABEL}=${AGENT_PROJECT_IMAGE_ROLE}`,
-    ],
-  });
-  if (result.status !== 0 || Buffer.byteLength(result.stdout) > 128 * 1024) {
-    throw new Error("Docker could not list the bounded managed project-agent image set");
-  }
-  const ids = result.stdout.trim().split(/\s+/u).filter(Boolean);
-  if (ids.length > 1_024 || new Set(ids).size !== ids.length
-    || ids.some((id) => !/^sha256:[a-f0-9]{64}$/u.test(id))) {
-    throw new Error("Docker returned an invalid managed project-agent image set");
+  const ids = [...new Set([
+    ...boundedImageIdListing(client, [`reference=runfree/agent-project:${projectId}-*`]),
+    ...boundedImageIdListing(client, ["dangling=true"]),
+  ])];
+  if (ids.length > GC_IMAGE_CANDIDATE_LIMIT) {
+    throw new Error("Docker returned more project-agent image candidates than cleanup inspects");
   }
   if (ids.length === 0) return ids;
   const inspect = client.inspect(ids, { type: "image" }, { maxBuffer: GC_IMAGE_INSPECT_MAX_BYTES });
@@ -332,49 +341,41 @@ function exactManagedProjectAgentImageIds(
       throw new Error("managed project-agent image re-inspection returned duplicate or unidentified elements");
     }
     const config = Reflect.get(element, "Config");
-    const labels = config && typeof config === "object" ? Reflect.get(config, "Labels") : undefined;
-    if (labels === undefined || labels === null || typeof labels !== "object" || Array.isArray(labels)) {
+    if (!config || typeof config !== "object") {
+      throw new Error("managed project-agent image re-inspection returned an unreadable config");
+    }
+    // An image built with no labels reports `null`: it carries no Runfree
+    // identity, so it is not this project's. Any other non-object is refused.
+    const labels: unknown = Reflect.get(config, "Labels") ?? {};
+    if (typeof labels !== "object" || labels === null || Array.isArray(labels)) {
       throw new Error("managed project-agent image re-inspection returned unreadable labels");
     }
     labelsById.set(id, labels as Record<string, unknown>);
   }
-  for (const id of ids) {
+  return ids.filter((id) => {
     const labels = labelsById.get(id);
-    if (!labels
-      || labels[RUNFREE_MANAGED_IMAGE_LABEL] !== "true"
-      || labels[PROJECT_ID_LABEL] !== projectId
-      || labels[RUNFREE_IMAGE_ROLE_LABEL] !== AGENT_PROJECT_IMAGE_ROLE) {
-      throw new Error("managed project-agent image identity changed during cleanup inspection");
-    }
-  }
-  return ids;
+    if (!labels) throw new Error("managed project-agent image re-inspection did not return exactly the listed set");
+    return labels[RUNFREE_MANAGED_IMAGE_LABEL] === "true"
+      && labels[PROJECT_ID_LABEL] === projectId
+      && labels[RUNFREE_IMAGE_ROLE_LABEL] === AGENT_PROJECT_IMAGE_ROLE;
+  });
 }
 
 /**
- * `runfree destroy`'s image step: removes every managed project-agent image
- * of exactly this project. Session containers are not Compose services, so
- * Compose's `down --rmi local` never reaches these images. The caller holds
- * the lifecycle lock and has already removed every container that could use
- * them; `docker image rm` without force still refuses an image any container
- * uses. Throws when the set cannot be proved or the removal fails, so the
- * caller keeps its lifecycle evidence and a re-run retries.
+ * The VM backend's destroy image step: removes every managed project-agent
+ * image of exactly this project. The Docker backend's destroy does the same
+ * through its own `RuntimeDocker` (`destroy.ts`). The caller holds the
+ * lifecycle lock and has already stopped every VM that could use them;
+ * `docker image rm` without force still refuses an image any container uses.
+ * Throws when the set cannot be proved or the removal fails, so a re-run of
+ * `runfree destroy` retries.
  */
-export function removeProjectAgentImages(
-  context: RuntimeContext,
-  docker: RuntimeDocker,
-  io: RuntimeIO,
-  projectId: string,
-): number {
-  const ids = exactManagedProjectAgentImageIds(context, io, projectId);
+export function removeProjectAgentImagesOfContext(context: RuntimeContext, io: RuntimeIO): number {
+  const ids = managedProjectAgentImageIds(context, io, projectHash(context.projectRoot));
   if (ids.length === 0) return 0;
-  const status = docker.removeImages(ids);
+  const status = createRuntimeDocker(context, io).removeImages(ids);
   if (status !== 0) throw new Error(`docker image rm failed with status ${status}`);
   return ids.length;
-}
-
-/** The same for the VM backend's destroy, which holds no `RuntimeDocker` of its own. */
-export function removeProjectAgentImagesOfContext(context: RuntimeContext, io: RuntimeIO): number {
-  return removeProjectAgentImages(context, createRuntimeDocker(context, io), io, projectHash(context.projectRoot));
 }
 
 const MATERIALIZATION_DIRECTORY_PATTERN = /^sha256-([a-f0-9]{64})$/u;
@@ -653,7 +654,7 @@ export function cleanupRunfreeImages(
 
     const staleImageIds = build
       ? unreferencedSessionAgentImageIds(
-          exactManagedProjectAgentImageIds(context, io, projectId),
+          managedProjectAgentImageIds(context, io, projectId),
           accounting,
         )
       : [];
@@ -1279,15 +1280,12 @@ export function materializeRetainedRebindRuntimePlan(
 }
 
 export function existingActiveRuntimePlan(plan: RuntimePlan): ActiveRuntimePlan {
-  const manifest = readEffectiveRuntimeGeneration(plan.paths.stateDir);
-  if (manifest) {
-    if (manifest.projectId !== plan.projectId || manifest.composeProject !== plan.composeProjectName) {
-      throw new Error("selected runtime generation belongs to another project");
-    }
-    const runtimeRoot = path.dirname(runtimeGenerationManifestPath(
-      plan.paths.stateDir,
-      manifest.components.materializationDigest,
-    ));
+  const resolved = resolveActiveRuntime(plan.paths.stateDir, {
+    projectId: plan.projectId,
+    composeProject: plan.composeProjectName,
+  });
+  if (resolved.kind === "effective") {
+    const { manifest, runtimeRoot } = resolved;
     return withActiveRuntime(plan, {
       activeRuntimeRoot: runtimeRoot,
       composeFile: path.join(runtimeRoot, "agent", "compose.yaml"),
@@ -1300,17 +1298,14 @@ export function existingActiveRuntimePlan(plan: RuntimePlan): ActiveRuntimePlan 
       state: "effective",
     });
   }
-  const legacyRuntimeRoot = projectRuntimeRoot(runtimeContextFromPlan(plan));
-  const runtimeRoot = fs.existsSync(path.join(legacyRuntimeRoot, "agent", "compose.yaml"))
-    ? legacyRuntimeRoot
-    : plan.baseRuntimeRoot;
+  const runtimeRoot = plan.baseRuntimeRoot;
   const agentImage = plan.agentImage?.projectImage ?? agentRuntimeImageTag(plan.components.embeddedAgentImageInputDigest);
   return withActiveRuntime(plan, {
     activeRuntimeRoot: runtimeRoot,
     composeFile: path.join(runtimeRoot, "agent", "compose.yaml"),
     composeDirectory: path.join(runtimeRoot, "agent"),
     runtimeDigest: plan.runtimeDigest,
-    materialized: runtimeRoot === plan.projectRuntimeRoot,
+    materialized: false,
     agentImage,
     proxyImage: proxyRuntimeImageTag(plan.components.proxyImageInputDigest),
     state: "legacy",

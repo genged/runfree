@@ -7,6 +7,7 @@ import type {
   TokenResolutionReceipt,
 } from "../token-resolution.ts";
 import {
+  assertKnownSourceName,
   assertNotReservedUserTokenName,
   assertRefreshBeforeJwtExpiry,
   assertTokenSourceCanBeSaved,
@@ -31,6 +32,7 @@ import {
   formatDelayMs,
   formatDurationSeconds,
   forgetLedgerResolutions,
+  isConnectionSource,
   isTokenResolutionReceipt,
   type JwtPrivateKeyCacheEntry,
   loadPolicy,
@@ -40,8 +42,13 @@ import {
   newTokenResolutionLedger,
   parseDurationSeconds,
   planWatchCredentialReads,
+  recordWatchCredentialRefusal,
   printTokenSyncFailures,
   type ProxyRuntime,
+  readConnectionLoginSync,
+  checkConnectionLoginForRun,
+  CONNECTION_LOGIN_REJECTED,
+  CredentialSyncNotConvergedError,
   proxyRuntime,
   type ProxyRuntimeState,
   retractPersistedTokenReceipts,
@@ -56,8 +63,10 @@ import {
   type TokenSyncResult,
   withAdminCallTimeout,
   tokenResolutionLedgerKey,
+  type SourceRegistry,
   type TokenSource,
   tokenSourceFingerprint,
+  tokenSourceReadsRegistry,
   tokenSourceFromSelection,
   type TokenSourceSelection,
   tokenSyncWatchNowMs,
@@ -65,13 +74,26 @@ import {
   type WatchTokenPreparation,
   withTokenStoreLock,
 } from "./admin-core.ts";
+import { runfreeError, timestampsEnabled } from "../warnings.ts";
+import { remedy } from "../remedies.ts";
+import { TokenResolutionError } from "../token-resolution.ts";
+import { assertKeychainPlatform, ConnectionSetupError, KEYCHAIN_LOCKED, KEYCHAIN_UNLOCK_FIX } from "./keychain-login.ts";
+import {
+  connectionSourceNames,
+  forbidCredentialInteraction,
+  unattendedReadVerdict,
+  unattendedRefusalLines,
+} from "./credential-interaction.ts";
 import {
   ChildSignaledError,
   CredentialCancellationError,
   type CredentialLifetime,
+  type CredentialStopCause,
   createCredentialLifetime,
   hasControllingTerminal,
   settleHostSignals,
+  spawnParentAlive,
+  watchProviderGroup,
 } from "./credential-cancellation.ts";
 import { type CredentialReadInput } from "./credential-source-reader.ts";
 import { runtimeBackend } from "../runtime/backend.ts";
@@ -106,15 +128,26 @@ export function credentialSourceSelectionFromArgs(fields: {
   onePassword?: string;
   source?: string;
   stdin?: boolean;
+  via?: string;
 }): TokenSourceSelection {
   const present =
     [fields.env, fields.onePassword, fields.source].filter((value) => value !== undefined).length +
     (fields.stdin ? 1 : 0);
   if (present > 1) die("choose only one credential source");
+  // `--via` names the 1password connection a reference (or a source's
+  // 1Password key) is read through; refused before any read or write when
+  // the chosen source has nothing to read through it.
+  const { via } = fields;
+  if (via !== undefined) {
+    if (fields.env !== undefined) die("--via reads op:// references through a connection; --from-env never asks and takes no --via");
+    if (fields.onePassword === undefined && fields.source === undefined) die("--via needs --from-1password or --from-source");
+    assertKnownSourceName(via);
+  }
+  const viaField = via === undefined ? {} : { via };
   if (fields.stdin) return { kind: "stdin" };
   if (fields.env !== undefined) return { kind: "env", env: fields.env };
-  if (fields.source !== undefined) return { kind: "named", name: fields.source };
-  if (fields.onePassword !== undefined) return { kind: "1password", ref: fields.onePassword };
+  if (fields.source !== undefined) return { kind: "named", name: fields.source, ...viaField };
+  if (fields.onePassword !== undefined) return { kind: "1password", ref: fields.onePassword, ...viaField };
   return { kind: "none" };
 }
 
@@ -176,7 +209,7 @@ type TokenSyncRuntimeSnapshot = { runtimeState: ProxyRuntimeState; storeGenerati
 function nextTokenSyncDelayMs(ledger: TokenResolutionLedger, snapshot?: TokenSyncRuntimeSnapshot): number | undefined {
   const config = loadTokenConfig();
   const policy = loadPolicy();
-  const sourceRegistry = Object.values(config).some((source) => source.source === "named")
+  const sourceRegistry = Object.values(config).some((source) => tokenSourceReadsRegistry(source))
     ? loadSourceRegistry()
     : undefined;
   const runtime = snapshot ?? ((): TokenSyncRuntimeSnapshot => {
@@ -256,27 +289,22 @@ function tokenSyncWatchSleepMs(intervalMs: number): number {
   return intervalMs;
 }
 
-// Parent liveness: the primary signal is an inherited lifetime pipe — the
-// parent holds the write end and never writes; its end of file means the
-// parent is gone. PIDs are recycled, so the `process.kill(pid, 0)` probe alone
-// could keep a watcher (and its 1Password access) alive under an unrelated
-// process that landed on the parent's PID; it remains only as a secondary
-// signal. Both, and SIGINT/SIGTERM/SIGHUP, stop the watch's lifetime, which
-// every read and every effect of a pass checks (credential-cancellation.ts).
+// Parent liveness: the synchronous proof is `getppid`. Every read and every
+// effect of a pass checks that this process's parent is still the session PID
+// the spawn passed; a `spawnSync` blocks the event loop, so this check needs
+// no event-loop turn. `process.kill(pid, 0)` is not used: a process that later
+// gets the session's PID would keep a watcher (and its 1Password access)
+// alive. The asynchronous wake-up, for a watch that awaits, is a 1 s poll of
+// the same check plus SIGINT/SIGTERM/SIGHUP. Under Node the inherited
+// lifetime pipe's end of file also stops it at once (the parent holds the
+// write end and never writes); under Bun that socket sees no end of file
+// (credential-cancellation.ts).
 function parentLifetimePipeFd(): number | undefined {
   return inheritedFdFromEnv(childEnv().RUNFREE_TOKEN_SYNC_LIFETIME_FD);
 }
 
 function tokenSyncWatchParentPidAlive(): boolean {
-  const value = childEnv().RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID;
-  if (!value) return true;
-  if (!/^[1-9][0-9]{0,9}$/.test(value)) return false;
-  try {
-    process.kill(Number(value), 0);
-    return true;
-  } catch {
-    return false;
-  }
+  return spawnParentAlive(childEnv().RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID);
 }
 
 function lifetimeActive(lifetime: CredentialLifetime): boolean {
@@ -419,11 +447,37 @@ async function lockedWatchPass(
 }
 
 /**
+ * A watcher pass a credential precheck refused (`CredentialSyncNotConvergedError`:
+ * runtime validation, policy convergence, or consumer acknowledgement): due
+ * tokens were recorded stale with this cause.
+ */
+class WatchPassRefusedError extends Error {
+  constructor(readonly refusal: string) {
+    super(refusal);
+    this.name = "WatchPassRefusedError";
+  }
+}
+
+/**
  * One watcher pass: plan its reads, read them before the lock, publish under
  * it. A due token the plan did not foresee (the proxy lost a value it held)
  * is read and published by one immediate follow-up pass.
  */
 async function runWatchPass(options: WatchPassOptions, lifetime: CredentialLifetime, snapshot?: TokenSyncRuntimeSnapshot): Promise<TokenSyncResult> {
+  try {
+    return await runUnrefusedWatchPass(options, lifetime, snapshot);
+  } catch (error) {
+    // A precheck refusal, from the plan or the locked pass. Its messages are
+    // fixed text plus the runtime validation message, never credential
+    // config text. The due tokens' status says so, under the token-store lock.
+    if (!(error instanceof CredentialSyncNotConvergedError)) throw error;
+    lifetime.assertActive();
+    recordWatchCredentialRefusal(error.message);
+    throw new WatchPassRefusedError(error.message);
+  }
+}
+
+async function runUnrefusedWatchPass(options: WatchPassOptions, lifetime: CredentialLifetime, snapshot?: TokenSyncRuntimeSnapshot): Promise<TokenSyncResult> {
   lifetime.assertActive();
   const planInput = {
     ledger: options.resolutionLedger,
@@ -443,6 +497,7 @@ async function runWatchPass(options: WatchPassOptions, lifetime: CredentialLifet
   const second = await lockedWatchPass(options, lifetime, followUp.reads, undefined);
   return {
     ...second,
+    failedMessages: { ...sync.failedMessages, ...second.failedMessages },
     failed: [...new Set([...sync.failed, ...second.failed])],
     stale: [...new Set([...sync.stale, ...second.stale])],
   };
@@ -466,19 +521,27 @@ async function syncTokensWatch(options: { cacheSourceSecrets?: boolean; delayFir
   const lifetime = createCredentialLifetime({
     lifetimeFd,
     parentAlive: tokenSyncWatchParentPidAlive,
-    // A session's watcher is detached and has no terminal; a watch run by
-    // hand at one keeps its providers able to prompt there.
-    providerGroup: lifetimeFd === undefined && hasControllingTerminal() ? "terminal" : "own",
+    providerGroup: watchProviderGroup({ hasTerminal: hasControllingTerminal(), sessionWatcher: lifetimeFd !== undefined }),
   });
+  // A session's watcher logs only problems, so a watcher that never ran a
+  // pass would leave its log empty. One line at each end shows it ran.
+  if (options.quiet) watchLog(`credential sync watch started (pid ${process.pid}, parent ${process.ppid})`);
+  let failed = false;
+  // Before `close()`, which stops an active lifetime with a cause of its own.
+  let cause: CredentialStopCause | undefined;
   try {
     await watchCredentialSources(options, lifetime);
   } catch (error) {
-    if (!(error instanceof CredentialCancellationError)) throw error;
+    if (!(error instanceof CredentialCancellationError)) {
+      failed = true;
+      throw error;
+    }
   } finally {
+    cause = lifetime.stopCause();
     // Joins every provider the watch started before the process may exit.
     await lifetime.close();
+    if (options.quiet) watchLog(`credential sync watch stopped: ${cause ?? (failed ? "failed" : "finished")}`);
   }
-  const cause = lifetime.stopCause();
   if (cause === "SIGINT" || cause === "SIGTERM" || cause === "SIGHUP") process.exitCode = WATCH_SIGNAL_EXIT_CODES[cause];
 }
 
@@ -498,22 +561,24 @@ async function watchCredentialSources(
   const resolutionLedger = newTokenResolutionLedger(readStartupTokenResolutionReceipts());
   const passOptions = { quiet: options.quiet, verbose: options.verbose, resolutionLedger, sourceSecretCache };
   if (!options.quiet) console.log(`source secret cache: ${sourceSecretCache ? "memory-only" : "disabled"}`);
+  const refusals = watchRefusalReporter();
   if (options.initialSourceTruth) {
     // The launch reused saved credentials without re-reading their sources
     // (launch plan D4), so the watcher owes one source-truth pass now — before
     // the "no refresh intervals" exit below, which would otherwise skip it for
-    // manual sources forever. It runs detached and cannot prompt, so every
+    // manual sources forever. Nobody may be at the terminal to answer, so every
     // resolution failure keeps the held value (bounded), and only config-level
     // changes delete.
     let firstPass: TokenSyncRuntimeSnapshot | undefined;
     try {
       const sync = await runWatchPass({ ...passOptions, mode: "source-truth", keepLastGoodOnAnyResolutionFailure: true }, lifetime);
+      refusals.passed();
       firstPass = { runtimeState: sync.runtimeState, storeGeneration: sync.storeGeneration };
-      const problems = [...sync.failed, ...sync.stale];
-      if (options.quiet && problems.length > 0) console.error(`credential sync watch failed for: ${problems.join(", ")}`);
+      if (options.quiet) logWatchPassProblems(sync);
     } catch (error) {
       if (error instanceof CredentialCancellationError) throw error;
-      console.error(`credential sync watch first source-truth pass failed: ${error instanceof Error ? error.message : String(error)}`);
+      if (error instanceof WatchPassRefusedError) refusals.refused(error.refusal);
+      else watchLog(`credential sync watch first source-truth pass failed: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (!(await sleepUntilNextTokenSync({ ...options, resolutionLedger }, lifetime, firstPass))) return;
   } else if (options.delayFirstSync && !(await sleepUntilNextTokenSync({ ...options, resolutionLedger }, lifetime))) return;
@@ -525,9 +590,9 @@ async function watchCredentialSources(
     let syncThrew = false;
     try {
       const sync = await runWatchPass(passOptions, lifetime, snapshot);
+      refusals.passed();
       snapshot = { runtimeState: sync.runtimeState, storeGeneration: sync.storeGeneration };
-      const problems = [...sync.failed, ...sync.stale];
-      if (options.quiet && problems.length > 0) console.error(`credential sync watch failed for: ${problems.join(", ")}`);
+      if (options.quiet) logWatchPassProblems(sync);
     } catch (error) {
       if (error instanceof CredentialCancellationError) throw error;
       // The watcher is the session's only token reconciler: a thrown sync —
@@ -535,7 +600,10 @@ async function watchCredentialSources(
       // 1Password prompt — must cost one iteration, never the whole watch.
       syncThrew = true;
       snapshot = undefined;
-      console.error(`credential sync watch iteration failed: ${error instanceof Error ? error.message : String(error)}`);
+      // A refusal repeats every retry until its cause is fixed: it is logged
+      // once per reason, not once per retry. The retry cadence is unchanged.
+      if (error instanceof WatchPassRefusedError) refusals.refused(error.refusal);
+      else watchLog(`credential sync watch iteration failed: ${error instanceof Error ? error.message : String(error)}`);
     }
     iterations += 1;
     if (maxIterations !== undefined && iterations >= maxIterations) return;
@@ -545,6 +613,41 @@ async function watchCredentialSources(
     }
     if (!(await sleepUntilNextTokenSync({ ...options, resolutionLedger }, lifetime, snapshot))) return;
   }
+}
+
+/**
+ * One watcher log line. A session's watcher writes to a log file, so its
+ * lines carry the time under the shared timestamp policy (on when stderr is
+ * not a terminal).
+ */
+function watchLog(line: string): void {
+  console.error(timestampsEnabled({ env: childEnv() }) ? `${new Date().toISOString()} ${line}` : line);
+}
+
+/**
+ * One line per failed or stale credential, with the reason `credential status`
+ * also shows, so the log tells which failure repeats and how often.
+ */
+function logWatchPassProblems(sync: Pick<TokenSyncResult, "failed" | "stale" | "failedMessages">): void {
+  for (const tokenName of [...new Set([...sync.failed, ...sync.stale])]) {
+    const message = sync.failedMessages[tokenName]?.replace(/\s*\n\s*/g, " ");
+    watchLog(`credential sync watch failed for ${tokenName}${message ? `: ${message}` : ""}`);
+  }
+}
+
+/** Logs a refusal once per change of reason, and once when a pass works again. */
+function watchRefusalReporter(): Readonly<{ refused: (refusal: string) => void; passed: () => void }> {
+  let current: string | undefined;
+  return {
+    refused: (refusal) => {
+      if (refusal !== current) watchLog(`credential sync watch refused: ${refusal}`);
+      current = refusal;
+    },
+    passed: () => {
+      if (current !== undefined) watchLog("credential sync watch resumed: the runtime validates again");
+      current = undefined;
+    },
+  };
 }
 
 function structuralOwner(name: string): ReturnType<typeof credentialOwner> {
@@ -575,12 +678,21 @@ async function savePreparedCredentialSource(input: CredentialSetSourceInput, sou
   let syncFailed = false;
   let syncStale: string[] = [];
   let runtimeState: ProxyRuntimeState | "skipped" = "skipped";
+  // The binding is saved. A proxy that does not run the selected policy reads
+  // nothing now (the precheck refuses before any read or write), so the sync
+  // is pending, not failed: the next launch or sync reads the new source.
+  let notConverged = false;
   if (input.sync) {
-    const result = await syncTokensSettlingSignals({ quiet: true, exitOnFailure: false, mode: "convergence" });
-    syncFailed = result.failed.length > 0;
-    syncStale = result.stale;
-    runtimeState = result.runtimeState;
-    printTokenSyncFailures(result);
+    try {
+      const result = await syncTokensSettlingSignals({ quiet: true, exitOnFailure: false, mode: "convergence" });
+      syncFailed = result.failed.length > 0;
+      syncStale = result.stale;
+      runtimeState = result.runtimeState;
+      printTokenSyncFailures(result);
+    } catch (error) {
+      if (!(error instanceof CredentialSyncNotConvergedError)) throw error;
+      notConverged = true;
+    }
   }
 
   const loadedPolicy = loadPolicy();
@@ -595,12 +707,15 @@ async function savePreparedCredentialSource(input: CredentialSetSourceInput, sou
   // the proxy, and the watcher retries it.
   const syncReport = !input.sync
     ? "skipped"
-    : syncFailed
+    : notConverged
+      ? "pending (the proxy does not run the project's current policy; the next session start or credential sync reads it)"
+      : syncFailed
       ? "failed"
       : syncStale.length > 0
         ? `stale (${syncStale.join(", ")} kept the last-good proxy value; the watcher retries)`
         : runtimeState === "ready" ? "done" : `pending (${runtimeState})`;
   console.log(`proxy sync: ${syncReport}`);
+  if (notConverged) console.log(`  check: ${remedy.status()}`);
   if (syncFailed) process.exitCode = 1;
 }
 
@@ -718,11 +833,121 @@ export async function credentialClearSourceIntent(input: CredentialClearSourceIn
   });
 }
 
+/** What a `runfree run` does with one binding: static, from configuration only. */
+function describeUnattendedRead(source: TokenSource, registry: SourceRegistry | undefined): string {
+  const verdict = unattendedReadVerdict(source, registry);
+  if (verdict.kind === "never-asks") return "reads without asking";
+  switch (verdict.reason) {
+    case "1password-app":
+      return "refused (uses the 1Password app, which may ask)";
+    case "command":
+      return "refused (runs a command source)";
+    case "signing-key-1password-app":
+      return "refused (reads its signing key with the 1Password app)";
+  }
+}
+
+/** `runfree run` refuses with this code when a credential source may ask. */
+const RUN_REFUSED_EXIT = 65;
+
+/**
+ * The run preflight of the never-ask rule: every binding the selected policy
+ * references that may ask is listed with its fix, and the run refuses (65)
+ * before the prompt copy, Docker, and any credential read. When the policy
+ * cannot be read, every configured binding is checked. When no binding may
+ * ask, it then checks each connection those bindings use, once per
+ * connection: `security` reads the login and one service-account `op whoami`
+ * checks it with 1Password. A login a run cannot read, that 1Password refuses
+ * (revoked or invalid), or that 1Password cannot check now (no answer, a
+ * network failure) refuses the run too, even when the proxy still holds a
+ * value from an earlier sync. It never runs the 1Password app and writes
+ * nothing; a login read stays in this frame and never reaches output.
+ */
+export function unattendedCredentialCheckIntent(): void {
+  const config = loadTokenConfig();
+  let names: string[];
+  try {
+    names = Object.keys(loadPolicy().tokens);
+  } catch {
+    names = Object.keys(config);
+  }
+  let registry: ReturnType<typeof loadSourceRegistry> | undefined;
+  try {
+    registry = loadSourceRegistry();
+  } catch {
+    // A named binding then fails on its own at read time, before any spawn.
+    registry = undefined;
+  }
+  const connections = connectionSourceNames(registry);
+  let refused = false;
+  for (const name of [...new Set(names)].sort()) {
+    const source = config[name];
+    if (!source) continue;
+    const verdict = unattendedReadVerdict(source, registry);
+    if (verdict.kind === "never-asks") continue;
+    let owner: ReturnType<typeof credentialOwner>;
+    try {
+      owner = credentialOwner(name);
+    } catch {
+      owner = undefined;
+    }
+    runfreeError(unattendedRefusalLines({ tokenName: name, source, reason: verdict.reason, owner, connections }).join("\n"));
+    refused = true;
+  }
+  if (!refused) refused = refuseUnreadableConnectionLogins(names, config, registry);
+  if (!refused) return;
+  runfreeError("the headless run did not start");
+  process.exitCode = RUN_REFUSED_EXIT;
+}
+
+// The connections the run's bindings read through, sorted. A `via` that names
+// no connection fails on its own at read time, before any spawn.
+function runConnectionNames(names: readonly string[], config: ReturnType<typeof loadTokenConfig>, registry: SourceRegistry | undefined): string[] {
+  const connections = new Set<string>();
+  for (const name of names) {
+    const source = config[name];
+    if (!source || (source.source !== "1password" && source.source !== "named") || source.via === undefined) continue;
+    if (isConnectionSource(registry?.[source.via])) connections.add(source.via);
+  }
+  return [...connections].sort();
+}
+
+// A locked Keychain needs an unlock, not a new login; a check that could not
+// finish gets no fix, since a new login would not help.
+function connectionRefusalFix(connection: string, error: TokenResolutionError): string[] {
+  if (error.sourceKind === "keychain" && error.code === KEYCHAIN_LOCKED) return [`  fix: ${KEYCHAIN_UNLOCK_FIX}`];
+  if (error.sourceKind === "keychain" || error.code === CONNECTION_LOGIN_REJECTED) return [`  fix: ${remedy.credentialSourceLogin(connection)}`];
+  return [];
+}
+
+function refuseUnreadableConnectionLogins(names: readonly string[], config: ReturnType<typeof loadTokenConfig>, registry: SourceRegistry | undefined): boolean {
+  let refused = false;
+  for (const connection of runConnectionNames(names, config, registry)) {
+    const entry = registry?.[connection];
+    if (!isConnectionSource(entry)) continue;
+    try {
+      assertKeychainPlatform(childEnv());
+      const login = readConnectionLoginSync(connection, entry.keychain);
+      checkConnectionLoginForRun(connection, login);
+    } catch (error) {
+      if (error instanceof ConnectionSetupError) {
+        runfreeError(`run refused (65): source "${connection}": ${error.message}`);
+      } else if (error instanceof TokenResolutionError) {
+        runfreeError([`run refused (65): ${error.safeMessage}`, ...connectionRefusalFix(connection, error)].join("\n"));
+      } else {
+        throw error;
+      }
+      refused = true;
+    }
+  }
+  return refused;
+}
+
 export function credentialStatus(input: CredentialStatusInput = {}): void {
   const policy = loadPolicy();
   const config = loadTokenConfig();
   const status = loadTokenStatus();
-  const registry = Object.values(config).some((source) => source.source === "named") ? loadSourceRegistry() : undefined;
+  const registry = Object.values(config).some((source) => tokenSourceReadsRegistry(source)) ? loadSourceRegistry() : undefined;
   const allNames = Array.from(new Set([...Object.keys(policy.tokens), ...Object.keys(config)])).sort();
   const names = input.name ? allNames.filter((name) => name === input.name) : allNames;
 
@@ -738,20 +963,26 @@ export function credentialStatus(input: CredentialStatusInput = {}): void {
     const sync = status[name];
     const refresh = effectiveTokenRefresh(source, registry);
     console.log(`${name}: ${source ? "configured" : "unconfigured"}${credentialPolicy ? "" : " (unused local source)"}`);
-    console.log(`  source: ${describeSource(source)}`);
+    console.log(`  source: ${describeSource(source, { showRefs: input.showRefs })}`);
     console.log("  destinations:");
     if (!credentialPolicy || credentialPolicy.credentials.length === 0) console.log("    none");
     else for (const credential of credentialPolicy.credentials) console.log(`    ${describeCredential(credential)}`);
     const owner = credentialOwner(name);
     console.log(`  owner: ${owner ? describeCredentialOwner(owner) : "manual"}`);
     console.log(`  refresh: ${describeEffectiveRefresh(refresh)}`);
+    if (source) console.log(`  runfree run: ${describeUnattendedRead(source, registry)}`);
     console.log("  agent exposure: no");
     if (!credentialPolicy && source) {
       console.log(name.startsWith("user-")
         ? `  cleanup: remove or rename the reserved ${name} entry in the host credential config`
         : `  cleanup: runfree credential clear-source ${name}`);
     }
-    if (sync?.state === "stale") {
+    if (sync?.state === "stale" && sync.cause !== undefined) {
+      // A watcher pass a precheck refused: nothing is read until the cause is
+      // fixed, whatever the refresh interval says. The receipt may name a
+      // proxy that has restarted since, so no claim that it holds the value.
+      console.log(`  last sync: stale (refresh refused: ${sync.cause}) — last value resolved at ${sync.heldValueResolvedAt ?? "an earlier sync"}; the proxy may no longer hold it; read again once the refusal clears (last attempt ${sync.syncedAt})`);
+    } else if (sync?.state === "stale") {
       // A value kept by a detached pass is not retried by that watcher (it
       // would read the source just as non-interactively); the next launch or
       // the token's own refresh interval reads it again.
@@ -760,6 +991,9 @@ export function credentialStatus(input: CredentialStatusInput = {}): void {
       console.log(`  last sync: ${sync.ok ? "ok" : "failed"} (${sync.message}) at ${sync.syncedAt}`);
     } else {
       console.log("  last sync: never");
+    }
+    if (sync?.expiresAt !== undefined && Date.parse(sync.expiresAt) <= Date.now()) {
+      console.log(`  held value: expired at ${sync.expiresAt}`);
     }
   }
 }
@@ -811,6 +1045,7 @@ export async function credentialSyncIntent(input: CredentialSyncInput): Promise<
   if (!input.watch && !input.cacheSourceSecrets) die("--no-cache-source-secrets only applies with --watch");
   if (!input.watch && input.delayFirstSync) die("--delay-first-sync only applies with --watch");
   if (!input.watch && input.initialSourceTruth) die("--initial-source-truth only applies with --watch");
+  if (!input.watch && input.unattended) die("--unattended only applies with --watch");
   if (input.watch && input.mode) die(`a ${input.mode} sync is one-shot`);
   if (input.mode === "prepared-source-truth") {
     await preparedSourceTruthSync(input.verbose, input.holdDeadlineMonotonicMs);
@@ -844,13 +1079,19 @@ export async function credentialSyncIntent(input: CredentialSyncInput): Promise<
     return;
   }
   if (input.watch) {
-    await syncTokensWatch({
-      cacheSourceSecrets: input.cacheSourceSecrets,
-      delayFirstSync: input.delayFirstSync,
-      initialSourceTruth: input.initialSourceTruth === true,
-      quiet: input.quiet,
-      verbose: input.verbose,
-    });
+    // A run's watcher reads only sources that never ask, on every pass.
+    const releaseRule = input.unattended ? forbidCredentialInteraction() : () => {};
+    try {
+      await syncTokensWatch({
+        cacheSourceSecrets: input.cacheSourceSecrets,
+        delayFirstSync: input.delayFirstSync,
+        initialSourceTruth: input.initialSourceTruth === true,
+        quiet: input.quiet,
+        verbose: input.verbose,
+      });
+    } finally {
+      releaseRule();
+    }
     return;
   }
   const result = await withLaunchControlLockWait(() => (

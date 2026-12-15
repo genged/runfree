@@ -29,6 +29,7 @@ import { scanRecoveryInventory, type RecoveryItem } from "./recovery.ts";
 import { resumeInterruptedSessionThroughAdmission } from "./session-admission-resume.ts";
 import { tryAcquireProjectLifecycleLock } from "./sessions.ts";
 import type { RuntimeContext, RuntimeIO } from "./types.ts";
+import { setOutputWriterForTest } from "../warnings.ts";
 
 const BOOT = "linux:11111111-2222-3333-4444-555555555555";
 const PROCESS_START = "linux:12345";
@@ -72,6 +73,15 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
+// Claude's own saved conversation (`<CLAUDE_CONFIG_DIR>/projects/<cwd>/<id>.jsonl`):
+// without it the scan blocks the row, since `claude --resume <id>` would fail.
+function ensureClaudeTranscript(conversationId: unknown): void {
+  if (typeof conversationId !== "string" || !/^[0-9a-f-]{36}$/i.test(conversationId)) return;
+  const dir = path.join(stateDir, "claude", "projects", "-workspace");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${conversationId}.jsonl`), `${JSON.stringify({ type: "user", sessionId: conversationId })}\n`);
+}
+
 function claudeEvidence(overrides: Record<string, unknown> = {}): string {
   const dir = path.join(stateDir, "claude", "sessions");
   fs.mkdirSync(dir, { recursive: true });
@@ -87,6 +97,7 @@ function claudeEvidence(overrides: Record<string, unknown> = {}): string {
     updatedAt: Date.parse("2026-07-31T00:02:00.000Z"),
     ...overrides,
   })}\n`, { mode: 0o600 });
+  ensureClaudeTranscript(overrides.sessionId ?? CLAUDE_SESSION);
   return filePath;
 }
 
@@ -107,6 +118,8 @@ function hostEvidence(id = "rf-20260731-abcdef", overrides: Record<string, unkno
     endedAt: "2026-07-31T00:02:00.000Z",
     ...overrides,
   })}\n`, { mode: 0o600 });
+  ensureClaudeTranscript(overrides.launchConversationId);
+  ensureClaudeTranscript(overrides.resumeConversationId);
   return filePath;
 }
 
@@ -414,6 +427,51 @@ describe("resume through session admission", () => {
     await expect(resumeInterruptedSessionThroughAdmission({ preparedRuntime: preparedRuntime(context), io, item: firstItem() }))
       .rejects.toThrow("requires proven interruption");
     expect(mocks.launchBuiltin).not.toHaveBeenCalled();
+  });
+
+  test("a Claude conversation Claude never saved is refused, with its cause, before any launch or claim", async () => {
+    hostEvidence(undefined, { recordVersion: 2, launchConversationId: CLAUDE_SESSION });
+    fs.rmSync(path.join(stateDir, "claude", "projects", "-workspace", `${CLAUDE_SESSION}.jsonl`));
+    const context = runtimeContext();
+    mocks.createRuntimeDocker.mockReturnValue({ activeAgentSessions: () => [], runningServiceContainerId: () => undefined });
+
+    await expect(resumeInterruptedSessionThroughAdmission({ preparedRuntime: preparedRuntime(context), io, item: firstItem() }))
+      .rejects.toThrow("Claude saved no conversation for this session");
+    expect(mocks.launchBuiltin).not.toHaveBeenCalled();
+    const claims = path.join(stateDir, "sessions", "recovery-claims");
+    expect(fs.existsSync(claims) ? fs.readdirSync(claims) : []).toEqual([]);
+  });
+
+  test("an agent whose resume cannot choose the conversation warns once before it launches", async () => {
+    hostEvidence(undefined, { command: "antigravity" });
+    const lines: string[] = [];
+    setOutputWriterForTest((line) => lines.push(line));
+    try {
+      mocks.launchBuiltin.mockImplementationOnce(async () => {
+        // The warning is on the terminal before the agent takes it over.
+        expect(lines.join("\n")).toContain("continues the latest conversation in this workspace");
+        return { status: 0, signal: null };
+      });
+      const result = await resumeInterruptedSessionThroughAdmission({ preparedRuntime: preparedRuntime(), io, item: firstItem() });
+      expect(result.status).toBe(0);
+      expect(mocks.launchBuiltin).toHaveBeenCalledWith("antigravity", { resume: {} });
+      expect(lines.filter((line) => line.includes("/resume inside agy"))).toHaveLength(1);
+    } finally {
+      setOutputWriterForTest(undefined);
+    }
+  });
+
+  test("a picker resume of an agent without a picker warning prints nothing extra", async () => {
+    hostEvidence(undefined, { command: "pi" });
+    const lines: string[] = [];
+    setOutputWriterForTest((line) => lines.push(line));
+    try {
+      await resumeInterruptedSessionThroughAdmission({ preparedRuntime: preparedRuntime(), io, item: firstItem() });
+      expect(mocks.launchBuiltin).toHaveBeenCalledWith("pi", { resume: {} });
+      expect(lines).toEqual([]);
+    } finally {
+      setOutputWriterForTest(undefined);
+    }
   });
 
   test("refuses a non-built-in agent before any Docker or claim effect", async () => {

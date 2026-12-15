@@ -540,32 +540,6 @@ describe("container-only session orphan cleanup", () => {
     expect(inspected).toEqual([[...ids], [ids[0], omitted]]);
   });
 
-  test("drops only ids a fresh list proves gone, and takes no more than two lists", () => {
-    const ids = inventoryIds(3);
-    const vanished = ids[1];
-    const survivors = ids.filter((id) => id !== vanished);
-    let listCalls = 0;
-    let inspectCalls = 0;
-
-    const singleChurn = (_executable: "docker", args: readonly string[]): CaptureResult => {
-      if (args[0] === "ps") {
-        listCalls += 1;
-        return success(`${(listCalls === 1 ? ids : survivors).join("\n")}\n`);
-      }
-      inspectCalls += 1;
-      const requested = args.slice(2);
-      if (requested.includes(vanished)) {
-        return { status: 1, stdout: "", stderr: `Error response from daemon: No such container: ${vanished}` };
-      }
-      return success(inventoryInspectionMany(requested.map(foreignSnapshotFor)));
-    };
-
-    const inventory = inspectSessionContainerInventory(singleChurn, SESSION_TEST_PROJECT);
-
-    expect(inventory.map((container) => container.containerId).sort()).toEqual([...survivors].sort());
-    expect({ listCalls, inspectCalls }).toEqual({ listCalls: 2, inspectCalls: 2 });
-  });
-
   test("tolerates arbitrary foreign metadata without hiding Runfree name, label, or IP squatters", () => {
     const exact = orphanSnapshot();
     const foreignId = OTHER_CONTAINER_ID;

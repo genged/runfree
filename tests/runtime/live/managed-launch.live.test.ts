@@ -39,7 +39,7 @@ import {
   startStandingSession,
   type StandingSessionHandle,
 } from "./fixture.ts";
-import { cliEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand } from "../../support/prebuilt-entry.ts";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const PROVISION_TIMEOUT_MS = 30 * 60_000;
@@ -52,7 +52,7 @@ function requiredBackend(): LiveRuntimeBackend {
 
 /** Runs the source CLI with extra env (for probes that need test-only env vars). */
 function runfreeWithEnv(fixture: LiveFixture, args: readonly string[], extraEnv: NodeJS.ProcessEnv): CaptureResult {
-  const result = childProcess.spawnSync(process.execPath, [...cliEntryArgv(), "--workspace", fixture.projectRoot, ...args], {
+  const result = childProcess.spawnSync(cliCommand().command, [...cliCommand().args, "--workspace", fixture.projectRoot, ...args], {
     cwd: REPO_ROOT,
     encoding: "utf8",
     env: { ...fixture.env, ...extraEnv, RUNFREE_INVOCATION_CWD: REPO_ROOT, RUNFREE_PROJECT_ROOT: REPO_ROOT },

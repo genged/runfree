@@ -27,7 +27,6 @@ test("the batch script preflights binaries, launches every probe concurrently, a
   // Preflight before any probe: a stripped image aborts instead of minting
   // fake denials (constraint 2).
   for (const binary of ["bash", "dig", "getent", "grep", "ip", "timeout"]) {
-    expect(script).toContain(`for runfree_tool in`);
     expect(script.split("for runfree_tool in")[1]).toContain(binary);
   }
   expect(script.indexOf("command -v")).toBeLessThan(script.indexOf("runfree_pid_0"));

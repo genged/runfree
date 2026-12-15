@@ -15,13 +15,17 @@ import {
   openConnectTunnel,
   parseHttpResponse,
   replaceJson,
+  sharedProxyFamily,
   startHttpsUpstream,
   startProxy,
   tlsHandshakeOverTunnel,
   tmp,
   type ProxyResponse,
   type RunningProxy,
+  installProxyServerTestFixture,
 } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 // `Basic metadata:<base64url({"tags":[...]})>` — the exact shape mockttp
 // ingests into request metadata.
@@ -126,6 +130,30 @@ async function allowlistedProxy(): Promise<{
   return { proxy, upstream };
 }
 
+// Shared family (server.test-harness.ts, "Shared proxy families"): three
+// cases whose every request the guard refuses before a tunnel, on one
+// `allowlistedProxy()`. "a CONNECT carrying Proxy-Authorization is refused"
+// is the same kind of case and keeps a proxy of its own.
+//
+// Why sharing is sound: a refusal leaves no state behind for the connection,
+// and no shared case waits for or counts a denial event, so the event limit
+// (the cases send ten `proxy-authorization-not-allowed` refusals between
+// them) changes nothing they observe. The cases that wait for an
+// `unsupported-client-protocol` event stay on their own proxies: together
+// they would reach that limit. So does the case that makes mockttp log a
+// refused metadata parse, which this family asserts never happens.
+const GUARD_REFUSAL_FAMILY = "guard refusals before a tunnel on an allowlisted proxy";
+const guardRefusalFamily = sharedProxyFamily(GUARD_REFUSAL_FAMILY, {
+  setup: allowlistedProxy,
+  // No case of the family may reach upstream or mockttp's metadata parse.
+  finalCheck: ({ proxy, upstream }) => {
+    expect(upstream.acceptedConnections()).toBe(0);
+    expect(upstream.requests).toHaveLength(0);
+    expect(proxy.output()).not.toContain("refused proxy-authorization metadata");
+  },
+});
+const guardRefusalFamilyReached = `shared proxy family "${GUARD_REFUSAL_FAMILY}": this case or an earlier case of the family reached upstream`;
+
 describe("proxy server entrypoint: CONNECT guard is the only interpreter", () => {
   test("an HTTP/2 prior-knowledge CONNECT obtains no tunnel and never reaches mockttp's TLS layer", async () => {
     const { proxy, upstream } = await allowlistedProxy();
@@ -203,8 +231,9 @@ describe("proxy server entrypoint: CONNECT guard is the only interpreter", () =>
     }
   }, 30_000);
 
+  // Shared (guard refusal family).
   test("CONNECT body-framing headers are rejected before a tunnel or upstream socket exists", async () => {
-    const { proxy, upstream } = await allowlistedProxy();
+    const { proxy, upstream } = await guardRefusalFamily.get();
 
     for (const header of [
       "Content-Length: 0",
@@ -227,8 +256,8 @@ describe("proxy server entrypoint: CONNECT guard is the only interpreter", () =>
       expect(response.raw, header).not.toContain("200 Connection Established");
     }
 
-    expect(upstream.acceptedConnections()).toBe(0);
-    expect(upstream.requests).toHaveLength(0);
+    expect(upstream.acceptedConnections(), guardRefusalFamilyReached).toBe(0);
+    expect(upstream.requests, guardRefusalFamilyReached).toHaveLength(0);
   }, 30_000);
 
   test("no keep-alive on the pass-through path: a CONNECT pipelined behind a Content-Length body gets no tunnel", async () => {
@@ -419,12 +448,12 @@ describe("proxy server entrypoint: client Proxy-Authorization never reaches mock
     admitted.socket.destroy();
   }, 30_000);
 
+  // Shared (guard refusal family).
   test("mixed-case, duplicated, obs-folded, oversized and malformed Proxy-Authorization are refused identically", async () => {
-    const { proxy, upstream } = await allowlistedProxy();
+    const { proxy, upstream } = await guardRefusalFamily.get();
 
     const credential = metadataCredential("variant");
     const variants: Array<{ headerLines: string[]; label: string }> = [
-      { label: "canonical", headerLines: [`Proxy-Authorization: ${credential}`] },
       { label: "mixed-case", headerLines: [`pRoXy-AuThOrIzAtIoN: ${credential}`] },
       { label: "lower-case", headerLines: [`proxy-authorization: ${credential}`] },
       {
@@ -455,11 +484,13 @@ describe("proxy server entrypoint: client Proxy-Authorization never reaches mock
       expect(response.body, variant.label).toContain("blocked client-supplied Proxy-Authorization");
     }
 
-    expect(upstream.requests).toHaveLength(0);
+    expect(upstream.requests, guardRefusalFamilyReached).toHaveLength(0);
   }, 40_000);
 
+  // Shared (guard refusal family).
   test("Proxy-Authorization on the absolute-form path is refused before the request reaches upstream", async () => {
-    const { proxy, upstream } = await allowlistedProxy();
+    const { proxy, upstream } = await guardRefusalFamily.get();
+    const since = proxy.mark();
 
     // First request on the connection.
     const first = await rawExchange({
@@ -475,7 +506,7 @@ describe("proxy server entrypoint: client Proxy-Authorization never reaches mock
     });
     expect(first.raw).toContain("403 Forbidden");
     expect(first.raw).toContain("blocked client-supplied Proxy-Authorization");
-    expect(upstream.requests).toHaveLength(0);
+    expect(upstream.requests, guardRefusalFamilyReached).toHaveLength(0);
 
     // Pipelined behind an allowed request on a reused connection: mockttp
     // parses per-request proxy-auth metadata for absolute-form requests. The
@@ -503,8 +534,9 @@ describe("proxy server entrypoint: client Proxy-Authorization never reaches mock
       },
     });
     expect(pipelined.raw).toContain("x-runfree-blocked: missing-admission-record");
-    expect(upstream.requests).toHaveLength(0);
-    expect(proxy.output()).not.toContain("refused proxy-authorization metadata");
+    expect(upstream.requests, guardRefusalFamilyReached).toHaveLength(0);
+    // The family's final check makes the same assertion over the whole output.
+    expect(since.output()).not.toContain("refused proxy-authorization metadata");
   }, 30_000);
 
   test("a request inside an admitted TLS tunnel cannot reach mockttp's proxy-auth metadata parse", async () => {

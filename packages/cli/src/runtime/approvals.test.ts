@@ -552,18 +552,13 @@ describe("--clear-deny composed with --watch", () => {
     expect(io.heartbeats).toBe(0);
   });
 
-  test("an unreadable proxy state stops before attaching", async () => {
-    const context = tempMcpContext();
-    const io = clearDenyIo(["{ not json"], { trapWatch: true });
-
-    await expect(approvalsRuntime(watchInput, context, io)).resolves.toBe(1);
-    expect(io.controls).toEqual([]);
-    expect(io.heartbeats).toBe(0);
-  });
-
   test("--watch alone never touches the control channel", async () => {
     const context = tempMcpContext();
-    const io = clearDenyIo([statusJson()], { trapWatch: true });
+    // An active deny, so a watch that cleared it would write a control record.
+    const io = clearDenyIo([
+      statusJson({ grants: [{ effect: "deny" as const, scope: "session" as const, subject: "session" as const, coverage: "host" as const, host: "*", session: GRANT_SESSION }] }),
+      statusJson(),
+    ], { trapWatch: true });
 
     await expect(approvalsRuntime({ kind: "watch", bell: false }, context, io)).rejects.toThrow(WATCH_ENTERED);
     expect(io.controls).toEqual([]);

@@ -167,7 +167,7 @@ import { refusedHostServicePortReason } from "../../../packages/runtime-contract
 import { isIpLiteralHostname, type PolicyJson } from "../../../packages/runtime-contracts/src/network-policy.ts";
 import { parseGenerationStatusLine, requestProxyStatusPath } from "../../../packages/runtime-contracts/src/proxy-status.ts";
 import { concurrentDownloadProbe, concurrentDownloadResults, HOST_DOWNLOAD_SNIPPET, wholeConcurrentDownloads } from "../../support/host-download.ts";
-import { cliEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand } from "../../support/prebuilt-entry.ts";
 import {
   composeProjectName,
   composeServiceContainerId,
@@ -453,11 +453,6 @@ socket.on("error", (error) => finish("error", error.code || error.message));
 
 type ExchangeOutcome = Readonly<{ outcome: "echoed" | "closed-with-data" | "closed-without-data" | "error" | "timeout"; data: string; detail: string | null }>;
 
-/** A refusal: closed, or reset by the peer, with no byte received. */
-function refusedWithoutData(o: ExchangeOutcome): boolean {
-  return o.data === "" && (o.outcome === "closed-without-data" || (o.outcome === "error" && o.detail === "ECONNRESET"));
-}
-
 function sessionExchange(sessionId: string, host: string, port: number, text: string, timeoutMs = 8000): ExchangeOutcome {
   const result = docker(["exec", sessionId, "env", ...PROXY_ENV_UNSET, "node", "-e", EXCHANGE_PROGRAM, host, String(port), text, String(timeoutMs)]);
   const line = result.stdout.trim().split("\n").at(-1) ?? "";
@@ -466,6 +461,24 @@ function sessionExchange(sessionId: string, host: string, port: number, text: st
   } catch {
     throw new Error(`the in-session exchange probe did not run: ${describeOutput(result.output)}`);
   }
+}
+
+/**
+ * A relay connection the proxy refused, judged by what matters: no byte crossed.
+ *
+ * The relay holds the client's bytes until the proxy answers and destroys both
+ * sockets on a refusal. The probe writes its nonce on connect, so whether that
+ * nonce is still unread in the relay's receive buffer when it closes is a race
+ * — and closing with unread bytes makes the kernel send RST, not FIN. So the
+ * session sees either a clean close or ECONNRESET, both with no data back; the
+ * host echo service must never have seen the nonce at all.
+ */
+function expectRefusedBeforeAnyByte(echo: EchoServer, outcome: ExchangeOutcome, text: string, label: string): void {
+  const ended = outcome.outcome === "closed-without-data"
+    || (outcome.outcome === "error" && outcome.detail === "ECONNRESET");
+  expect(ended, `${label}: ${JSON.stringify(outcome)}`).toBe(true);
+  expect(outcome.data, `${label}: the session got bytes back`).toBe("");
+  expect(hostConnectionCarrying(echo, text), `${label}: the host service received the session's bytes`).toBeUndefined();
 }
 
 /** A raw CONNECT straight to the proxy, as an agent that skips the relay would send it. */
@@ -640,7 +653,8 @@ const fs = require("node:fs");
 const marker = process.argv[1];
 let count = 0;
 for (const entry of fs.readdirSync("/proc")) {
-  if (!/^[0-9]+$/.test(entry)) continue;
+  // Not this counter: its own argv holds the marker.
+  if (!/^[0-9]+$/.test(entry) || Number(entry) === process.pid) continue;
   let cmdline;
   try { cmdline = fs.readFileSync("/proc/" + entry + "/cmdline", "utf8"); } catch { continue; }
   if (cmdline.includes(marker)) count++;
@@ -1575,7 +1589,7 @@ describe("approved host services", () => {
     fs.mkdirSync(other);
     fs.writeFileSync(path.join(other, "package.json"), `${JSON.stringify({ name: "runfree-host-service-other", private: true })}\n`);
     const runfreeOther = (args: readonly string[]): CaptureResult => {
-      const result = childProcess.spawnSync(process.execPath, [...cliEntryArgv(), "--workspace", other, ...args], {
+      const result = childProcess.spawnSync(cliCommand().command, [...cliCommand().args, "--workspace", other, ...args], {
         cwd: REPO_ROOT,
         encoding: "utf8",
         env: { ...fixture.env, RUNFREE_INVOCATION_CWD: REPO_ROOT, RUNFREE_PROJECT_ROOT: REPO_ROOT },
@@ -1644,8 +1658,9 @@ describe("approved host services", () => {
         removeDrainBypass(proxyId);
       }
 
-      const afterRemove = sessionExchange(sessionId, "127.0.0.1", port, nonce("removed"));
-      expect(refusedWithoutData(afterRemove), `the relay still reached a removed service: ${JSON.stringify(afterRemove)}`).toBe(true);
+      const removedNonce = nonce("removed");
+      const afterRemove = sessionExchange(sessionId, "127.0.0.1", port, removedNonce);
+      expectRefusedBeforeAnyByte(echo, afterRemove, removedNonce, "the relay still reached a removed service");
     } finally {
       client.stop();
     }
@@ -1928,9 +1943,9 @@ describe("approved host services", () => {
       const response = sessionRawConnect(before.session.containerId, proxyIp, `${SERVICE_NAME}.runfree.internal:${port}`);
       expect(response.startsWith("HTTP/1.1 403"), `a changed gateway did not refuse: ${describeOutput(response)}`).toBe(true);
       expect(response, "the refusal does not name the changed gateway").toContain("gateway address changed");
-      const viaRelay = sessionExchange(before.session.containerId, "127.0.0.1", port, nonce("refused"));
-      // The relay refuses by closing; with the request still unread the kernel may send a reset. Either way: no data.
-      expect(refusedWithoutData(viaRelay), `the relay reached the service past a changed gateway: ${JSON.stringify(viaRelay)}`).toBe(true);
+      const refusedNonce = nonce("refused");
+      const viaRelay = sessionExchange(before.session.containerId, "127.0.0.1", port, refusedNonce);
+      expectRefusedBeforeAnyByte(echo, viaRelay, refusedNonce, "the relay reached the service past a changed gateway");
     } finally {
       client.stop();
     }

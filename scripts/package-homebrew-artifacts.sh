@@ -128,11 +128,12 @@ for target in "${targets[@]}"; do
   bun_cwd="$(mktemp -d)"
   if ! (
     cd "${bun_cwd}"
-    # bunw runs the Bun in .bun-version and refuses any other. A release
-    # build turns the developer switches off (RUNFREE_BACKEND and the like
+    # bunw runs the Bun in .bun-version and refuses any other.
+    # The same flags as scripts/bun-compile-flags.ts. A release build also
+    # turns the developer switches off (RUNFREE_BACKEND and the like
     # refuse; packages/cli/src/dev-switches.ts, VM runtime spec VM-SEL-1).
     "${repo_root}/bunw" build "${repo_root}/packages/cli/src/cli.ts" \
-      --compile \
+      --compile --bytecode --format=esm \
       --define RUNFREE_DEV_SWITCHES=false \
       --target "bun-${target}" \
       --outfile "${binary}"

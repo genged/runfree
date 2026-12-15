@@ -3,7 +3,7 @@
 Runfree commands are host-side controls for a per-project sandboxed agent runtime.
 
 ```bash
-runfree [--workspace <project-dir>] [claude|codex|pi]
+runfree [--workspace <project-dir>] [claude|codex|pi|antigravity]
 runfree [--workspace <project-dir>] <command> [args...]
 ```
 
@@ -89,14 +89,15 @@ Created project files include:
 | `runfree claude` | Run Claude Code in the sandbox. |
 | `runfree codex` | Run Codex in the sandbox. |
 | `runfree pi` | Run Pi in the sandbox. |
+| `runfree antigravity` | Run the Antigravity CLI (`agy`) in the sandbox. It has no headless `runfree run` support yet. `runfree resume` continues the latest Antigravity conversation in the workspace, not necessarily the interrupted one, and prints a warning saying so before `agy` starts; use `/resume` inside `agy` to pick another. |
 | `runfree shell` | Open a zsh shell in the agent container. |
 | `runfree run <agent> --prompt-file <file>` | Run one agent turn without a terminal, for a scheduler or a script. See [Headless runs](#headless-runs). |
 | `runfree up` | Start or reuse the Docker Compose runtime without attaching an agent. |
 | `runfree rebuild [--yes]` | Rebuild/recreate the runtime. Confirms before killing active sessions unless `--yes` is used. |
 | `runfree stop [--force]` | Stop this project's services. Requires `--force` while live or unprovable session owners remain, while a control-plane rebind is pending, or while any session is mid-teardown. |
-| `runfree destroy [--force]` | Destroy the whole project runtime: session containers, volumes, local images, and orphans (see [Lifecycle](architecture.md#runtime-lifecycle)). Without `--force` it refuses on live sessions, running project containers no record or Compose claims, quarantined unreadable lifecycle records, an unreadable control-plane rebind journal, or a registry that cannot be enumerated. |
+| `runfree destroy [--force]` | Destroy the whole project runtime: session containers, volumes, the project's agent images, and orphans (see [Lifecycle](architecture.md#runtime-lifecycle)). Without `--force` it refuses on live sessions, running project containers no record or Compose claims, quarantined unreadable lifecycle records, an unreadable control-plane rebind journal, or a registry that cannot be enumerated. |
 | `runfree sessions` | List active sessions plus interrupted or unverified recovery evidence for this project. The CONTAINER TTY column reports each session's heartbeat: `attached, served until <aliveUntil>`, or `attached, NOT served since <lastHeartbeatAt> (heartbeat retrying)`. It also compares the proxy's session files with this project's records, without changing either: a session whose owning host process can be proved neither alive nor dead is named, with `runfree destroy --force` as the remedy, and session files no record claims are named with `runfree up` as the remedy. |
-| `runfree resume` | Pick and resume interrupted Claude, Codex, or Pi work for the current project. |
+| `runfree resume` | Pick and resume interrupted Claude, Codex, Pi, or Antigravity CLI work for the current project. |
 | `runfree resume --list` / `--json` | Inspect the current project's bounded recovery inventory offline without contacting Docker. |
 | `runfree resume --all` | Include interrupted work from every Runfree project; composes with `--list` or `--json`. |
 | `runfree resume --agent <agent>` | Include only one agent ID such as `claude`, `codex`, or `pi`; repeat the option to select a union. |
@@ -138,7 +139,13 @@ labelled picker, each row prefixed with its project name, that never asks the
 one question. Without a TTY, or with `--list`, `runfree resume` only prints the
 inventory table. Records with no record version are listed only by `--list`.
 
-`runfree claude`, `runfree codex`, and `runfree pi` always start a fresh
+A Claude row takes its name from the conversation's own title, the one Claude
+shows in its `/resume` list. A row from an earlier day shows the date. Claude
+saves a conversation only after the first message, and `/clear` or `/resume`
+moves the tab to another conversation. A Claude row whose conversation Claude
+never saved is listed only by `--list`, and resuming it by ID is refused.
+
+`runfree claude`, `runfree codex`, `runfree pi`, and `runfree antigravity` always start a fresh
 session; resuming happens only through `runfree resume`. See [Interrupted
 Session Recovery](architecture.md#interrupted-session-recovery).
 
@@ -171,6 +178,19 @@ failed request ends unverified (1), not as success. Codex reports a reconnect
 it recovered from as an `error` event; a `turn.completed` after it still counts
 as success.
 
+**A run ends when the agent exits, not when it reports its result.** A
+background job the agent started, such as a dev server or a watcher, can keep
+the agent running after its last event. When the agent's last output closes
+its turn and the agent has not exited 30 seconds later, Runfree stops its
+container through the stop routine. The events that close a turn are Claude's
+`result`, Codex's `turn.completed` or `turn.failed`, and Pi's `agent_settled`.
+Any output in those 30 seconds restarts the wait. The run keeps the result of
+its final event: a final success exits 0. An exit status from 1 to 127 during
+the stop is still the agent's own failure. `run.json` records
+`stoppedAfterFinalEvent: true`, and the summary prints
+`note: the agent did not exit after its final result, so Runfree stopped its container`.
+`--timeout` still bounds a run that keeps writing output.
+
 | Option | Use |
 | --- | --- |
 | `--prompt-file <file>` | Required. The prompt, given to the agent as its stdin. The path is resolved from the directory you run `runfree` in, not from `--workspace`. It must be a regular file, not a symlink, and at most 1 MiB. |
@@ -187,8 +207,54 @@ keystroke from a terminal reaches the agent.
 
 A run never prompts. A step that needs an answer refuses instead (exit 65):
 new authority that `runfree policy approve` or `runfree control approve` must
-approve, a service review, and a host credential source that cannot be read
-(for example, a locked 1Password).
+approve, a service review, and a host credential source that may ask a person
+or that cannot be read.
+
+**Credential sources that may ask are refused.** A run reads only sources
+that cannot ask a person: environment variables, and `op://` references or
+`jwt` and `google-service-account` keys read through a
+[1Password connection source](#1password-connection-sources) (`--via`). It
+refuses a binding that reads 1Password through the desktop app, a signing
+key read through the app, and every command source: a timeout can end the
+wait, but it cannot stop a dialog. A host `OP_SERVICE_ACCOUNT_TOKEN` changes
+nothing; only a binding's `--via` counts.
+
+- After the run lock and the run record, and before the prompt copy, Docker,
+  or any credential read, `run` checks every binding the project's policy
+  uses (every configured binding when the policy cannot be read). It checks
+  again right after the launch selects the effective policy generation it
+  will run on, still before the prompt copy and Docker. Each binding that
+  may ask prints one refusal with the fix, and the run exits 65. When no
+  binding may ask, each check then reads the login of each connection source
+  the bindings use and checks it once with 1Password (`op whoami` with the
+  service account only). A locked login Keychain exits 65 before any
+  Keychain read, with the fix to unlock it. Another login that cannot be
+  read, or a login that 1Password refuses, exits 65 with
+  `runfree credential source login <name>`; a check that cannot finish (no
+  answer, a network failure) exits 65 with no fix.
+  With one connection source named `automation`, a binding refusal reads:
+
+  ```text
+  runfree error: run refused (65): github uses the 1Password app, which may ask
+      fix: runfree credential set-source github --from-1password op://<vault>/<item>/<field> --via automation --replace-source
+  runfree error: the headless run did not start
+  ```
+
+  With no connection source yet, the refusal first names
+  `runfree credential source 1password <connection>`; with several, it lists
+  them. A service binding's fix uses `runfree service enable`, a command
+  source also gets an `--from-env` fix, and an MCP server binding's fix is an
+  environment variable source.
+- The same rule holds inside the run for every read: startup, the warm-launch
+  fallback, signing-key reads, and the run's credential watcher. A read that
+  may ask fails before its provider starts, and the run's sync fails (65).
+  That failure is a short failure, so it never removes a value that an
+  interactive session in the same project holds. A Keychain or 1Password
+  failure after the checks is short too: the proxy keeps its value, so a
+  screen lock does not stop a run that started.
+- `runfree credential status` shows, for each configured binding, whether a
+  run can read it (`runfree run: reads without asking` or the reason it is
+  refused).
 
 **Writes that would ask are denied, not held.** A headless session has no
 approver, so the proxy denies an `ask` write at once. Interactive sessions in
@@ -222,17 +288,17 @@ until that container is gone. The next run reclaims the lock when its holder
 is dead and its container is proven gone; find the session with
 `runfree sessions` and remove it with `runfree stop`.
 
-A timeout, SIGINT, SIGTERM, a failure after the launch, and a normal end all
-take the same stop routine: revoke the session, stop its container, delete the
+A timeout, SIGINT, SIGTERM, the stop after a final event, a failure after the
+launch, and a normal end all take the same stop routine: revoke the session, stop its container, delete the
 prompt copy, finish the run record, and release the lock if the stop was
 confirmed. A second signal only shortens the container stop.
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | Success: the agent exited 0 and reported a final success. |
+| 0 | Success: the agent reported a final success, and it exited 0 or Runfree stopped it after that event. |
 | 1–63 | The agent failed (its own code; a code above 63 becomes 1), or the result is unverified (1): no final success, a lost status, an incomplete output stream, or denied writes that could not be counted. |
 | 64 | Usage error: a bad flag, agent, timeout, or prompt file. Nothing was started. |
-| 65 | Refused before the launch: an invalid project config or network policy, approval, service review, login or credential source. |
+| 65 | Refused before the launch: an invalid project config or network policy, approval, service review, login, or a credential source that may ask or cannot be read. |
 | 66 | Skipped: another run holds the project lock. |
 | 67 | Timeout or signal, whatever the agent returned. |
 | 68 | The agent succeeded, but writes were denied and `--accept-denied-writes` was not given. |
@@ -250,7 +316,8 @@ runs/<run-id>/
   stderr.log         the agent's and Runfree's stderr
   result.md          the agent's final message
   run.json           agent, agentStatus, outcome, exitCode, times, teardown,
-                     headlessDenials, uncheckedAuthority
+                     headlessDenials, uncheckedAuthority,
+                     stoppedAfterFinalEvent
 ```
 
 When the run ends, it prints the final message, any warning (for example
@@ -267,7 +334,9 @@ the next `runfree run` in the project deletes records older than 7 days.
 
 Use a launchd `LaunchAgent`, which runs in your GUI login session. cron is not
 supported: a cron job has no login keychain and no 1Password session, and it
-may not find the Docker Desktop socket. A credential source that cannot be
+may not find the Docker Desktop socket. A run reads 1Password only through a
+[connection source](#1password-connection-sources), so it never waits on a
+locked desktop app or a Touch ID prompt; a source that may ask or cannot be
 read refuses the run (65). Save this as
 `~/Library/LaunchAgents/com.example.runfree-nightly.plist`, with your own
 paths:
@@ -320,6 +389,22 @@ launchctl kickstart gui/$(id -u)/com.example.runfree-nightly
 
 Docker Desktop must be running. Give the prompt file an absolute path, because
 launchd does not start the job in your project folder.
+
+**Start nothing that the agent can change.** The agent can write the project
+folder, so a file there can be changed by one run before the next run
+starts. A scheduler runs on the host, outside the sandbox, and Runfree cannot
+check what it starts. These rules apply to every scheduler (launchd, a
+systemd timer, or a wrapper script):
+
+- Give the absolute path of the installed `runfree` binary. Do not run it
+  through a shell such as `zsh -lc`, which finds the binary on your login
+  `PATH`.
+- Set `PATH` in the job to system and package-manager folders only. Do not
+  include `.`, a relative folder, or a folder in the project.
+- Do not make the project folder the working folder of the job. Use
+  `--workspace` to select the project.
+- Keep the prompt file outside the project, or a run can change the prompt
+  of later runs.
 
 ## Network Policy
 
@@ -669,6 +754,7 @@ runfree credential source add google-service-account gsc \
   --scope https://www.googleapis.com/auth/webmasters.readonly
 runfree credential source list
 runfree credential source show github-cli
+runfree credential source show appstore --show-refs
 runfree credential source remove github-cli
 ```
 
@@ -677,6 +763,8 @@ Everything after `--` in `credential source add <name> -- <command>` is source c
 A `jwt` source signs a JWT on the host each time the credential is read. The
 proxy gets only the signed token; the private key stays in 1Password, and the
 source registry records its `op://` reference, never the key.
+`credential source show` prints `1password` for the key, and
+`--show-refs` prints the reference too.
 
 - `--alg` is required and must be `ES256`. `--private-key-from-1password`
   takes the `op://` reference of the PEM private key.
@@ -719,6 +807,114 @@ signed JWT. A service that uses one lists its setup in
 - The service account needs no Google Cloud IAM roles. Its access comes from
   the account being a user in the Google product the service calls.
 
+#### 1Password connection sources
+
+A `1password` connection source logs in to 1Password with a service account,
+so a read never asks a person: no desktop-app unlock, no Touch ID, no
+approval dialog. A [headless run](#headless-runs) reads 1Password only
+through a connection. Connection sources need macOS: the login lives in the
+macOS login Keychain, and every other platform refuses them.
+
+```bash
+runfree credential source 1password automation
+pbpaste | runfree credential source 1password automation --token-stdin
+runfree credential source show automation
+runfree credential source check automation
+runfree credential source login automation
+runfree credential source remove automation
+```
+
+- `credential source 1password <name>` asks for the service account token
+  with hidden input, or reads it from stdin with `--token-stdin`. Without a
+  terminal and without `--token-stdin`, it refuses. The token is never a
+  command-line argument.
+- It checks the token with 1Password before it saves anything: the login
+  must be a service account, and it must read at least one vault. It prints
+  the vaults the account can read.
+- The token goes into the macOS login Keychain as a generic password with
+  service `runfree.credential-source` and the source name as its account.
+  The item trusts `/usr/bin/security`, so reads never ask; any process that
+  runs as your macOS user can read the token with `security` without a
+  prompt. The source registry records only that item name, never the token.
+- On each read, Runfree reads the token from the Keychain and gives it only
+  to the `op` process, as `OP_SERVICE_ACCOUNT_TOKEN`, with biometric
+  unlock, desktop-app settings, and the `op` cache turned off
+  (`OP_BIOMETRIC_UNLOCK_ENABLED`, `OP_LOAD_DESKTOP_APP_SETTINGS`, and
+  `OP_CACHE` set to `false`). Without them, `op` started by launchd makes
+  macOS ask for access to another app's data at every start. That process gets only `PATH`, `HOME`, `USER`,
+  and `LOGNAME` from the host, with project paths and `node_modules/.bin`
+  entries removed, and no other `OP_*` variable. It runs in Runfree's host
+  config directory, not in the project. The token never reaches the
+  project, the agent, the proxy, a log, a message, or a run record.
+- A service account reads only the vaults it was granted. It cannot read a
+  personal vault such as Private, so put the items a run needs in a shared
+  vault and grant the service account that vault.
+- An existing name is refused. `credential source login <name>` replaces
+  the stored token. It checks the new token with 1Password first, so a
+  rejected token leaves the old login in place. Then it deletes the old
+  Keychain item and adds a new one with the same name and the same trust in
+  `/usr/bin/security`. It does not update the item in place: an update that
+  sets which apps the item trusts makes macOS ask "security wants to change
+  access permissions". If the Keychain refuses the delete, nothing changes.
+  If the add fails after the delete, the source has no login: the message
+  says so, and `runfree credential source login <name>` again restores it.
+  The source and its bindings stay in place. Bindings that read through the
+  source keep working with the new login.
+- `credential source 1password <name>` also deletes a Keychain item left
+  with that name (for example, from a save that stopped before the registry
+  write), then adds the new one.
+- `credential source check <name>` reads the stored login and asks
+  1Password which vaults it can read. It prints the fix
+  (`runfree credential source login <name>`) when the login is missing,
+  unreadable, or refused. It applies only to connection sources.
+- `credential source remove <name>` refuses while a binding uses the
+  source. It deletes the Keychain item first, then the registry entry. If
+  the Keychain refuses the delete, nothing is removed; a rerun finishes a
+  remove that stopped between the two steps.
+- The setup commands (`credential source 1password`, `login`, `check`, and
+  `remove`) never stop a `security` call: they wait until it exits, also
+  without a terminal. A `security` call can wait on a macOS dialog, and
+  stopping it while the dialog is open can leave macOS asking for the login
+  Keychain in every app. A setup command that waits on a dialog no person
+  sees waits until you stop it. Credential syncs and runs never show a
+  dialog, and they stop a Keychain read after at most 10 seconds.
+- Before each `security` call on a connection login, Runfree checks whether
+  the default keychain (normally the login Keychain) is locked. The check
+  reads the keychain status with `SecKeychainGetStatus` through
+  `/usr/bin/osascript` and never shows a dialog. When the Keychain is
+  locked, Runfree does not start `security`: a read fails as a locked
+  Keychain, and `credential source login` and `credential source remove`
+  refuse and change nothing. The fix is to unlock the Mac's login Keychain
+  (log in to the Mac). When the check cannot tell, Runfree runs `security`.
+  A `security` call on a locked Keychain can show an unlock dialog while the
+  screen is unlocked, and stopping that call can leave macOS asking for the
+  Keychain password again and again. For a sync or a run read, the check
+  prevents that, except when the Keychain locks between the check and the
+  read or the check cannot tell.
+- A missing Keychain item or a revoked token is a definitive failure, so the
+  proxy drops the value. A locked Keychain or a Keychain that does not answer
+  is a short failure, so the proxy keeps the last good value.
+
+A connection source is not a value. Bind an `op://` reference, or a `jwt` or
+`google-service-account` source, and name the connection with `--via`:
+
+```bash
+runfree credential set-source github --from-1password op://Automation/github/token --via automation --replace-source
+runfree credential set-source appstore --from-source appstore-jwt --via automation --replace-source
+```
+
+A `--via` on a `jwt` or `google-service-account` binding reads that source's
+1Password key through the connection, so the key must be in a vault the
+connection can read. The binding saves the connection's name, and a
+`credential source login` rotation does not change the binding. A
+`--from-1password` reference is read once through the connection before the
+binding is saved. `--via` is refused before any read or write when:
+
+- the source is `--from-env` or `--from-stdin`, or no source is given;
+- the `--from-source` source is a command source, or is itself a connection;
+- the named connection does not exist or is not a `1password` connection
+  source.
+
 ### Credential policy and destinations
 
 Allow the destination host explicitly, then configure where the proxy may inject the credential. The persisted policy retains the `tokens` field name for compatibility.
@@ -732,6 +928,7 @@ runfree credential set-source github --from-1password op://vault/item/token
 runfree credential clear-source github
 runfree credential remove github
 runfree credential status
+runfree credential status --show-refs
 runfree credential sync
 runfree credential sync --watch
 ```
@@ -745,6 +942,32 @@ Useful options:
 | `--path-prefix /path/` | credential destination | Inject only for matching request paths. |
 | `--refresh-every 15m` | `credential set-source`, `credential add` | Re-resolve source on an interval. |
 | `--from-env`, `--from-1password`, `--from-source`, `--from-stdin` | credential source binding | Choose one credential source. |
+| `--show-refs` | `credential status`, `credential source show` | Also print each `op://` reference. Without it, a 1Password binding or key prints only `1password`. Control characters in a reference print as `?`. |
+| `--via <connection>` | `credential add`, `credential set-source` | Read the `--from-1password` reference, or the `--from-source` signing key, through a [1Password connection source](#1password-connection-sources). |
+
+`credential status` prints a `last sync:` line for each credential:
+
+| Line | Meaning |
+| --- | --- |
+| `ok (...) at <time>` | The last read succeeded and the proxy got the value. |
+| `failed (...) at <time>` | The last read failed. |
+| `stale (<reason>) — proxy holds the value resolved at <time>` | A short source failure. The proxy keeps the last good value and reads again at the next launch or when the refresh interval falls due. |
+| `stale (refresh refused: <cause>) — last value resolved at <time>; the proxy may no longer hold it` | A refresh was due, but the host refused to write to the proxy, for example because the running runtime cannot be checked. Run the command that `<cause>` names, or `runfree up`. |
+| `never` | No sync has run. |
+
+For a `jwt` or `google-service-account` source, `held value: expired at
+<time>` follows when the last signed value is past its TTL.
+`credential sync --watch` logs a refusal once when its reason changes and once
+when it clears, not on every retry. The watcher that a session starts also
+logs one line when it starts and one when it stops, with the reason it
+stopped. Apart from those two lines, it logs only problems.
+
+The watcher that an interactive session starts reads 1Password through the
+desktop app in the session's terminal. 1Password ties an app approval to the
+terminal, so these reads use the approval you gave at launch. 1Password asks
+again only after its own limits: 10 minutes without a read, or 12 hours. The
+watcher starts every other source without the terminal, so no source can
+prompt in the agent's screen.
 
 The CLI selects a destination by host and header only. When a credential
 already has a destination on that host and header with a different scope
@@ -763,8 +986,8 @@ providers. An entry records its definition digest, revision, selection, and
 resolved hosts/request/token/OAuth semantics in `.runfree/network-policy.json`;
 network authority is not stored in `runfree.json`. Built-in agent launches
 review their required credentialless operational service before starting:
-`agent-claude` and `agent-codex` cover native login/model traffic; `agent-pi`
-covers read-only model-catalog access. These are separate from credential-bearing
+`agent-claude`, `agent-codex`, and `agent-antigravity` cover native
+login/model traffic; `agent-pi` covers read-only model-catalog access. These are separate from credential-bearing
 API-key services. Pi model-provider access remains explicit. Non-interactive
 launches refuse a missing operational service and name the
 `runfree service enable <id>` command to run first.
@@ -781,6 +1004,7 @@ runfree service enable apple-ads --from-source apple-ads-jwt --param client-id=S
 runfree service explain agent-codex
 runfree service explain agent-claude
 runfree service explain agent-pi
+runfree service explain agent-antigravity
 runfree service disable github
 runfree service explain github
 runfree service diff
@@ -804,6 +1028,7 @@ Important enable options:
 | Option | Use |
 | --- | --- |
 | `--from-env`, `--from-1password`, `--from-1password-item`, `--from-source`, `--from-stdin` | Bind a credential-bearing service to a host-owned source. |
+| `--via <connection>` | Read the `--from-1password` reference, every `--from-1password-item` field, or the `--from-source` signing key through a [1Password connection source](#1password-connection-sources). Each binding the enable writes saves the connection. |
 | `--param <key>=<value>` | Supply a declared non-secret service parameter (an OAuth client id, an account or team id); repeatable. `service explain <id>` lists a service's parameters. When the flag is absent, the host env var named by the parameter is used, then the value recorded by an earlier enable, then a prompt on a TTY; a `--from-1password-item` enable reads the item field of the same name. A missing or malformed parameter refuses the enable before anything is written. |
 | `--replace-source` | Replace an existing source binding. |
 | `--skip-broad` | Enable without broad multi-tenant hosts. |
@@ -1135,6 +1360,7 @@ set to `deny` stays denied. The rules are in [security-rules.md](security-rules.
 | `--no-discover` | Make no network call. Use only `--oauth-host` hosts. |
 | `--login` | Run the OAuth login (`runfree mcp auth`) after enabling. It starts an agent session and needs a terminal. Without it, `enable` prints the login command. |
 | `--from-env`, `--from-1password`, `--from-source`, `--from-stdin` | Bind a project entry's static header to a host-owned credential source. Choose one. |
+| `--via <connection>` | Read the `--from-1password` reference, or the `--from-source` signing key, through a [1Password connection source](#1password-connection-sources). |
 | `--replace-source` | Replace an existing credential source for this server. |
 
 Discovery needs a terminal. Without one, `mcp enable` refuses before any DNS
@@ -1431,7 +1657,7 @@ that project:
 
 ```bash
 runfree resources        # what exists for this project
-runfree destroy          # stop services, remove volumes, local images, orphans
+runfree destroy          # stop services, remove volumes, project images, orphans
 runfree destroy --force  # also ends live sessions and removes unclaimed residue
 ```
 

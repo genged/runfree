@@ -28,9 +28,8 @@ import {
   tryAcquireProjectLifecycleLock,
   type ProjectLifecycleLock,
 } from "../../packages/cli/src/runtime/sessions.ts";
-import { runtimeValidationMarkerStatus } from "../../packages/cli/src/runtime/state.ts";
 import type { RuntimeIO } from "../../packages/cli/src/runtime/types.ts";
-import { createMatrixRuntimeIO } from "./session-admission-matrix-io.ts";
+import { createMatrixRuntimeIO, readRuntimeValidationMarkerForRunner } from "./session-admission-matrix-io.ts";
 import { renderFailure } from "./session-admission-failure.ts";
 
 const WORKER_NONCE_ENV = "RUNFREE_SESSION_ADMISSION_MATRIX_WORKER_NONCE";
@@ -264,7 +263,8 @@ function captureDockerValue(io: RuntimeIO, args: readonly string[], label: strin
  * operating system (`docker info`). Either field containing "docker desktop"
  * is docker-desktop, and wins: Desktop's server also calls itself "Docker
  * Engine - Community". Otherwise a platform name containing "docker engine" is
- * docker-engine. Any other pair (e.g. OrbStack's) is unclassified, so no
+ * docker-engine, and so is an empty one: distribution builds such as Ubuntu's
+ * `docker.io` are native Engine but leave the platform name unset. Any other pair (e.g. OrbStack's) is unclassified, so no
  * claimed label is satisfied by it. Nothing here checks where the daemon runs.
  */
 function classifySessionAdmissionMatrixBackend(
@@ -528,7 +528,7 @@ async function runWorker(options: SessionAdmissionMatrixOptions): Promise<Sessio
     const activePlan = activeRuntimePlanFromContext(generatedContext);
     const activeContext = runtimeContextFromActivePlan(activePlan);
     const contract = createRuntimeSecurityContract(activePlan);
-    const validation = runtimeValidationMarkerStatus(activeContext, io, {
+    const validation = readRuntimeValidationMarkerForRunner(activeContext, io, {
       contractHash: contract.contractHash,
     });
     if (!validation.proof || validation.issue) {

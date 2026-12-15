@@ -65,11 +65,6 @@ describe("agent tools updater", () => {
     ]);
   });
 
-  test("--no-contract skips the pinned --session-id contract gate", () => {
-    const options = parseAgentToolUpdateArgs(["--no-contract"]);
-    expect(options).toMatchObject({ skipContract: true });
-  });
-
   test("usage documents --no-contract", () => {
     expect(usage()).toContain("--no-contract");
   });

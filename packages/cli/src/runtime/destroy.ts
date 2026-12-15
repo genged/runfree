@@ -46,8 +46,8 @@ import {
 } from "./container-inventory.ts";
 import { dockerClientEnvOptions, filterValues, type RuntimeDocker } from "./docker.ts";
 import { createDockerClient, type DockerClient } from "./docker-client.ts";
-import { removeHelperState } from "./ephemeral-helper-residue.ts";
-import { removeProjectAgentImages } from "./images.ts";
+import { removeHelperState, sweepProjectHelpers } from "./ephemeral-helper-residue.ts";
+import { managedProjectAgentImageIds } from "./images.ts";
 import {
   enumerateSessionContainerRecordsV2,
   listIllegibleSessionContainerRegistryAsidesV2,
@@ -219,9 +219,9 @@ function composeResourcesPresent(input: FencedProjectDestroyInput, composeProjec
     () => client.listContainers({ all: true, quiet: true, filters }),
     () => client.listObjects("network", { quiet: true, filters }),
     () => client.listObjects("volume", { quiet: true, filters }),
-    // Compose labels the images it builds; `down --rmi local` is the only
-    // remover for those, so image-only residue still needs the teardown.
-    () => client.listObjects("image", { quiet: true, filters }),
+    // No image listing: the Compose file has never had a `build:` service, so
+    // Compose has never created an image to leave behind, and a label-filtered
+    // image listing makes the daemon open every image on the host.
   ];
   for (const listing of listings) {
     const listed = listing();
@@ -299,7 +299,9 @@ function runningUnclaimedProjectContainers(
  * generation is in neither set and may still hold consumer authority.
  * Stopping is deliberately the only action taken from this label scan: a
  * label never authorizes removal (that stays record-bound, or behind the
- * explicit --force residue pass), but a stopped container holds no live
+ * explicit --force residue pass; the one exception is the ephemeral-helper
+ * sweep, which needs the project id and the helper role together and runs
+ * under the lock that every helper run holds), but a stopped container holds no live
  * authority while addresses are freed. Plain destroy only reaches this after
  * refusing on running unclaimed containers, so without --force this stops
  * nothing that a record or Compose does not claim.
@@ -677,6 +679,37 @@ function removeForcedLifecycleState(
  * `destroy --force` remains the explicit remedy for evidence Runfree cannot
  * bind to an exact record.
  */
+/**
+ * The project's own agent images, removed as destroy's last effect.
+ *
+ * The project image is built outside Compose under an explicit tag, so the
+ * Compose teardown never removes it; without this step every destroyed
+ * project left one image behind, and the next image listing on the host paid
+ * for all of them. It runs only after every container this project owned is
+ * gone and its records are deleted: an image is garbage, never authority, so
+ * nothing above waits on it, and discovery never relies on those records
+ * (`managedProjectAgentImageIds` asks the daemon by name and authorizes by an
+ * exact label re-inspection).
+ *
+ * Removal is by exact image id and never forced, so Docker itself refuses an
+ * image a container still uses or a user gave another tag. A refusal or a
+ * failed discovery keeps the image, warns, and leaves the exit status alone:
+ * `runfree destroy` on the destroyed project retries the same step.
+ */
+function removeProjectAgentImages(input: FencedProjectDestroyInput): void {
+  let ids: string[];
+  try {
+    ids = managedProjectAgentImageIds(input.context, input.io, projectHash(input.context.projectRoot));
+  } catch (error) {
+    warn(`project agent images were kept because they could not be identified exactly: ${error instanceof Error ? error.message : String(error)}; re-run \`${remedy.destroy()}\``);
+    return;
+  }
+  if (ids.length === 0) return;
+  if (input.docker.removeImages(ids) !== 0) {
+    warn(`Docker kept ${ids.length === 1 ? "a project agent image" : `${ids.length} project agent images`} (still in use or tagged elsewhere); re-run \`${remedy.destroy()}\` once nothing uses ${ids.length === 1 ? "it" : "them"}`);
+  }
+}
+
 export function runFencedProjectRebuildTeardown(input: FencedProjectRebuildTeardownInput): number {
   const teardownInput: FencedProjectDestroyInput = Object.freeze({
     ...input,
@@ -950,6 +983,25 @@ export function runFencedProjectDestroy(input: FencedProjectDestroyInput): numbe
   ).values()];
   const project = docker.projectForWorkspace();
   const journalContainerIds = journals ? lifecycleJournalContainerIds(journals) : Object.freeze([]);
+  // Helpers run only under the lifecycle lock, which destroy holds, so any
+  // project helper Docker shows is residue with its own reclaimer: removed
+  // here even by a plain destroy, before the unclaimed-container refusal
+  // (an orphaned client may have started one) and before Compose (a leftover
+  // deny probe on the internal network would block network removal). An
+  // unconfirmed sweep is reported; what it left is then handled as residue.
+  try {
+    sweepProjectHelpers({
+      lifecycleLock: input.lifecycleLock,
+      containmentIO: input.io,
+      stateDir,
+      dockerEnv: dockerClientEnvOptions(context).env,
+    }, expectedProject.projectId);
+  } catch (error) {
+    // A lost lock is not an unconfirmed sweep: nothing after it may run.
+    input.lifecycleLock.assertHeld();
+    console.error(error instanceof Error ? error.message : String(error));
+  }
+
   if (!input.force) {
     // A running container that neither a record nor Compose claims may be a
     // live session whose record was lost. Plain destroy promises to only
@@ -1079,26 +1131,6 @@ export function runFencedProjectDestroy(input: FencedProjectDestroyInput): numbe
     return composeStatus;
   }
 
-  // The project-agent images Runfree built for this project. Compose never
-  // owned them (session containers are not Compose services), so they go
-  // here, by exact project label, once nothing that could use them is left:
-  // every recorded session container and the Compose project are gone, and
-  // no unclaimed residue remains. Residue keeps them for the re-run that
-  // clears it. A failure does not stop the teardown: the re-run finds the
-  // images by label, not from the records, and `--force` must still clear
-  // the recovery state below. Destroy then exits 1.
-  let imagesKept = false;
-  if (residue.length === 0) {
-    try {
-      const removed = removeProjectAgentImages(context, docker, input.io, expectedProject.projectId);
-      if (removed > 0) console.log(`removed ${removed} project agent image(s)`);
-    } catch (error) {
-      imagesKept = true;
-      const detail = error instanceof Error ? error.message : String(error);
-      console.error(`destroy kept this project's agent images (${detail}); make sure Docker is running, then re-run \`${remedy.destroy()}\``);
-    }
-  }
-
   // Records last, only after revocation, session removal, and Compose teardown
   // all succeeded. Residue never blocks this: the records claim none of it,
   // and deleting the registry before the effects it authorizes is the one
@@ -1134,8 +1166,8 @@ export function runFencedProjectDestroy(input: FencedProjectDestroyInput): numbe
   // CLI died. Reaching here, every project-labelled container is gone, helpers
   // included, so there is nothing left to sweep.
   removeHelperState(stateDir);
+  removeProjectAgentImages(input);
 
-  if (imagesKept) return 1;
   console.log("destroyed");
   return 0;
 }

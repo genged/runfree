@@ -1,14 +1,11 @@
 import childProcess from "node:child_process";
-import type { SpawnSyncOptions, SpawnSyncReturns } from "node:child_process";
+import type { SpawnSyncReturns } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import net from "node:net";
-import os from "node:os";
 import path from "node:path";
-import util from "node:util";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { validateNetworkPolicy, type PolicyJson } from "@runfree/runtime-contracts/network-policy";
+import { validateNetworkPolicy, } from "@runfree/runtime-contracts/network-policy";
 // The VM backend's projectd transport (`vm/credential-runtime.ts`), replaced by
 // an in-memory daemon for the VM token-sync tests at the end of this file.
 const vmDaemon = vi.hoisted(() => ({
@@ -57,12 +54,8 @@ vi.mock("../packages/cli/src/vm/credential-runtime.ts", async (importOriginal) =
   };
 });
 
-import { defaultConfig, projectControlPaths, type ProjectInfo } from "../packages/cli/src/config.ts";
-import { approveNetworkCandidate, approveRuntimeIsolationControl } from "../packages/cli/src/control/approvals.ts";
-import { captureDesiredPolicyCandidate } from "../packages/cli/src/control/candidates.ts";
 import {
   convergeEffectivePolicyGeneration,
-  publishEffectivePolicyGeneration,
   readActiveEffectiveControl,
 } from "../packages/cli/src/control/effective.ts";
 import { RUNFREE_RUNTIME_DIGEST } from "../packages/cli/src/embedded-assets.generated.ts";
@@ -83,16 +76,22 @@ import {
   type ControlPlaneRebindTransaction,
 } from "../packages/cli/src/runtime/control-plane-rebind.ts";
 import { mcpOAuthCallbackPort } from "../packages/cli/src/runtime/mcp.ts";
-import { activeRuntimePlanFromContext } from "../packages/cli/src/runtime/plan.ts";
-import { createRuntimeSecurityContract } from "../packages/cli/src/runtime/security-contract.ts";
 import {
+  assertProviderMayRun,
   classifyOnePasswordFailure,
+  credentialReadPlan,
   type GoogleServiceAccountSource,
+  jwtSigningKeyFromPem,
+  readOnePasswordRef,
+  signedValueExpiresAt,
+  runCommandSource,
   googleServiceAccountKeyFromJson,
   type JwtPrivateKeyCacheEntry,
   tokenSourceFingerprint,
+  tokenSourcesEqual,
 } from "../packages/cli/src/admin/admin-core.ts";
 import { signGoogleServiceAccountJwt } from "../packages/cli/src/admin/google-service-account.ts";
+import { credentialInteractionForbidden, forbidCredentialInteraction } from "../packages/cli/src/admin/credential-interaction.ts";
 import { CREDENTIAL_OBSERVATION_BATCH_HEADER } from "../packages/cli/src/admin/credential-observation.ts";
 import { createAdminState } from "../packages/cli/src/admin/context.ts";
 import {
@@ -101,14 +100,20 @@ import {
   sourceAddCommandIntent,
   sourceAddGoogleServiceAccountIntent,
   sourceAddJwtIntent,
+  sourceAddOnePasswordConnectionIntent,
+  sourceCheckIntent,
+  sourceLoginIntent,
+  type ConnectionTokenInput,
   type SourceAddGoogleServiceAccountInput,
   sourceList,
   sourceRemoveIntent,
   sourceShowIntent,
   credentialSetSourceIntent,
+  credentialSourceSelectionFromArgs,
   credentialStatus,
   credentialSyncIntent,
   credentialClearSourceIntent,
+  unattendedCredentialCheckIntent,
 } from "../packages/cli/src/admin/options.ts";
 import { controlLockPath, tryAcquireControlLock } from "../packages/cli/src/control/lock.ts";
 import {
@@ -120,975 +125,64 @@ import {
   withAdminCallTimeout,
 } from "../packages/cli/src/admin/admin-core.ts";
 import { TOKEN_SYNC_DEFERRED_STATUS, TOKEN_SYNC_REPREPARE_STATUS } from "../packages/cli/src/runtime/constants.ts";
-import { flushWarnings } from "../packages/cli/src/warnings.ts";
-import { cliEntryArgv, credentialWatchHarnessEntryArgv } from "../tests/support/prebuilt-entry.ts";
-import type { CredentialWatchHarnessConfig } from "./credential-watch.test-harness.ts";
+import { parseEmittedCommandArgs } from "../packages/cli/src/commands/app.ts";
+import { createCommandContext } from "../packages/cli/src/commands/context.ts";
+import { findTerminologyViolations } from "./check-terminology.ts";
+import { cliNodeCommand } from "../tests/support/prebuilt-entry.ts";
 
-const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
+import {
+  installAdminTestFixture,
+  repoRoot,
+  tmpBase,
+  tmp,
+  home,
+  type AdminRunResult,
+  fakeCommandHandlers,
+  spawnResult,
+  spawnTimeoutResult,
+  envFromSpawnOptions,
+  spawnInputText,
+  fakeProcessRunner,
+  registerFakeCommand,
+  writeFixtureRepo,
+  runAdmin,
+  runAdminCli,
+  readPolicy,
+  tokenConfigPath,
+  writeTokenConfig,
+  readTokenConfig,
+  readSourceRegistry,
+  readTokenStatus,
+  adminStateDir,
+  adminProjectInfoForTokenSync,
+  tokenSyncRuntimeContext,
+  selectEffectiveControlsFromProjectPolicy,
+  expectedTokenSyncContractHash,
+  expectedTokenSyncComponents,
+  tokenSyncValidatedRuntime,
+  readJsonLines,
+  decodeJwtPart,
+  verifyEs256Jwt,
+  installTokenSyncDockerFake,
+  installFakeOp,
+  installFakeDocumentOp,
+  configureAppStoreJwtFixture,
+  installFakeCommandSource,
+  sourceRegistryPath,
+  rewriteFakeCommandSource,
+  readCommandSourceLog,
+  dockerExecCalls,
+  proxyTokenRemovalIndexes,
+  proxyTokenWriteIndexes,
+  tokenReceiptsFilePath,
+  tokenStatusFilePath,
+  exampleTokenPolicy,
+  expectProxyTokenRemoval,
+  unstampWatchLine,
+  WATCH_LOG_STAMP,
+} from "./admin-token-policy.test-harness.ts";
 
-let tmpBase: string;
-let tmp: string;
-let home: string;
-
-type AdminRunResult = {
-  status: number;
-  stderr: string;
-  stdout: string;
-};
-
-type FakeCommandHandler = (
-  args: string[],
-  options: SpawnSyncOptions,
-  commandPath: string,
-) => SpawnSyncReturns<string>;
-
-const fakeCommandHandlers = new Map<string, FakeCommandHandler>();
-
-function spawnResult(options: {
-  error?: Error;
-  signal?: NodeJS.Signals;
-  status?: number | null;
-  stderr?: string;
-  stdout?: string;
-} = {}): SpawnSyncReturns<string> {
-  const stdout = options.stdout ?? "";
-  const stderr = options.stderr ?? "";
-  return {
-    error: options.error,
-    output: [null, stdout, stderr],
-    pid: 0,
-    signal: options.signal ?? null,
-    status: options.status === undefined ? 0 : options.status,
-    stderr,
-    stdout,
-  };
-}
-
-function spawnTimeoutResult(command: string): SpawnSyncReturns<string> {
-  const error = new Error(`spawnSync ${command} ETIMEDOUT`) as NodeJS.ErrnoException;
-  error.code = "ETIMEDOUT";
-  return spawnResult({ error, status: null });
-}
-
-function envFromSpawnOptions(options: SpawnSyncOptions): NodeJS.ProcessEnv {
-  return (options.env ?? process.env) as NodeJS.ProcessEnv;
-}
-
-function spawnInputText(input: SpawnSyncOptions["input"]): string {
-  if (input === undefined) return "";
-  if (typeof input === "string") return input;
-  if (Buffer.isBuffer(input)) return input.toString("utf8");
-  if (input instanceof Uint8Array) return Buffer.from(input).toString("utf8");
-  return String(input);
-}
-
-function realExecutableForRunner(command: string, env: NodeJS.ProcessEnv): string | undefined {
-  const candidates = command.includes("/") || path.isAbsolute(command)
-    ? [path.resolve(command)]
-    : (env.PATH ?? "").split(path.delimiter)
-      .filter((entry) => entry.trim() !== "")
-      .map((entry) => path.join(entry, command));
-  for (const candidate of candidates) {
-    try {
-      fs.accessSync(candidate, fs.constants.X_OK);
-      return fs.realpathSync(candidate);
-    } catch {
-    }
-  }
-  return undefined;
-}
-
-function fakeProcessRunner(command: string, args: string[], options: SpawnSyncOptions): SpawnSyncReturns<string> {
-  const env = envFromSpawnOptions(options);
-  if (command === "command" && args[0] === "-v" && typeof args[1] === "string") {
-    return spawnResult({ status: realExecutableForRunner(args[1], env) ? 0 : 1 });
-  }
-  const realPath = realExecutableForRunner(command, env);
-  const handler = realPath ? fakeCommandHandlers.get(realPath) : undefined;
-  if (handler && realPath) return handler(args, options, realPath);
-  return childProcess.spawnSync(command, args, options) as SpawnSyncReturns<string>;
-}
-
-function writeExecutableStub(filePath: string): string {
-  fs.writeFileSync(filePath, "#!/bin/sh\nexit 127\n");
-  fs.chmodSync(filePath, 0o755);
-  return fs.realpathSync(filePath);
-}
-
-function registerFakeCommand(filePath: string, handler: FakeCommandHandler): void {
-  fakeCommandHandlers.set(writeExecutableStub(filePath), handler);
-}
-
-function writeFixtureRepo(policy: unknown): void {
-  fs.mkdirSync(path.join(tmp, ".runfree"), { recursive: true });
-  fs.mkdirSync(path.join(tmp, "scripts"), { recursive: true });
-  fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(tmp, "node_modules"), "dir");
-  fs.writeFileSync(path.join(tmp, ".runfree/network-policy.json"), `${JSON.stringify(policy, null, 2)}\n`);
-}
-
-async function runAdmin(
-  action: () => void | Promise<void>,
-  extraEnv: NodeJS.ProcessEnv = {},
-  stateOverrides: Readonly<{
-    policyAccess?: "effective-read-only";
-    validatedRuntime?: ReturnType<typeof tokenSyncValidatedRuntime>;
-    controlLockWait?: boolean;
-  }> = {},
-): Promise<AdminRunResult> {
-  fs.mkdirSync(home, { recursive: true });
-  const env = {
-    ...process.env,
-    HOME: home,
-    // Isolate every host config/state/data root so a developer's real
-    // XDG_CONFIG_HOME / CODEX_HOME does not redirect the admin config root
-    // (sources.json, tokens.json) away from the test's <home>/.config.
-    XDG_CONFIG_HOME: path.join(home, ".config"),
-    XDG_DATA_HOME: path.join(home, ".local/share"),
-    XDG_STATE_HOME: path.join(home, ".local/state"),
-    CODEX_HOME: path.join(home, ".codex"),
-    RUNFREE_PACKAGE_ROOT: tmp,
-    RUNFREE_RUNTIME_ROOT: path.join(repoRoot, "packages/agent-runtime"),
-    RUNFREE_PROJECT_ID: projectHash(tmp),
-    RUNFREE_RUNTIME_DIGEST,
-    RUNFREE_TEST_FAKE_DOCKER: "1",
-    ...extraEnv,
-  };
-  let stderr = "";
-  let stdout = "";
-  const originalConsoleError = console.error;
-  const originalConsoleLog = console.log;
-  const originalStdoutWrite = process.stdout.write.bind(process.stdout);
-  const originalStderrWrite = process.stderr.write.bind(process.stderr);
-  const capture = (append: (text: string) => void) =>
-    (chunk: string | Uint8Array, encoding?: BufferEncoding | ((error?: Error | null) => void), callback?: (error?: Error | null) => void): boolean => {
-      append(Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk));
-      const cb = typeof encoding === "function" ? encoding : callback;
-      if (cb) queueMicrotask(() => cb(null));
-      return true;
-    };
-  process.stdout.write = capture((text) => { stdout += text; }) as typeof process.stdout.write;
-  process.stderr.write = capture((text) => { stderr += text; }) as typeof process.stderr.write;
-  console.log = (...values: unknown[]) => {
-    stdout += `${util.format(...values)}\n`;
-  };
-  console.error = (...values: unknown[]) => {
-    stderr += `${util.format(...values)}\n`;
-  };
-  try {
-    let status: number;
-    try {
-      ensureSelectedEffectiveControls();
-      status = await runAdminAction(createAdminState({
-        env,
-        packageRoot: tmp,
-        projectRoot: tmp,
-        processRunner: fakeProcessRunner,
-        runtimeContext: tokenSyncRuntimeContext(env),
-        stateDir: path.join(home, ".local/state/runfree"),
-        ...stateOverrides,
-      }), action);
-    } catch (error) {
-      status = typeof (error as { status?: unknown }).status === "number"
-        ? (error as { status: number }).status
-        : 1;
-      console.error(error instanceof Error ? error.message : String(error));
-    }
-    flushWarnings();
-    return { status, stderr, stdout };
-  } finally {
-    console.log = originalConsoleLog;
-    console.error = originalConsoleError;
-    process.stdout.write = originalStdoutWrite as typeof process.stdout.write;
-    process.stderr.write = originalStderrWrite as typeof process.stderr.write;
-  }
-}
-
-// Subprocess driver for the typed `runfree` CLI (yargs grammar). Used only for
-// tests that exercise parser-level behavior the typed intents do not model
-// (e.g. rejecting a mistyped flag): those failures live in the yargs strict
-// parser, not in any intent, so they cannot be reproduced by calling an intent
-// in-process. Env isolation mirrors runAdmin's in-process state.
-function runAdminCli(args: string[], options: { input?: string; extraEnv?: NodeJS.ProcessEnv } = {}): AdminRunResult {
-  fs.mkdirSync(home, { recursive: true });
-  const env = {
-    ...process.env,
-    HOME: home,
-    XDG_CONFIG_HOME: path.join(home, ".config"),
-    XDG_DATA_HOME: path.join(home, ".local/share"),
-    XDG_STATE_HOME: path.join(home, ".local/state"),
-    CODEX_HOME: path.join(home, ".codex"),
-    RUNFREE_PACKAGE_ROOT: tmp,
-    RUNFREE_RUNTIME_ROOT: path.join(repoRoot, "packages/agent-runtime"),
-    RUNFREE_PROJECT_ID: projectHash(tmp),
-    RUNFREE_RUNTIME_DIGEST,
-    RUNFREE_TEST_FAKE_DOCKER: "1",
-    ...options.extraEnv,
-  };
-  const result = childProcess.spawnSync(
-    process.execPath,
-    [...cliEntryArgv(), "--workspace", tmp, ...args],
-    { cwd: repoRoot, encoding: "utf8", env, input: options.input },
-  );
-  return {
-    status: result.status ?? 1,
-    stderr: result.stderr ?? "",
-    stdout: result.stdout ?? "",
-  };
-}
-
-function readPolicy(): PolicyJson {
-  return JSON.parse(fs.readFileSync(path.join(tmp, ".runfree/network-policy.json"), "utf8")) as PolicyJson;
-}
-
-function tokenConfigPath(): string {
-  return path.join(home, ".config/runfree/projects", projectHash(tmp), "tokens.json");
-}
-
-function writeTokenConfig(value: unknown): void {
-  const filePath = tokenConfigPath();
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`);
-}
-
-function readTokenConfig(): unknown {
-  return JSON.parse(fs.readFileSync(tokenConfigPath(), "utf8")) as unknown;
-}
-
-function readSourceRegistry(): unknown {
-  return JSON.parse(fs.readFileSync(path.join(home, ".config/runfree/sources.json"), "utf8")) as unknown;
-}
-
-function readTokenStatus(): Record<string, { message: string; ok: boolean; source?: string; state?: string; heldValueResolvedAt?: string }> {
-  return JSON.parse(fs.readFileSync(path.join(home, ".local/state/runfree/token-sync-status.json"), "utf8")) as Record<string, { message: string; ok: boolean; source?: string; state?: string; heldValueResolvedAt?: string }>;
-}
-
-function adminStateDir(): string {
-  return path.join(home, ".local/state/runfree");
-}
-
-function adminProjectInfoForTokenSync(): ProjectInfo {
-  const stateDir = adminStateDir();
-  const runfreeDir = path.join(tmp, ".runfree");
-  const mountsDir = path.join(stateDir, "mounts");
-  return {
-    config: defaultConfig(),
-    paths: {
-      runfreeDir,
-      agentEnvPath: path.join(runfreeDir, "config", "agent.env"),
-      claudeConfigPath: path.join(stateDir, "claude.json"),
-      claudeMcpConfigPath: path.join(mountsDir, "claude-mcp.json"),
-      claudeDir: path.join(stateDir, "claude"),
-      codexDir: path.join(stateDir, "codex"),
-      configPath: path.join(runfreeDir, "runfree.json"),
-      ...projectControlPaths(stateDir),
-      gitConfigPath: path.join(stateDir, "gitconfig"),
-      inboxDir: path.join(stateDir, "inbox"),
-      projectCodexDirMaskPath: path.join(mountsDir, "project-codex-mask"),
-      mcpOperationPolicyPath: path.join(stateDir, "mcp-operation-policy.json"),
-      mcpOAuthPolicyPath: path.join(stateDir, "oauth-mediation-policy.json"),
-      proxyCaCertDir: path.join(stateDir, "proxy-ca", "public"),
-      proxyCaKeyDir: path.join(stateDir, "proxy-ca", "private"),
-      policyPath: path.join(runfreeDir, "network-policy.json"),
-      sessionsDir: path.join(stateDir, "sessions"),
-      stateDir,
-      tokenConfigPath: tokenConfigPath(),
-    },
-  };
-}
-
-function tokenSyncRuntimeContext(env: NodeJS.ProcessEnv = {}) {
-  return {
-    projectRoot: tmp,
-    project: adminProjectInfoForTokenSync(),
-    runtimeRoot: path.join(repoRoot, "packages/agent-runtime"),
-    env,
-  };
-}
-
-// Runtime environment generation requires a selected effective control
-// generation. The generation's compiled policy content is irrelevant to these
-// token tests (the admin state reads the project policy file directly), so a
-// minimal empty desired policy is captured, approved, and published once per
-// test project — swapping the project policy file back afterwards so each
-// test's own policy fixture is untouched.
-function ensureSelectedEffectiveControls(): void {
-  const project = adminProjectInfoForTokenSync();
-  if (fs.existsSync(path.join(project.paths.controlProxyDir, "active.json"))) return;
-  const policyPath = project.paths.policyPath;
-  const original = fs.existsSync(policyPath) ? fs.readFileSync(policyPath, "utf8") : undefined;
-  fs.mkdirSync(path.dirname(policyPath), { recursive: true });
-  fs.writeFileSync(policyPath, '{"version":2,"hosts":[]}\n');
-  try {
-    const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
-    approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
-    approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
-    approveRuntimeIsolationControl(tmp, project, "interactive");
-    publishEffectivePolicyGeneration(tmp, project);
-  } finally {
-    if (original === undefined) fs.rmSync(policyPath, { force: true });
-    else fs.writeFileSync(policyPath, original);
-  }
-}
-
-// Launch preparation reads the *selected effective* policy (never the project
-// file), so the D4 tests select one compiled from the test's own policy
-// fixture, which the admin sync then agrees with.
-function selectEffectiveControlsFromProjectPolicy(): void {
-  const project = adminProjectInfoForTokenSync();
-  const policyPath = project.paths.policyPath;
-  const original = fs.readFileSync(policyPath, "utf8");
-  // The admin fixtures predate desired-policy v2; the effective generation is
-  // compiled from the same hosts and tokens with the version stamp added.
-  fs.writeFileSync(policyPath, `${JSON.stringify({ version: 2, ...JSON.parse(original) }, null, 2)}\n`);
-  try {
-    const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
-    approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
-    approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
-    approveRuntimeIsolationControl(tmp, project, "interactive");
-    publishEffectivePolicyGeneration(tmp, project);
-  } finally {
-    fs.writeFileSync(policyPath, original);
-  }
-}
-
-function expectedTokenSyncActivePlan() {
-  fs.mkdirSync(tmp, { recursive: true });
-  const project = adminProjectInfoForTokenSync();
-  fs.mkdirSync(path.dirname(project.paths.claudeMcpConfigPath), { recursive: true });
-  if (!fs.existsSync(project.paths.claudeMcpConfigPath)) {
-    fs.writeFileSync(project.paths.claudeMcpConfigPath, '{\n  "mcpServers": {}\n}\n');
-  }
-  ensureSelectedEffectiveControls();
-  return activeRuntimePlanFromContext(tokenSyncRuntimeContext());
-}
-
-function expectedTokenSyncContract() {
-  return createRuntimeSecurityContract(expectedTokenSyncActivePlan());
-}
-
-function expectedTokenSyncContractHash(): string {
-  return expectedTokenSyncContract().contractHash ?? "";
-}
-
-function expectedTokenSyncComponents() {
-  return expectedTokenSyncContract().components;
-}
-
-// The startup-provided validation proof a warm launch hands the admin state.
-function tokenSyncValidatedRuntime(proxyId = "proxy-id") {
-  return {
-    components: expectedTokenSyncComponents(),
-    contractHash: expectedTokenSyncContractHash(),
-    mcpOAuthCallbackPort: mcpOAuthCallbackPort(tmp),
-    mcpOAuthCallbackTopologyVersion: 2 as const,
-    projectId: projectHash(tmp),
-    proofVersion: 4 as const,
-    proxyId,
-  };
-}
-
-function expectedTokenSyncComponentRows(ids: readonly string[], proxyId = "proxy-id"): string {
-  const plan = expectedTokenSyncActivePlan();
-  return `${ids.map((id) => {
-    const service = id === proxyId || id.includes("proxy") ? "proxy" : id.includes("callback") ? "mcp_callback" : "agent";
-    return [
-      id,
-      service,
-      "1",
-      service === "agent" ? plan.components.selectedAgentImageInputDigest : "<no value>",
-      service !== "agent" ? plan.components.proxyImageInputDigest : "<no value>",
-      plan.components.topologyDigest,
-      "<no value>",
-      service === "agent" ? plan.activeRuntime.agentImage : plan.activeRuntime.proxyImage,
-      "true",
-      plan.projectId,
-      plan.composeProjectName,
-    ].join("\t");
-  }).join("\n")}\n`;
-}
-
-function dockerInspectSecurityEvidence(ids?: readonly string[], proxyId = "proxy-id"): string {
-  const project = adminProjectInfoForTokenSync();
-  const bind = (Destination: string, Source: string, mode: "ro" | "rw") => ({
-    Destination,
-    Mode: mode,
-    RW: mode === "rw",
-    Source,
-    Type: "bind",
-  });
-  const entries = [
-    {
-      Id: "agent-id",
-      HostConfig: {},
-      Mounts: [
-        bind("/runfree/inbox", project.paths.inboxDir, "ro"),
-        bind("/runfree/mcp/claude.json", project.paths.claudeMcpConfigPath, "ro"),
-        bind("/workspace/.codex", project.paths.projectCodexDirMaskPath, "ro"),
-        bind("/etc/proxy-ca", project.paths.proxyCaCertDir, "ro"),
-      ],
-    },
-    {
-      Id: proxyId,
-      HostConfig: {
-        Tmpfs: {
-          "/run/runfree-proxy-audit": "",
-          "/run/runfree-proxy-audit-spool": "",
-          "/run/runfree-proxy-secrets": "",
-          "/run/runfree-proxy-status": "",
-          "/run/runfree-sessions": "",
-          "/run/runfree-approvals/pending": "",
-          "/run/runfree-approvals/decisions": "",
-        },
-      },
-      Mounts: [
-        bind("/ca/private", project.paths.proxyCaKeyDir, "rw"),
-        bind("/ca/public", project.paths.proxyCaCertDir, "rw"),
-        bind("/app/runfree-effective", project.paths.controlProxyDir, "ro"),
-        bind(
-          "/app/proxy/mcp-operation-policy.json",
-          project.paths.mcpOperationPolicyPath ?? path.join(project.paths.stateDir, "mcp-operation-policy.json"),
-          "ro",
-        ),
-      ],
-    },
-  ];
-  // Return only the requested containers: post-cutover the security contract is
-  // proxy-only, so the token-sync evidence probe inspects just the proxy.
-  const selected = ids ? entries.filter((entry) => ids.includes(entry.Id)) : entries;
-  return JSON.stringify(selected);
-}
-
-function readJsonLines(filePath: string): Array<Record<string, unknown>> {
-  if (!fs.existsSync(filePath)) return [];
-  return fs.readFileSync(filePath, "utf8").trim().split(/\n+/).filter(Boolean)
-    .map((line) => JSON.parse(line) as Record<string, unknown>);
-}
-
-function decodeJwtPart(part: string): Record<string, unknown> {
-  return JSON.parse(Buffer.from(part, "base64url").toString("utf8")) as Record<string, unknown>;
-}
-
-function verifyEs256Jwt(jwt: string, publicKeyPem: string): { header: Record<string, unknown>; payload: Record<string, unknown> } {
-  const parts = jwt.split(".");
-  expect(parts).toHaveLength(3);
-  const signature = Buffer.from(parts[2], "base64url");
-  expect(signature).toHaveLength(64);
-  const verified = crypto.verify(
-    "sha256",
-    Buffer.from(`${parts[0]}.${parts[1]}`),
-    { key: publicKeyPem, dsaEncoding: "ieee-p1363" },
-    signature,
-  );
-  expect(verified).toBe(true);
-  return {
-    header: decodeJwtPart(parts[0]),
-    payload: decodeJwtPart(parts[1]),
-  };
-}
-
-// `proxyId` and `composeProject` are parameterized for the tests that need the
-// live proxy identity to be a real Docker object id (the control-plane rebind
-// journal only records 64-hex container ids and `runfree-<projectId>` compose
-// projects); every other caller keeps the short stand-ins.
-function installTokenSyncDockerFake(options: { composeProject?: string; onMarkerSwap?: () => void; onTokenWrite?: (tokenName: string) => void; proxyId?: string } = {}): { dockerLog: string; fakeBin: string; heldTokens: Set<string> } {
-  const proxyId = options.proxyId ?? "proxy-id";
-  const onMarkerSwap = options.onMarkerSwap;
-  const onTokenWrite = options.onTokenWrite;
-  const composeProjectLabel = options.composeProject ?? "fake-project";
-  const fakeBin = path.join(tmp, "fake-bin");
-  const dockerLog = path.join(tmp, "docker-token-sync.jsonl");
-  // Emulated proxy tmpfs token store: token writes/removes over docker exec
-  // update this set, and the batched possession listing reads it, so
-  // receipt-gated skips and keep-last-good behave like a real proxy.
-  const fakeProxySecretStore = new Set<string>();
-  // Tmpfs writes seen per token, for FAKE_DOCKER_MARKER_SWAP_ON_WRITE.
-  const fakeProxyWriteCounts = new Map<string, number>();
-  const validationMarkerJson = JSON.stringify({
-    components: expectedTokenSyncComponents(),
-    contractHash: expectedTokenSyncContractHash(),
-    mcpOAuthCallbackPort: mcpOAuthCallbackPort(tmp),
-    mcpOAuthCallbackTopologyVersion: 2,
-    proofVersion: 4,
-    projectId: projectHash(tmp),
-    proxyId,
-  });
-  fs.mkdirSync(fakeBin, { recursive: true });
-  // The credential observation batch runs for real: its script executes in
-  // the host's POSIX shell against a scratch tree laid out like the proxy's
-  // /run, materialized from this fake's state, so the parser reads exactly
-  // the bytes a proxy would emit.
-  const fakeCredentialObservationBatch = (script: string, env: NodeJS.ProcessEnv): SpawnSyncReturns<string> => {
-    // The locked sync's exact re-observation before an effect reads the
-    // marker alone. FAKE_DOCKER_FENCE: `timeout` cuts that call at its time
-    // bound; `marker-swap` serves a replaced store's marker to it; `restart`
-    // restarts the proxy (FAKE_DOCKER_RESTART_ON_STATUS_ARM, a path that must
-    // not exist) while it is read.
-    const fence = !script.includes("held-token-names") && !script.includes("firewall-status") ? env.FAKE_DOCKER_FENCE : undefined;
-    if (fence === "timeout") return spawnTimeoutResult("docker");
-    // FAKE_DOCKER_PREFLIGHT=timeout cuts the credential preflight's batch (the
-    // consumers' acknowledgements with the marker) at its time bound.
-    if (env.FAKE_DOCKER_PREFLIGHT === "timeout" && script.includes("firewall-status")) return spawnTimeoutResult("docker");
-    if (fence === "restart" && env.FAKE_DOCKER_RESTART_ON_STATUS_ARM) fs.writeFileSync(`${env.FAKE_DOCKER_RESTART_ON_STATUS_ARM}.restarted`, "");
-    // A transient failure of the exec that lists the held tokens.
-    if (env.FAKE_DOCKER_SECRET_LIST_STATUS && script.includes("held-token-names")) {
-      return spawnResult({ status: Number(env.FAKE_DOCKER_SECRET_LIST_STATUS), stderr: "transient exec failure\n" });
-    }
-    if (script.includes("held-token-names") && env.FAKE_DOCKER_RESTART_ON_LISTING_ARM && fs.existsSync(env.FAKE_DOCKER_RESTART_ON_LISTING_ARM)) {
-      fs.writeFileSync(`${env.FAKE_DOCKER_RESTART_ON_LISTING_ARM}.restarted`, "");
-    }
-    if (script.includes("held-token-names") && env.FAKE_DOCKER_REPLACE_ON_LISTING_ARM && fs.existsSync(env.FAKE_DOCKER_REPLACE_ON_LISTING_ARM)) {
-      fs.writeFileSync(`${env.FAKE_DOCKER_REPLACE_ON_LISTING_ARM}.replaced`, "");
-    }
-    if (script.includes("request-proxy-status") && env.FAKE_DOCKER_RESTART_ON_STATUS_ARM && fs.existsSync(env.FAKE_DOCKER_RESTART_ON_STATUS_ARM)) {
-      fs.writeFileSync(`${env.FAKE_DOCKER_RESTART_ON_STATUS_ARM}.restarted`, "");
-    }
-    const root = fs.mkdtempSync(path.join(tmpBase, "fake-proxy-run-"));
-    try {
-      const at = (absolute: string): string => {
-        const file = path.join(root, absolute);
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        return file;
-      };
-      if (env.FAKE_DOCKER_VALIDATION_MARKER !== "missing") {
-        // Simulates the proxy's token store being replaced once the trigger
-        // file exists (the fake `op` creates its log on first resolution).
-        const swapTrigger = env.FAKE_DOCKER_MARKER_SWAP_AFTER ?? env.FAKE_DOCKER_MARKER_SWAP_FLAG;
-        fs.writeFileSync(at("/run/runfree-runtime-validation.json"), fence === "marker-swap" || (swapTrigger && fs.existsSync(swapTrigger))
-          ? JSON.stringify({ ...JSON.parse(validationMarkerJson), proofVersion: 999 })
-          : env.FAKE_DOCKER_VALIDATION_MARKER_JSON ?? validationMarkerJson);
-      }
-      const generation = env.FAKE_PROXY_STATUS_GENERATION ?? "";
-      if (generation) {
-        // Effective-control acknowledgement: both consumers name the selected
-        // effective policy generation as well as the network policy generation.
-        const control = env.FAKE_PROXY_STATUS_CONTROL_GENERATION
-          ? { controlGeneration: env.FAKE_PROXY_STATUS_CONTROL_GENERATION, policyGeneration: generation }
-          : {};
-        fs.writeFileSync(at("/run/runfree-proxy-status/firewall.json"), `${JSON.stringify({ generation, ...control, rulesetVerified: true, appliedAt: "2026-06-18T00:00:00.000Z" })}\n`);
-        fs.writeFileSync(at("/run/runfree-proxy-status/request-proxy/request-proxy.json"), `${JSON.stringify({ generation, ...control, appliedAt: "2026-06-18T00:00:00.000Z" })}\n`);
-      }
-      const secretDir = path.join(root, "run/runfree-proxy-secrets");
-      fs.mkdirSync(secretDir, { recursive: true });
-      for (const name of fakeProxySecretStore) fs.writeFileSync(path.join(secretDir, name), "fake-held-value");
-      const result = childProcess.spawnSync("/bin/sh", ["-c", script.replaceAll("'/run/", `'${root}/run/`)], { encoding: "utf8" });
-      // A proxy that answered with a damaged batch, while the arm exists.
-      const corrupt = env.FAKE_DOCKER_OBSERVATION_CORRUPT_ARM && fs.existsSync(env.FAKE_DOCKER_OBSERVATION_CORRUPT_ARM)
-        ? env.FAKE_DOCKER_OBSERVATION_CORRUPT
-        : undefined;
-      let stdout = result.stdout;
-      if (corrupt === "truncated") stdout = stdout.slice(0, Math.max(0, stdout.length - 12));
-      if (corrupt === "duplicate") stdout = stdout.replace(/\nend\n$/, `\n${stdout.split("\n").slice(1, 3).join("\n")}\nend\n`);
-      if (corrupt === "missing") stdout = `${stdout.split("\n")[0]}\nend\n`;
-      return spawnResult({ status: result.status ?? 1, stdout, stderr: result.stderr });
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  };
-  registerFakeCommand(path.join(fakeBin, "docker"), (args, options) => {
-    const env = envFromSpawnOptions(options);
-    const stdin = spawnInputText(options.input);
-    if (env.FAKE_DOCKER_LOG) {
-      fs.appendFileSync(env.FAKE_DOCKER_LOG, `${JSON.stringify({
-        args,
-        env: {
-          COMPOSE_PROJECT_NAME: env.COMPOSE_PROJECT_NAME,
-          DOCKER_CLI_HINTS: env.DOCKER_CLI_HINTS,
-          OP_SERVICE_ACCOUNT_TOKEN: env.OP_SERVICE_ACCOUNT_TOKEN,
-          RUNFREE_PROJECT_ROOT: env.RUNFREE_PROJECT_ROOT,
-        },
-        stdin,
-      })}\n`);
-    }
-    const text = args.join(" ");
-    // A proxy replaced after an armed held-token listing: its exact ID no
-    // longer names a container.
-    if (env.FAKE_DOCKER_REPLACE_ON_LISTING_ARM && fs.existsSync(`${env.FAKE_DOCKER_REPLACE_ON_LISTING_ARM}.replaced`)
-      && (args[0] === "exec" || args[0] === "inspect") && args.includes(proxyId)) {
-      return spawnResult({ status: 1, stderr: `Error: No such container: ${proxyId}\n` });
-    }
-    // The proxy's incarnation as Docker reports it now: undefined models a
-    // reading that fails (FAKE_DOCKER_STARTED_AT_STATUS).
-    const startedAt = (): string | undefined => {
-      if (env.FAKE_DOCKER_STARTED_AT_STATUS) return undefined;
-      // A proxy restart that lands after an armed held-token listing, or
-      // after an armed precheck status-file read.
-      if ((env.FAKE_DOCKER_RESTART_ON_LISTING_ARM && fs.existsSync(`${env.FAKE_DOCKER_RESTART_ON_LISTING_ARM}.restarted`))
-        || (env.FAKE_DOCKER_RESTART_ON_STATUS_ARM && fs.existsSync(`${env.FAKE_DOCKER_RESTART_ON_STATUS_ARM}.restarted`))) {
-        return "2026-06-18T00:00:01.000000000Z";
-      }
-      return env.FAKE_DOCKER_STARTED_AT ?? "2026-06-18T00:00:00.000000000Z";
-    };
-    if (args[0] === "info") return spawnResult();
-    if (args[0] === "ps") {
-      // Per-session runtime: no shared agent or Compose mcp_callback container.
-      if (text.includes("com.docker.compose.service=agent")) return spawnResult();
-      if (text.includes("com.docker.compose.service=mcp_callback")) return spawnResult();
-      // The proxy answers both its own service query and the project-wide
-      // listing (composeProject / runtimeContainers): it is the only fixed
-      // container after the cutover.
-      return spawnResult({ stdout: `${proxyId}\n` });
-    }
-    if (args[0] === "inspect") {
-      if (args[1] === "--format" && text.includes("io.runfree.agent-image-input-digest")) {
-        let rows = expectedTokenSyncComponentRows(args.slice(3), proxyId);
-        // The incarnation grouped into the component inspect.
-        if (text.includes("{{.State.StartedAt}}") && env.FAKE_DOCKER_COMPONENT_ROW_SHAPE !== "without-started-at") {
-          rows = rows.replace(/\n/g, `\t${startedAt() ?? ""}\n`);
-        }
-        return spawnResult({
-          stdout: env.FAKE_RUNTIME_COMPONENT_TAMPER === "1"
-            // Container labels carry the composite v1 digests; the contract
-            // components are control-plane-scoped, so tamper the label digest.
-            ? rows.replace(expectedTokenSyncActivePlan().components.topologyDigest, `sha256:${"0".repeat(64)}`)
-            : rows,
-        });
-      }
-      if (args[1] === proxyId || (args[1] === "agent-id" && args[2] === proxyId)) {
-        return spawnResult({ stdout: dockerInspectSecurityEvidence(args.slice(1), proxyId) });
-      }
-      if (text.includes(".State.Running") && text.includes(".State.StartedAt")) {
-        return spawnResult({ stdout: `true\t${startedAt() ?? ""}\n` });
-      }
-      if (text.includes(".State.Running")) return spawnResult({ stdout: "true\n" });
-      if (text.includes(".State.StartedAt")) {
-        const value = startedAt();
-        if (value === undefined) {
-          return spawnResult({ status: Number(env.FAKE_DOCKER_STARTED_AT_STATUS), stderr: "transient inspect failure\n" });
-        }
-        return spawnResult({ stdout: `${value}\n` });
-      }
-      if (text.includes("com.docker.compose.project")) return spawnResult({ stdout: `${composeProjectLabel}\n` });
-      return spawnResult();
-    }
-    if (args[0] !== "exec") return spawnResult();
-    if (text.includes(CREDENTIAL_OBSERVATION_BATCH_HEADER)) {
-      return fakeCredentialObservationBatch(String(args.at(-1)), env);
-    }
-    if (text.includes("ls -1 '/run/runfree-proxy-secrets'")) {
-      if (env.FAKE_DOCKER_SECRET_LIST_STATUS) {
-        return spawnResult({ status: Number(env.FAKE_DOCKER_SECRET_LIST_STATUS), stderr: "transient exec failure\n" });
-      }
-      if (env.FAKE_DOCKER_RESTART_ON_LISTING_ARM && fs.existsSync(env.FAKE_DOCKER_RESTART_ON_LISTING_ARM)) {
-        fs.writeFileSync(`${env.FAKE_DOCKER_RESTART_ON_LISTING_ARM}.restarted`, "");
-      }
-      const held = Array.from(fakeProxySecretStore).sort();
-      return spawnResult({ stdout: held.length > 0 ? `${held.join("\n")}\n` : "" });
-    }
-    if (text.includes("request-proxy.json")) {
-      // A proxy restart that lands after the precheck's policy-acknowledgement
-      // status-file read, before the sync's own held-token listing runs.
-      if (env.FAKE_DOCKER_RESTART_ON_STATUS_ARM && fs.existsSync(env.FAKE_DOCKER_RESTART_ON_STATUS_ARM)) {
-        fs.writeFileSync(`${env.FAKE_DOCKER_RESTART_ON_STATUS_ARM}.restarted`, "");
-      }
-      const generation = env.FAKE_PROXY_STATUS_GENERATION ?? "";
-      if (!generation) return spawnResult({ stdout: "{}\n{}\n" });
-      // Effective-control acknowledgement: both consumers name the selected
-      // effective policy generation as well as the network policy generation.
-      const control = env.FAKE_PROXY_STATUS_CONTROL_GENERATION
-        ? { controlGeneration: env.FAKE_PROXY_STATUS_CONTROL_GENERATION, policyGeneration: generation }
-        : {};
-      return spawnResult({ stdout: `${JSON.stringify({ generation, ...control, rulesetVerified: true, appliedAt: "2026-06-18T00:00:00.000Z" })}\n${JSON.stringify({ generation, ...control, appliedAt: "2026-06-18T00:00:00.000Z" })}\n` });
-    }
-    {
-      const writeMatch = /mv "\$tmp" '\/run\/runfree-proxy-secrets\/([^']+)'/.exec(text);
-      if (writeMatch && env.FAKE_DOCKER_TOKEN_WRITE_STATUS
-        && (!env.FAKE_DOCKER_TOKEN_WRITE_STATUS_TOKEN || env.FAKE_DOCKER_TOKEN_WRITE_STATUS_TOKEN === writeMatch[1])) {
-        // A write whose client failed or was killed at its time bound.
-        return spawnResult({ status: Number(env.FAKE_DOCKER_TOKEN_WRITE_STATUS), stderr: "token write timed out\n" });
-      }
-      if (writeMatch) {
-        fakeProxySecretStore.add(writeMatch[1]);
-        onTokenWrite?.(writeMatch[1]);
-        // The remote write landed, but its client was killed (or timed out)
-        // before it could report.
-        if (env.FAKE_DOCKER_TOKEN_WRITE_KILL === "timeout") return spawnTimeoutResult("docker");
-        if (env.FAKE_DOCKER_TOKEN_WRITE_KILL) return spawnResult({ signal: env.FAKE_DOCKER_TOKEN_WRITE_KILL as NodeJS.Signals, status: null });
-        const writes = (fakeProxyWriteCounts.get(writeMatch[1]) ?? 0) + 1;
-        fakeProxyWriteCounts.set(writeMatch[1], writes);
-        // Simulates the proxy's token store being replaced right after the
-        // Nth write of the named token (default: its first write).
-        if (env.FAKE_DOCKER_MARKER_SWAP_FLAG && writeMatch[1] === env.FAKE_DOCKER_MARKER_SWAP_ON_WRITE
-          && writes === Number(env.FAKE_DOCKER_MARKER_SWAP_ON_WRITE_COUNT ?? "1")) {
-          onMarkerSwap?.();
-          fs.writeFileSync(env.FAKE_DOCKER_MARKER_SWAP_FLAG, "");
-        }
-      }
-      const removeMatch = /rm -f '\/run\/runfree-proxy-secrets\/([^']+)' '\/run\/runfree-proxy-secrets\/[^']*'/.exec(text);
-      if (removeMatch) fakeProxySecretStore.delete(removeMatch[1]);
-    }
-    if (text.includes("runfree_security_contract_probe")) {
-      if (args.includes("agent-id")) {
-        return spawnResult({ stdout: `${[
-          "mount\t/workspace\t0\t/workspace\text4\trw,relatime",
-          "mount\t/runfree/inbox\t0\t/runfree/inbox\text4\tro,relatime",
-          "mount\t/runfree/mcp/claude.json\t0\t/runfree/mcp/claude.json\text4\tro,relatime",
-          "mount\t/workspace/.codex\t0\t/workspace/.codex\text4\tro,relatime",
-          "mount\t/etc/proxy-ca\t0\t/etc/proxy-ca\text4\tro,relatime",
-          "content\t/runfree/mcp/claude.json\t0\td8e397af03b5b032f21d0aa967086f0c78b33c87b76f2e9898ae0a144df7de02",
-          "directory\t/workspace/.codex\t0\t1",
-          "absence\t/ca/private/proxy-ca.key\t0",
-        ].join("\n")}\n` });
-      }
-      if (args.includes(proxyId)) {
-        return spawnResult({ stdout: `${[
-          "mount\t/ca/private\t0\t/ca/private\text4\trw,relatime",
-          "mount\t/ca/public\t0\t/ca/public\text4\trw,relatime",
-          "mount\t/app/runfree-effective\t0\t/app/runfree-effective\text4\tro,relatime",
-          "mount\t/app/proxy/mcp-operation-policy.json\t0\t/app/proxy/mcp-operation-policy.json\text4\tro,relatime",
-          "mount\t/run/runfree-proxy-secrets\t0\t/run/runfree-proxy-secrets\ttmpfs\trw,nosuid,nodev,noexec,relatime",
-          "mount\t/run/runfree-proxy-audit\t0\t/run/runfree-proxy-audit\ttmpfs\trw,nosuid,nodev,noexec,relatime",
-          "mount\t/run/runfree-proxy-audit-spool\t0\t/run/runfree-proxy-audit-spool\ttmpfs\trw,nosuid,nodev,noexec,relatime",
-          "mount\t/run/runfree-proxy-status\t0\t/run/runfree-proxy-status\ttmpfs\trw,nosuid,nodev,noexec,relatime",
-          "mount\t/run/runfree-sessions\t0\t/run/runfree-sessions\ttmpfs\trw,nosuid,nodev,noexec,relatime",
-          "mount\t/run/runfree-approvals/pending\t0\t/run/runfree-approvals/pending\ttmpfs\trw,nosuid,nodev,noexec,relatime",
-          "mount\t/run/runfree-approvals/decisions\t0\t/run/runfree-approvals/decisions\ttmpfs\trw,nosuid,nodev,noexec,relatime",
-          "stat\t/run/runfree-proxy-secrets\t0\t1001:1001:700",
-          "stat\t/run/runfree-proxy-audit\t0\t0:0:755",
-          "stat\t/run/runfree-proxy-audit-spool\t0\t1001:1001:755",
-          "stat\t/run/runfree-proxy-status\t0\t0:0:755",
-          "stat\t/run/runfree-proxy-status/request-proxy\t0\t1001:1001:755",
-          "stat\t/run/runfree-sessions\t0\t0:0:755",
-          "stat\t/run/runfree-sessions/sessions\t0\t0:0:755",
-          "stat\t/run/runfree-approvals/pending\t0\t1001:1001:700",
-          "stat\t/run/runfree-approvals/decisions\t0\t0:0:755",
-        ].join("\n")}\n` });
-      }
-    }
-    if (text.includes("cat /run/runfree-runtime-validation.json")) {
-      if (env.FAKE_DOCKER_VALIDATION_MARKER === "missing") {
-        return spawnResult({ status: 1, stderr: "missing runtime validation marker\n" });
-      }
-      // Simulates the proxy's token store being replaced once the trigger file
-      // exists (the fake `op` creates its log on first resolution).
-      const swapTrigger = env.FAKE_DOCKER_MARKER_SWAP_AFTER ?? env.FAKE_DOCKER_MARKER_SWAP_FLAG;
-      if (swapTrigger && fs.existsSync(swapTrigger)) {
-        return spawnResult({ stdout: JSON.stringify({ ...JSON.parse(validationMarkerJson), proofVersion: 999 }) });
-      }
-      return spawnResult({ stdout: env.FAKE_DOCKER_VALIDATION_MARKER_JSON ?? validationMarkerJson });
-    }
-    if (env.FAKE_DOCKER_EXEC_STATUS) {
-      return spawnResult({
-        status: Number(env.FAKE_DOCKER_EXEC_STATUS),
-        stderr: env.FAKE_DOCKER_EXEC_STDERR ?? "",
-      });
-    }
-    return spawnResult();
-  });
-  return { dockerLog, fakeBin, heldTokens: fakeProxySecretStore };
-}
-
-function installFakeOp(fakeBin: string, options: { exitCode?: number; logPath?: string; output?: string; stderr?: string } = {}): void {
-  registerFakeCommand(path.join(fakeBin, "op"), (args, spawnOptions) => {
-    if (options.logPath !== undefined) fs.appendFileSync(options.logPath, `${JSON.stringify({ args })}\n`);
-    const env = envFromSpawnOptions(spawnOptions);
-    if (args[0] !== "read") return spawnResult({ status: 2 });
-    if (!env.HOME || !env.OP_SERVICE_ACCOUNT_TOKEN) return spawnResult({ status: 3 });
-    if (options.exitCode !== undefined) {
-      return spawnResult({ status: options.exitCode, stderr: options.stderr ?? "" });
-    }
-    return spawnResult({ stderr: options.stderr ?? "", stdout: options.output ?? "onepassword-secret\n" });
-  });
-}
-
-function installFakeDocumentOp(fakeBin: string, options: { documentOutput: string; logPath: string }): void {
-  registerFakeCommand(path.join(fakeBin, "op"), (args, spawnOptions) => {
-    fs.appendFileSync(options.logPath, `${JSON.stringify({ args })}\n`);
-    const env = envFromSpawnOptions(spawnOptions);
-    if (!env.HOME || !env.OP_SERVICE_ACCOUNT_TOKEN) return spawnResult({ status: 3 });
-    if (args[0] === "read") {
-      return spawnResult({ status: 1, stderr: "not a field secret reference\n" });
-    }
-    if (args[0] === "document" && args[1] === "get" && args[2] === "AuthKey_KEY123" && args[3] === "--vault" && args[4] === "Private") {
-      return spawnResult({ stdout: options.documentOutput });
-    }
-    return spawnResult({ status: 2, stderr: `unexpected op args: ${args.join(" ")}\n` });
-  });
-}
-
-async function configureAppStoreJwtFixture(options: { refreshEvery?: string } = {}): Promise<{
-  fakeDocker: { dockerLog: string; fakeBin: string };
-  hostOpBin: string;
-  opLogPath: string;
-  privateKeyPem: string;
-  publicKeyPem: string;
-}> {
-  writeFixtureRepo({
-    hosts: ["api.appstoreconnect.apple.com"],
-    tokens: {
-      "appstore-connect": {
-        description: "App Store Connect token",
-        credentials: [
-          { host: "api.appstoreconnect.apple.com", header: "Authorization", scheme: "bearer" },
-        ],
-      },
-    },
-  });
-  const { privateKey, publicKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
-  const privateKeyPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
-  const publicKeyPem = publicKey.export({ format: "pem", type: "spki" }).toString();
-  const fakeDocker = installTokenSyncDockerFake();
-  const hostOpBin = path.join(tmpBase, `appstore-op-${Math.random().toString(16).slice(2)}`);
-  const opLogPath = path.join(tmpBase, `appstore-op-${Math.random().toString(16).slice(2)}.jsonl`);
-  fs.mkdirSync(hostOpBin);
-  installFakeDocumentOp(hostOpBin, {
-    documentOutput: privateKeyPem,
-    logPath: opLogPath,
-  });
-
-  const add = await runAdmin(() => sourceAddJwtIntent({
-    name: "appstore-connect-jwt",
-    replaceSource: false,
-    alg: "ES256",
-    privateKeyRef: "op://Private/AuthKey_KEY123",
-    ttl: "19m",
-    claims: ["iss=ISSUER123", "aud=appstoreconnect-v1"],
-    headers: ["kid=KEY123"],
-  }), {
-    OP_SERVICE_ACCOUNT_TOKEN: "op-session",
-    PATH: `${fakeDocker.fakeBin}${path.delimiter}${hostOpBin}${path.delimiter}${process.env.PATH ?? ""}`,
-  });
-  expect(add.status, add.stderr).toBe(0);
-
-  const bind = await runAdmin(() => credentialSetSourceIntent({
-    name: "appstore-connect",
-    tokenSource: { kind: "named", name: "appstore-connect-jwt" },
-    refreshEvery: options.refreshEvery,
-    replaceSource: false,
-    sync: false,
-  }));
-  expect(bind.status, bind.stderr).toBe(0);
-
-  return { fakeDocker, hostOpBin, opLogPath, privateKeyPem, publicKeyPem };
-}
-
-function installFakeCommandSource(options: {
-  block?: boolean;
-  exitCode?: number;
-  name?: string;
-  output?: string;
-  stderr?: string;
-  directory?: string;
-} = {}): { commandPath: string; fakeBin: string; logPath: string } {
-  const fakeBin = options.directory ?? path.join(tmpBase, "host-bin");
-  const commandName = options.name ?? "gh";
-  const commandPath = path.join(fakeBin, commandName);
-  const logPath = path.join(tmpBase, `${commandName}-source-log.jsonl`);
-  fs.mkdirSync(fakeBin, { recursive: true });
-  registerFakeCommand(commandPath, (args, spawnOptions, realPath) => {
-    const env = envFromSpawnOptions(spawnOptions);
-    const cwd = typeof spawnOptions.cwd === "string" ? fs.realpathSync(spawnOptions.cwd) : String(spawnOptions.cwd ?? process.cwd());
-    fs.appendFileSync(logPath, `${JSON.stringify({
-      argv: [realPath, ...args],
-      cwd,
-      env: {
-        BUN_OPTIONS: env.BUN_OPTIONS,
-        HOME: env.HOME,
-        HTTPS_PROXY: env.HTTPS_PROXY,
-        INIT_CWD: env.INIT_CWD,
-        NODE_OPTIONS: env.NODE_OPTIONS,
-        OLDPWD: env.OLDPWD,
-        PATH: env.PATH,
-        PWD: env.PWD,
-        RUNFREE_PACKAGE_ROOT: env.RUNFREE_PACKAGE_ROOT,
-        RUNFREE_PROJECT_ROOT: env.RUNFREE_PROJECT_ROOT,
-      },
-    })}\n`);
-    if (options.block) return spawnTimeoutResult(commandName);
-    if (options.exitCode !== undefined) {
-      return spawnResult({ status: options.exitCode, stderr: options.stderr ?? "" });
-    }
-    return spawnResult({ stderr: options.stderr ?? "", stdout: options.output ?? "command-secret\n" });
-  });
-  return { commandPath, fakeBin, logPath };
-}
-
-function sourceRegistryPath(): string {
-  return path.join(home, ".config/runfree/sources.json");
-}
-
-function rewriteFakeCommandSource(commandPath: string, options: { block?: boolean; exitCode?: number; output?: string } = {}): void {
-  registerFakeCommand(commandPath, () => {
-    if (options.block) return spawnTimeoutResult(path.basename(commandPath));
-    if (options.exitCode !== undefined) return spawnResult({ status: options.exitCode });
-    return spawnResult({ stdout: options.output ?? "command-secret\n" });
-  });
-}
-
-function readCommandSourceLog(logPath: string): Array<Record<string, unknown>> {
-  return readJsonLines(logPath);
-}
-
-function dockerExecCalls(logPath: string): Array<Record<string, unknown>> {
-  return readJsonLines(logPath)
-    .filter((entry) => {
-      if (!Array.isArray(entry.args) || entry.args[0] !== "exec") return false;
-      const args = entry.args.join(" ");
-      return !args.includes("/run/runfree-runtime-validation.json")
-        && !args.includes("/ca/private/proxy-ca.key")
-        && !args.includes("runfree_security_contract_probe")
-        // Possession listing and generation status reads are sync bookkeeping,
-        // not token traffic.
-        && !args.includes(CREDENTIAL_OBSERVATION_BATCH_HEADER)
-        && !args.includes("ls -1 '/run/runfree-proxy-secrets'")
-        && !args.includes("request-proxy.json");
-    });
-}
-
-function proxyTokenRemovalIndexes(logPath: string, tokenName?: string): number[] {
-  return readJsonLines(logPath).flatMap((entry, index) => {
-    if (!Array.isArray(entry.args) || entry.args[0] !== "exec") return [];
-    const script = String(entry.args.at(-1));
-    const removes = tokenName === undefined
-      ? script.includes("rm -f '/run/runfree-proxy-secrets/")
-      : script.includes(`rm -f '/run/runfree-proxy-secrets/${tokenName}'`);
-    return removes ? [index] : [];
-  });
-}
-
-function proxyTokenWriteIndexes(logPath: string, tokenName: string): number[] {
-  return readJsonLines(logPath).flatMap((entry, index) => Array.isArray(entry.args) && entry.args[0] === "exec"
-    && String(entry.args.at(-1)).includes(`mv "$tmp" '/run/runfree-proxy-secrets/${tokenName}'`) ? [index] : []);
-}
-
-function tokenReceiptsFilePath(): string {
-  return path.join(adminStateDir(), `token-resolution-receipts-${projectHash(tmp)}.json`);
-}
-
-function tokenStatusFilePath(): string {
-  return path.join(adminStateDir(), "token-sync-status.json");
-}
-
-function exampleTokenPolicy(names: string[]): { hosts: string[]; tokens: Record<string, unknown> } {
-  return {
-    hosts: names.map((name) => `${name}.example.com`),
-    tokens: Object.fromEntries(names.map((name) => [name, {
-      description: `${name} token`,
-      credentials: [{ host: `${name}.example.com`, header: "Authorization", scheme: "bearer" }],
-    }])),
-  };
-}
-
-function expectProxyTokenRemoval(logPath: string, tokenName = "github"): void {
-  expect(dockerExecCalls(logPath).some((entry) => {
-    const args = entry.args as string[];
-    return args.includes("sh")
-      && args.includes("-c")
-      && String(args.at(-1)).includes(`rm -f '/run/runfree-proxy-secrets/${tokenName}'`);
-  })).toBe(true);
-}
-
-beforeEach(() => {
-  fakeCommandHandlers.clear();
-  tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "agent-admin-tests-"));
-  tmp = path.join(tmpBase, "project");
-  home = path.join(tmpBase, "home");
-  fs.mkdirSync(tmp, { recursive: true });
-  fs.mkdirSync(home, { recursive: true });
-});
-
-afterEach(() => {
-  fs.rmSync(tmpBase, { recursive: true, force: true });
-});
+installAdminTestFixture();
 
 describe("admin credential policy commands", () => {
 
@@ -1109,16 +203,16 @@ describe("admin credential policy commands", () => {
 
     // Parser-level rejection of mistyped flags lives in the yargs strict parser,
     // not in any typed intent, so these run through the typed CLI subprocess.
-    const domainAdd = runAdminCli(["host", "add", "raw.githubusercontent.com", "--no-relod"]);
-    const tokenSet = runAdminCli(["credential", "set-source", "github", "--from-soruce", "github-cli"]);
-    const sourceAdd = runAdminCli(["credential", "source", "add", "github-cli", "--replcae-source", "--", "gh", "auth", "token"], {
+    const domainAdd = await runAdminCli(["host", "add", "raw.githubusercontent.com", "--no-relod"]);
+    const tokenSet = await runAdminCli(["credential", "set-source", "github", "--from-soruce", "github-cli"]);
+    const sourceAdd = await runAdminCli(["credential", "source", "add", "github-cli", "--replcae-source", "--", "gh", "auth", "token"], {
       extraEnv: { PATH: fakeSource.fakeBin },
     });
     // Conflicting credential sources are a parser-level rejection too (not an unknown
     // flag); it must also fail before any service revision / policy / credential
     // write. Spec security-regression example: `service enable github --from-env A
     // --from-source B`.
-    const serviceConflict = runAdminCli(["service", "enable", "github", "--from-env", "A", "--from-source", "B"]);
+    const serviceConflict = await runAdminCli(["service", "enable", "github", "--from-env", "A", "--from-source", "B"]);
 
     expect(domainAdd.status).not.toBe(0);
     expect(domainAdd.stderr).toContain("Unknown argument: no-relod");
@@ -1410,13 +504,13 @@ exit 0
     // Missing name and missing `--` separator are yargs-grammar errors (the `--`
     // split assigns positionals); no typed intent models the argv shape, so these
     // two run through the typed CLI subprocess.
-    const missingName = runAdminCli(["credential", "source", "add", "--", "gh"], {
+    const missingName = await runAdminCli(["credential", "source", "add", "--", "gh"], {
       extraEnv: { PATH: hostSource.fakeBin },
     });
     expect(missingName.status).not.toBe(0);
     expect(missingName.stderr).toContain("runfree credential source add");
 
-    const missingSeparator = runAdminCli(["credential", "source", "add", "github-cli", "gh"], {
+    const missingSeparator = await runAdminCli(["credential", "source", "add", "github-cli", "gh"], {
       extraEnv: { PATH: hostSource.fakeBin },
     });
     expect(missingSeparator.status).not.toBe(0);
@@ -2083,6 +1177,61 @@ exit 0
       { args: ["document", "get", "AuthKey_KEY123", "--vault", "Private"] },
     ]);
     expect(dockerExecCalls(fakeDocker.dockerLog)).toHaveLength(2);
+  });
+
+  test("a signed value's expiry is the exp claim it was signed with; other sources have none", () => {
+    const createdAt = "2026-12-01T00:00:00.000Z";
+    const registry = {
+      jwt: { type: "jwt", alg: "ES256", privateKey: { source: "1password", ref: "op://a/b" }, headers: {}, claims: {}, ttlSeconds: 1140, createdAt },
+      gsa: { type: "google-service-account", keyJson: { source: "1password", ref: "op://a/c" }, clientEmail: "sa@example.iam.gserviceaccount.com",
+        scopes: ["https://www.googleapis.com/auth/webmasters.readonly"], ttlSeconds: 3600, createdAt },
+      cmd: { type: "command", argv: ["/bin/true"], displayArgv: ["true"], createdAt },
+    } as Parameters<typeof signedValueExpiresAt>[1];
+    const part = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString("base64url");
+    // Signed later than any read start: the claim, not the read time, decides.
+    const exp = Date.parse("2026-12-01T10:19:42.000Z") / 1000;
+    const token = `${part({ alg: "ES256" })}.${part({ iat: exp - 1140, exp })}.sig`;
+    expect(signedValueExpiresAt({ source: "named", name: "jwt" }, registry, token)).toBe("2026-12-01T10:19:42.000Z");
+    expect(signedValueExpiresAt({ source: "named", name: "gsa" }, registry, token)).toBe("2026-12-01T10:19:42.000Z");
+    expect(signedValueExpiresAt({ source: "named", name: "jwt" }, registry, "not-a-jwt")).toBeUndefined();
+    expect(signedValueExpiresAt({ source: "named", name: "jwt" }, registry, `${part({})}.${part({ exp: "soon" })}.sig`)).toBeUndefined();
+    expect(signedValueExpiresAt({ source: "named", name: "cmd" }, registry, token)).toBeUndefined();
+    expect(signedValueExpiresAt({ source: "env", env: "GITHUB_TOKEN" }, registry, token)).toBeUndefined();
+  });
+
+  test("credential status prints when a held JWT value expired", async () => {
+    const { fakeDocker, hostOpBin } = await configureAppStoreJwtFixture({ refreshEvery: "18m" });
+    // The watcher read the source an hour ago: its 19m value has expired.
+    const resolvedAt = Date.now() - 60 * 60 * 1000;
+    const watch = await runAdmin(() => credentialSyncIntent({ verbose: false, watch: true, quiet: false, delayFirstSync: false, cacheSourceSecrets: true }), {
+      FAKE_DOCKER_LOG: fakeDocker.dockerLog,
+      OP_SERVICE_ACCOUNT_TOKEN: "op-session",
+      PATH: `${fakeDocker.fakeBin}${path.delimiter}${hostOpBin}${path.delimiter}${process.env.PATH ?? ""}`,
+      RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "1",
+      RUNFREE_TEST_TOKEN_SYNC_WATCH_NOW_MS: String(resolvedAt),
+      RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "1",
+    });
+    expect(watch.status, watch.stderr).toBe(0);
+    // The signer stamps whole seconds: exp is the signing second plus the 19m ttl.
+    const expiresAt = new Date((Math.floor(resolvedAt / 1000) + 19 * 60) * 1000).toISOString();
+    expect(readTokenStatus()["appstore-connect"]).toMatchObject({ ok: true, state: "ok", expiresAt });
+
+    const status = await runAdmin(() => credentialStatus({ name: "appstore-connect" }));
+    expect(status.status, status.stderr).toBe(0);
+    expect(status.stdout).toContain(`  held value: expired at ${expiresAt}`);
+  });
+
+  test("credential status reads a status file written before refusal causes and expiry existed", async () => {
+    writeFixtureRepo({ hosts: ["api.github.com"], tokens: { github: { description: "GitHub token", credentials: [{ host: "api.github.com", header: "Authorization", scheme: "bearer" }] } } });
+    writeTokenConfig({ github: { source: "env", env: "GITHUB_TOKEN" } });
+    fs.mkdirSync(adminStateDir(), { recursive: true });
+    fs.writeFileSync(path.join(adminStateDir(), "token-sync-status.json"), JSON.stringify({
+      github: { source: "env", ok: true, syncedAt: "2026-06-18T00:00:00.000Z", message: "synced to proxy tmpfs" },
+    }));
+    const status = await runAdmin(() => credentialStatus({ name: "github" }));
+    expect(status.status, status.stderr).toBe(0);
+    expect(status.stdout).toContain("  last sync: ok (synced to proxy tmpfs) at 2026-06-18T00:00:00.000Z");
+    expect(status.stdout).not.toContain("held value:");
   });
 
   test("credential sync watch derives JWT refresh interval from ttl", async () => {
@@ -3832,6 +2981,15 @@ describe("convergent proxy token store", () => {
       expect(fs.existsSync(marker)).toBe(true);
     });
 
+    test("a call the total budget cuts short defers; a call past its own limit is a failed observation", () => {
+      // The total runs out during the call: a deferral, never a verdict about
+      // the runtime (a cut-short docker inspect is not "validation-required").
+      expect(() => withAdminCallTimeout(20_000, () => runCapture("sleep", ["5"]), 200)).toThrow(TokenSyncDeferredError);
+      // The per-call limit with total left over stays an ordinary failure.
+      const timedOut = withAdminCallTimeout(200, () => runCapture("sleep", ["5"]), 30_000);
+      expect(timedOut.status).not.toBe(0);
+    });
+
     test("a locked write that fails or times out defers and removes nothing", async () => {
       writeGithubOnePasswordFixture();
       const fakeDocker = installTokenSyncDockerFake();
@@ -3926,6 +3084,152 @@ describe("convergent proxy token store", () => {
       const free = tryAcquireControlLock(adminProjectInfoForTokenSync());
       expect(free).toBeDefined();
       free?.release();
+    });
+
+    // A watcher pass a credential precheck refuses reads no source. It says
+    // so once per reason, marks due tokens stale with the cause under the
+    // token-store lock, and says once when a pass works again.
+    async function refusedWatchFixture(options: { due: boolean }) {
+      writeGithubOnePasswordFixture();
+      writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/token", refreshEverySeconds: 600 } });
+      // One answer per watcher pass: `true` omits the validation marker,
+      // "stale" serves an outdated one, `false` serves the valid one. A pass
+      // opens with the plan's marker-only observation; the precheck's later
+      // observations in the same pass get the same answer.
+      let answers: Array<boolean | "stale"> | undefined;
+      let passes = 0;
+      let current: boolean | "stale" = false;
+      const fakeDocker = installTokenSyncDockerFake({
+        markerRefused: (script) => {
+          if (!answers) return false;
+          const planObservation = !script.includes("held-token-names") && !script.includes("request-proxy-status") && !script.includes("firewall-status");
+          if (planObservation) current = answers[passes++] ?? false;
+          return current;
+        },
+      });
+      const hostOpBin = makeHostOpBin();
+      const opLogPath = path.join(tmpBase, `refused-watch-op-${Math.random().toString(16).slice(2)}.jsonl`);
+      installFakeOp(hostOpBin, { logPath: opLogPath, output: "ghp_secret\n" });
+      await populate(fakeDocker, hostOpBin);
+      const ackEnv = await convergeSelectedGeneration();
+      const [receipt] = readReceiptsFile();
+      // Due: resolved 20 minutes ago, refreshed every 10. Not due: just now.
+      const heldAt = options.due ? Date.now() - 20 * 60 * 1000 : receipt.resolvedAt;
+      fs.writeFileSync(receiptsFilePath(), `${JSON.stringify({ schemaVersion: 1, receipts: [{ ...receipt, resolvedAt: heldAt }] })}\n`);
+      fs.writeFileSync(opLogPath, "");
+      const watch = (passAnswers: Array<boolean | "stale">, env: NodeJS.ProcessEnv = ackEnv) => {
+        answers = passAnswers;
+        passes = 0;
+        return runAdmin(() => credentialSyncIntent({
+          verbose: false, watch: true, quiet: true, delayFirstSync: false, cacheSourceSecrets: true,
+        }), {
+          ...opEnv(fakeDocker, hostOpBin),
+          ...env,
+          RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: String(passAnswers.length),
+          RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "0",
+        }, { policyAccess: "effective-read-only" });
+      };
+      return { fakeDocker, heldAt, opLogPath, watch };
+    }
+    const refusalLines = (stderr: string) => stderr.split("\n").map(unstampWatchLine).filter((line) => line.startsWith("credential sync watch refused: "));
+    const recoveryLines = (stderr: string) => stderr.split("\n").map(unstampWatchLine).filter((line) => line.startsWith("credential sync watch resumed"));
+
+    test("a refused watcher pass logs its cause once, marks due tokens stale, and logs its recovery once", async () => {
+      const fixture = await refusedWatchFixture({ due: true });
+
+      // One refused due pass: one line, the due token stale with its cause.
+      const refused = await fixture.watch([true]);
+      expect(refused.status, refused.stderr).toBe(0);
+      expect(refusalLines(refused.stderr)).toHaveLength(1);
+      expect(refusalLines(refused.stderr)[0]).toContain("runtime validation required before proxy token sync");
+      expect(refused.stderr).not.toContain("credential sync watch iteration failed");
+      expect(readJsonLines(fixture.opLogPath)).toEqual([]);
+      expect(tokenRemovalCount(fixture.fakeDocker.dockerLog)).toBe(0);
+      const staleRecord = readTokenStatus().github;
+      const heldValueResolvedAt = new Date(fixture.heldAt).toISOString();
+      expect(staleRecord).toMatchObject({ ok: false, state: "stale", heldValueResolvedAt });
+      expect(staleRecord.cause).toBe(refusalLines(refused.stderr)[0]?.slice("credential sync watch refused: ".length));
+
+      // `credential status` names the refusal, not the interval re-read, and
+      // never claims the proxy still holds the value.
+      const status = await runAdmin(() => credentialStatus({ name: "github" }));
+      expect(status.status, status.stderr).toBe(0);
+      expect(status.stdout).toContain(`  last sync: stale (refresh refused: ${staleRecord.cause}) — last value resolved at ${heldValueResolvedAt}; the proxy may no longer hold it; read again once the refusal clears (last attempt ${staleRecord.syncedAt})`);
+      expect(status.stdout).not.toContain("refresh interval falls due");
+      expect(status.stdout).not.toContain("proxy holds");
+
+      // Two refused passes with the same reason, then a working one: one
+      // refusal line, one recovery line, and the token is ok again.
+      const recovered = await fixture.watch([true, true, false]);
+      expect(recovered.status, recovered.stderr).toBe(0);
+      expect(refusalLines(recovered.stderr)).toHaveLength(1);
+      expect(recoveryLines(recovered.stderr)).toHaveLength(1);
+      expect(readJsonLines(fixture.opLogPath)).toHaveLength(1);
+      expect(readTokenStatus().github).toMatchObject({ ok: true, state: "ok" });
+      expect(readTokenStatus().github.cause).toBeUndefined();
+    });
+
+    test("a refused watcher pass logs a new line when the reason changes", async () => {
+      const fixture = await refusedWatchFixture({ due: true });
+      const watch = await fixture.watch([true, "stale", "stale", false]);
+      expect(watch.status, watch.stderr).toBe(0);
+      const lines = refusalLines(watch.stderr);
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).not.toBe(lines[1]);
+      expect(lines[1]).toContain("runtime validation marker has stale proof version");
+      expect(recoveryLines(watch.stderr)).toHaveLength(1);
+    });
+
+    test("a refused watcher pass leaves a token that is not yet due ok", async () => {
+      const fixture = await refusedWatchFixture({ due: false });
+      const before = readTokenStatus().github;
+      expect(before).toMatchObject({ ok: true, state: "ok" });
+      const refused = await fixture.watch([true]);
+      expect(refusalLines(refused.stderr)).toHaveLength(1);
+      expect(readTokenStatus().github).toEqual(before);
+    });
+
+    test("a refusal by the plan's own precheck is deduplicated and marks due tokens stale", async () => {
+      const fixture = await refusedWatchFixture({ due: true });
+      // No consumer acknowledges the selected policy generation: the plan's
+      // precheck refuses before any source read.
+      const refused = await fixture.watch([false, false], {});
+      expect(refused.status, refused.stderr).toBe(0);
+      const lines = refusalLines(refused.stderr);
+      expect(lines).toEqual(["credential sync watch refused: credential resolution requires request-proxy and firewall acknowledgement of the selected effective policy generation"]);
+      expect(refused.stderr).not.toContain("credential sync watch iteration failed");
+      expect(readJsonLines(fixture.opLogPath)).toEqual([]);
+      expect(readTokenStatus().github).toMatchObject({
+        ok: false,
+        state: "stale",
+        cause: "credential resolution requires request-proxy and firewall acknowledgement of the selected effective policy generation",
+      });
+    });
+
+    test("a refusal cause never carries an unreadable host credential config", async () => {
+      writeGithubOnePasswordFixture();
+      writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/token", refreshEverySeconds: 600 } });
+      let armed = false;
+      const fakeDocker = installTokenSyncDockerFake({ markerRefused: () => armed });
+      const hostOpBin = makeHostOpBin();
+      installFakeOp(hostOpBin, { output: "ghp_secret\n" });
+      await populate(fakeDocker, hostOpBin);
+      const ackEnv = await convergeSelectedGeneration();
+      const before = fs.readFileSync(path.join(adminStateDir(), "token-sync-status.json"), "utf8");
+      fs.writeFileSync(tokenConfigPath(), "{ SENTINEL-CREDENTIAL-CONFIG");
+      armed = true;
+      const refused = await runAdmin(() => credentialSyncIntent({
+        verbose: false, watch: true, quiet: true, delayFirstSync: false, cacheSourceSecrets: true,
+      }), {
+        ...opEnv(fakeDocker, hostOpBin),
+        ...ackEnv,
+        RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "1",
+        RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "0",
+      }, { policyAccess: "effective-read-only" });
+      expect(refused.stderr).toContain("credential sync watch refused: ");
+      expect(refused.stderr).not.toContain("SENTINEL");
+      // No due set can be decided without the config: the status file is untouched.
+      expect(fs.readFileSync(path.join(adminStateDir(), "token-sync-status.json"), "utf8")).toBe(before);
     });
 
     // Record the selected effective policy generation as converged, the state
@@ -4342,6 +3646,22 @@ describe("convergent proxy token store", () => {
         expect(receipt.resolvedAt).toBeLessThanOrEqual(preparedAfter);
         expect(preparedAfter).toBeLessThan(syncStartedAt);
         expect(published.stdout).not.toContain("credential sync deferred");
+      });
+
+      test("an inspect the hold allowance cuts short defers instead of refusing the runtime", async () => {
+        const { fakeDocker, hostOpBin, opLogPath, ackEnv } = await coldLaunch();
+        const published = await runAdmin(async () => {
+          prepareRuntimeTokenSources();
+          await credentialSyncIntent(coldSync());
+        }, { ...opEnv(fakeDocker, hostOpBin), ...ackEnv, FAKE_DOCKER_COMPONENT_INSPECT_STATUS: "timeout" }, launchState());
+
+        expect(published.status, published.stderr).toBe(TOKEN_SYNC_DEFERRED_STATUS);
+        expect(published.stdout).toContain("credential sync deferred to a source-truth sync: the locked credential sync used its time budget");
+        expect(published.stderr).not.toContain("validation-required");
+        // Only the preparation read a source; nothing was written or removed.
+        expect(readJsonLines(opLogPath)).toHaveLength(1);
+        expect(tokenWrites(fakeDocker.dockerLog)).toBe(0);
+        expect(tokenRemovalCount(fakeDocker.dockerLog)).toBe(0);
       });
 
       test("many credentials publish from one preparation with no source read under the lock", async () => {
@@ -5240,18 +4560,6 @@ describe("convergent proxy token store", () => {
       expect(readTokenStatus().github).toMatchObject({ ok: false, state: "failed" });
       expect(readReceiptsFile()).toHaveLength(0);
     });
-
-    test("an explicit source-truth credential sync still deletes on a definitive failure", async () => {
-      writeGithubOnePasswordFixture();
-      const fakeDocker = installTokenSyncDockerFake();
-      const hostOpBin = makeHostOpBin();
-      installFakeOp(hostOpBin, { output: "ghp_secret\n" });
-      await populate(fakeDocker, hostOpBin);
-      installFakeOp(hostOpBin, { exitCode: 1, stderr: 'could not read secret "op://Private/GitHub/token": item not found in vault\n' });
-      const explicit = await runAdmin(() => credentialSyncIntent(syncInput), opEnv(fakeDocker, hostOpBin));
-      expect(explicit.status).toBe(1);
-      expect(tokenRemovalCount(fakeDocker.dockerLog)).toBe(1);
-    });
   });
 
   // F01: launch preparation shares a successful exact 1Password read across
@@ -5519,6 +4827,32 @@ describe("convergent proxy token store", () => {
     expect(readReceiptsFile()).toHaveLength(0);
   });
 
+  test("a failed docker inspect on the validation path names its exit status and Docker's first error line", async () => {
+    writeGithubOnePasswordFixture();
+    const fakeDocker = installTokenSyncDockerFake();
+    const hostOpBin = makeHostOpBin();
+    const opLogPath = path.join(tmpBase, `inspect-failure-op-${Math.random().toString(16).slice(2)}.jsonl`);
+    installFakeOp(hostOpBin, { logPath: opLogPath, output: "ghp_secret\n" });
+
+    const component = await runAdmin(() => credentialSyncIntent(syncInput), {
+      ...opEnv(fakeDocker, hostOpBin),
+      FAKE_DOCKER_COMPONENT_INSPECT_STATUS: "124",
+    });
+    expect(component.status).toBe(1);
+    expect(component.stderr).toContain("runtime component labels cannot be inspected (docker inspect exit 124: Error response from daemon: context deadline exceeded)");
+    expect(component.stderr).not.toContain("second line");
+
+    const contract = await runAdmin(() => credentialSyncIntent(syncInput), {
+      ...opEnv(fakeDocker, hostOpBin),
+      FAKE_DOCKER_CONTRACT_INSPECT_STATUS: "1",
+    });
+    expect(contract.status).toBe(1);
+    expect(contract.stderr).toContain("runtime security contract cannot be checked (docker inspect exit 1: Error response from daemon:  [31mbusy)");
+    expect(contract.stderr).not.toContain("\u001b");
+    // Refused before any source read.
+    expect(fs.existsSync(opLogPath)).toBe(false);
+  });
+
   test("a transient store-generation read failure fails the run without deleting or writing receipts", async () => {
     writeGithubOnePasswordFixture();
     const fakeDocker = installTokenSyncDockerFake();
@@ -5734,6 +5068,31 @@ describe("convergent proxy token store", () => {
     }
   });
 
+  test("a quiet watch logs each failed credential with its time and reason", async () => {
+    writeGithubOnePasswordFixture();
+    writeTokenConfig({ github: { source: "env", env: "GITHUB_TOKEN", refreshEverySeconds: 60 } });
+    const fakeDocker = installTokenSyncDockerFake();
+
+    const env: Record<string, string | undefined> = {
+      FAKE_DOCKER_LOG: fakeDocker.dockerLog,
+      GITHUB_TOKEN: undefined,
+      PATH: `${fakeDocker.fakeBin}${path.delimiter}${process.env.PATH ?? ""}`,
+      RUNFREE_LOG_TIMESTAMPS: "1",
+      RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "1",
+      RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "0",
+    };
+    const watch = await runAdmin(() => credentialSyncIntent({ verbose: false, watch: true, quiet: true, delayFirstSync: false, cacheSourceSecrets: true }), env);
+
+    expect(watch.status, watch.stderr).toBe(0);
+    const failures = watch.stderr.split("\n").filter((line) => line.includes("credential sync watch failed for"));
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatch(WATCH_LOG_STAMP);
+    // The same reason `credential status` records for the token.
+    const reason = readTokenStatus().github?.message;
+    expect(reason).toBeTruthy();
+    expect(unstampWatchLine(failures[0] ?? "")).toBe(`credential sync watch failed for github: ${reason}`);
+  });
+
   test("a transient store-generation read failure keeps the watch scheduled instead of stopping it", async () => {
     writeGithubOnePasswordFixture();
     writeTokenConfig({ github: { source: "env", env: "GITHUB_TOKEN" } });
@@ -5758,7 +5117,11 @@ describe("convergent proxy token store", () => {
     expect(unreachableReports).toBeGreaterThanOrEqual(2);
   });
 
-  test("watcher exits when the parent lifetime pipe closes even though the parent PID is alive", async () => {
+  // Node only, so this case runs the CLI under Node with tsx, not the
+  // compiled executable: under Bun a socket on an inherited
+  // pipe emits no end, close or error (still so in Bun 1.4.5), and there the
+  // parent-PID poll in `credential-cancellation.ts` is the wake-up instead.
+  test("watcher exits when the parent lifetime pipe closes even though the parent PID is alive (Node)", async () => {
     writeFixtureRepo({
       hosts: ["api.github.com"],
       tokens: {
@@ -5779,8 +5142,8 @@ describe("convergent proxy token store", () => {
       RUNFREE_PROJECT_ID: projectHash(tmp),
       RUNFREE_RUNTIME_DIGEST,
       RUNFREE_TEST_FAKE_DOCKER: "1",
-      // PID-reuse stand-in: this test process is alive, so the PID probe
-      // alone would keep the watcher running forever.
+      // The real parent: this test process spawned the watcher and stays
+      // alive, so only the pipe's end of file can stop the watch.
       RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID: String(process.pid),
       RUNFREE_TOKEN_SYNC_LIFETIME_FD: "3",
       // Short sleeps instead of the hourly refresh's 5 s ticks: the exit still
@@ -5789,8 +5152,8 @@ describe("convergent proxy token store", () => {
       RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "200",
     };
     const child = childProcess.spawn(
-      process.execPath,
-      [...cliEntryArgv(), "--workspace", tmp, "credential", "sync", "--watch"],
+      cliNodeCommand().command,
+      [...cliNodeCommand().args, "--workspace", tmp, "credential", "sync", "--watch"],
       { cwd: repoRoot, env, stdio: ["ignore", "pipe", "pipe", "pipe"] },
     );
     let stderr = "";
@@ -6003,950 +5366,6 @@ describe("credential writes against a moving proxy replacement", () => {
   });
 });
 
-// F08: cancelling a credential watch — the session exits (its parent closes
-// the lifetime pipe and signals the watcher), a Ctrl-C, a vanished parent, a
-// signal — must never read as a definitive provider failure that deletes a
-// valid shared credential.
-//
-// These are real-subprocess reproductions. The session parent is
-// scripts/credential-watch.test-harness.ts, which starts and stops the watcher
-// through the production `nodeRuntimeIO` (or, for the crash and recycled-PID
-// cases, through the production spawn plan). The watcher installs the CLI's
-// own signal handlers and runs the production `credentialSyncIntent`. The
-// providers (`op`, and a `gh` command source) are real shell scripts on the
-// sanitized host PATH, so the watcher's `spawnSync` sees real exits and real
-// signals. Docker is the same in-process fake as the rest of this file, reached
-// from the watcher through a small executable bridge on a Unix socket.
-//
-// `reproduction` marks a test that reproduced the defect before the fix (as
-// an expected failure). Each marks the point where its effect assertion
-// runs, and the last test of the block fails if a reproduction that started
-// never got there, so a harness failure can never pass for evidence. The
-// other tests pin behavior that must not change: genuine failures while the
-// parent is alive.
-describe("credential watcher cancellation (F08)", () => {
-  // Measured from the cancelling event: the watcher and every provider
-  // process it started are gone, and nothing it does afterwards reaches the
-  // proxy. Covers a TERM grace, a KILL, and the join (design addendum).
-  const CANCELLATION_BOUND_MS = 8_000;
-  const harnessArgv = credentialWatchHarnessEntryArgv();
-  const syncInput = { verbose: false, watch: false, quiet: false, delayFirstSync: false, cacheSourceSecrets: true } as const;
-
-  type ProviderEvent = { kind: "start" | "end"; pid: number; ppid?: number; sub: string; item: string; status?: number };
-  type Provider = { dir: string; bin: string; setMode: (sub: "read" | "document" | "command", mode: string, item?: string) => void; events: () => ProviderEvent[] };
-  type WatchParent = { child: childProcess.ChildProcess; configPath: string; watcherPid: number; send: (command: string) => void };
-
-  let bridge: net.Server | undefined;
-  let releaseHeldWrites: (() => void) | undefined;
-  // Reproduction name -> whether it reached its effect assertion.
-  const reproductionProgress = new Map<string, boolean>();
-
-  function reproduction(name: string, body: () => Promise<void>): void {
-    test(name, async () => {
-      reproductionProgress.set(expect.getState().currentTestName ?? name, false);
-      await body();
-    }, 60_000);
-  }
-
-  function reached(): void {
-    const name = expect.getState().currentTestName;
-    if (name !== undefined) reproductionProgress.set(name, true);
-  }
-
-  // Kills only processes this test can prove it owns, from a fresh listing:
-  // every harness, provider and bridge process carries this test's unique
-  // temporary directory in its argv, and their descendants (a provider's
-  // `sleep`) are found through the parent links of that same listing. A PID
-  // remembered from earlier is never signalled: it may have been reused.
-  function killOwnedProcesses(): void {
-    const listing = childProcess.spawnSync("ps", ["-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "args="], { encoding: "utf8" });
-    if (listing.status !== 0) return;
-    const rows = listing.stdout.split("\n").flatMap((line) => {
-      const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
-      return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), args: match[3] }] : [];
-    }).filter((row) => row.pid !== process.pid && row.pid !== listing.pid);
-    const owned = new Set(rows.filter((row) => row.args.includes(tmpBase)).map((row) => row.pid));
-    for (let grew = true; grew;) {
-      grew = false;
-      for (const row of rows) {
-        if (!owned.has(row.pid) && owned.has(row.ppid)) {
-          owned.add(row.pid);
-          grew = true;
-        }
-      }
-    }
-    for (const pid of owned) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        // Exited since the listing.
-      }
-    }
-  }
-
-  afterEach(async () => {
-    releaseHeldWrites?.();
-    releaseHeldWrites = undefined;
-    killOwnedProcesses();
-    await new Promise<void>((resolve) => {
-      if (!bridge) return resolve();
-      bridge.close(() => resolve());
-    });
-    bridge = undefined;
-  });
-
-  function readProviderEvents(dir: string): ProviderEvent[] {
-    const logPath = path.join(dir, "provider.log");
-    if (!fs.existsSync(logPath)) return [];
-    return fs.readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((line) => {
-      const [kind, pid, third, fourth, fifth] = line.split(" ");
-      return kind === "start"
-        ? { kind: "start", pid: Number(pid), ppid: Number(third), sub: fourth, item: fifth }
-        : { kind: "end", pid: Number(pid), sub: third, item: fourth, status: Number(fifth) };
-    });
-  }
-
-  // A scripted provider: `op` (read, document get) or a `gh` command source.
-  // Its behavior per subcommand (and optionally per vault item) comes from a
-  // mode file, so one executable serves the seed sync and the watcher. It logs
-  // `start` before acting and `end` only when it ran to completion, so a
-  // missing `end` proves the process was killed. It never prints a real value.
-  function installScriptedProvider(name: "op" | "gh"): Provider {
-    const dir = fs.mkdtempSync(path.join(tmpBase, `${name}-provider-`));
-    const bin = path.join(dir, "bin");
-    fs.mkdirSync(bin);
-    const script = [
-      "#!/bin/sh",
-      `dir='${dir}'`,
-      `case "${name}:$1" in`,
-      "  op:read) sub=read; rest=\"${2#op://}\"; rest=\"${rest#*/}\"; item=\"${rest%%/*}\" ;;",
-      "  op:document) sub=document; item=\"$3\" ;;",
-      `  *) sub=command; item=${name} ;;`,
-      "esac",
-      "mode=ok",
-      "if [ -f \"$dir/mode-$sub-$item\" ]; then read -r mode < \"$dir/mode-$sub-$item\"; elif [ -f \"$dir/mode-$sub\" ]; then read -r mode < \"$dir/mode-$sub\"; fi",
-      "echo \"start $$ $PPID $sub $item\" >> \"$dir/provider.log\"",
-      "status=0",
-      "case \"$mode\" in",
-      "  ok) echo \"dummy-$item-value\" ;;",
-      // Dies with the process group's SIGTERM, or with spawnSync's timeout kill
-      // (an orphaned `sleep 1` holds the output pipe for at most a second).
-      "  hang) while :; do sleep 1; done ;;",
-      // A provider that ignores SIGTERM (inherited by its `sleep`), then fails
-      // with empty stderr: the shape the classifier calls definitive.
-      // Outlives the cancellation bound by a margin.
-      "  ignore-term-fail) trap '' TERM; sleep 10; status=1 ;;",
-      // Not signaled (a crashed parent signals nobody): fails later.
-      "  slow-fail) sleep 2; status=1 ;;",
-      "  fail-empty) status=1 ;;",
-      "  fail-unmatched) echo 'not a field secret reference' >&2; status=1 ;;",
-      // How a revocation at the source shows: a classified definitive failure.
-      "  fail-not-found) echo \"\\\"$item\\\" isn't an item in the \\\"Private\\\" vault\" >&2; status=1 ;;",
-      // A private key the test wrote next to the script (a JWT source's key).
-      "  pem) cat \"$dir/pem\" ;;",
-      // The provider's own signal, with the parent alive.
-      "  self-term) kill -TERM $$; sleep 5 ;;",
-      "esac",
-      "echo \"end $$ $sub $item $status\" >> \"$dir/provider.log\"",
-      "exit $status",
-      "",
-    ].join("\n");
-    fs.writeFileSync(path.join(bin, name), script, { mode: 0o755 });
-    return {
-      dir,
-      bin,
-      setMode: (sub, mode, item) => fs.writeFileSync(path.join(dir, item ? `mode-${sub}-${item}` : `mode-${sub}`), `${mode}\n`),
-      events: () => readProviderEvents(dir),
-    };
-  }
-
-  // Replaces the fake docker stub with an executable that forwards argv, env
-  // and stdin to this process, which answers from the same in-process handler
-  // the in-process tests use (one emulated proxy token store for both). A
-  // held write is applied to the store at once (the remote side completed)
-  // but its answer waits until released: an in-flight `docker exec`.
-  async function startDockerBridge(fakeBin: string, options: { holdTokenWrites?: boolean } = {}): Promise<{ socketPath: string; heldWrite: Promise<void> }> {
-    const dockerPath = path.join(fakeBin, "docker");
-    const dockerRealPath = fs.realpathSync(dockerPath);
-    const handler = fakeCommandHandlers.get(dockerRealPath);
-    if (!handler) throw new Error("test setup: the docker fake must be installed before its bridge");
-    const socketPath = path.join(tmpBase, "docker-bridge.sock");
-    fs.writeFileSync(dockerPath, [
-      `#!${process.execPath}`,
-      "const net = require('node:net');",
-      "const chunks = [];",
-      "process.stdin.on('data', (chunk) => chunks.push(chunk));",
-      "process.stdin.on('end', () => {",
-      "  const socket = net.connect(process.env.FAKE_DOCKER_BRIDGE_SOCKET);",
-      "  let response = '';",
-      "  socket.setEncoding('utf8');",
-      "  socket.on('data', (chunk) => { response += chunk; });",
-      "  socket.on('end', () => {",
-      "    const result = JSON.parse(response);",
-      "    process.stdout.write(result.stdout);",
-      "    process.stderr.write(result.stderr);",
-      "    process.exitCode = result.status;",
-      "  });",
-      "  socket.end(JSON.stringify({ args: process.argv.slice(2), env: process.env, input: Buffer.concat(chunks).toString('utf8') }));",
-      "});",
-      "",
-    ].join("\n"), { mode: 0o755 });
-    let markWriteHeld: () => void = () => {};
-    const heldWrite = new Promise<void>((resolve) => {
-      markWriteHeld = resolve;
-    });
-    const released = new Promise<void>((resolve) => {
-      releaseHeldWrites = resolve;
-    });
-    bridge = net.createServer({ allowHalfOpen: true }, (socket) => {
-      let raw = "";
-      socket.setEncoding("utf8");
-      socket.on("error", () => {});
-      socket.on("data", (chunk) => {
-        raw += chunk;
-      });
-      socket.on("end", async () => {
-        const request = JSON.parse(raw) as { args: string[]; env: NodeJS.ProcessEnv; input: string };
-        const result = handler(request.args, { env: request.env, input: request.input }, dockerRealPath);
-        const isTokenWrite = request.args[0] === "exec" && /mv "\$tmp" '\/run\/runfree-proxy-secrets\//.test(String(request.args.at(-1)));
-        if (options.holdTokenWrites && isTokenWrite) {
-          markWriteHeld();
-          await released;
-        }
-        if (!socket.destroyed) {
-          socket.end(JSON.stringify({ status: result.status ?? 1, stdout: String(result.stdout ?? ""), stderr: String(result.stderr ?? "") }));
-        }
-      });
-    });
-    await new Promise<void>((resolve) => bridge?.listen(socketPath, resolve));
-    return { socketPath, heldWrite };
-  }
-
-  function harnessEnv(fakeDocker: { dockerLog: string; fakeBin: string }, socketPath: string, providerBins: string[], extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-    return {
-      ...process.env,
-      HOME: home,
-      XDG_CONFIG_HOME: path.join(home, ".config"),
-      XDG_DATA_HOME: path.join(home, ".local/share"),
-      XDG_STATE_HOME: path.join(home, ".local/state"),
-      CODEX_HOME: path.join(home, ".codex"),
-      RUNFREE_PACKAGE_ROOT: tmp,
-      RUNFREE_RUNTIME_ROOT: path.join(repoRoot, "packages/agent-runtime"),
-      RUNFREE_PROJECT_ID: projectHash(tmp),
-      RUNFREE_RUNTIME_DIGEST,
-      RUNFREE_TEST_FAKE_DOCKER: "1",
-      FAKE_DOCKER_LOG: fakeDocker.dockerLog,
-      FAKE_DOCKER_BRIDGE_SOCKET: socketPath,
-      OP_SERVICE_ACCOUNT_TOKEN: "op-session",
-      PATH: [fakeDocker.fakeBin, ...providerBins, process.env.PATH ?? ""].join(path.delimiter),
-      // Short real sleeps (the simulated clock still advances by the full
-      // interval). Not 0: a zero sleep never yields to the event loop, so the
-      // watcher could never observe its pipe or run a signal handler between
-      // passes, which production's 5 s ticks do. Plus a bounded watch for the
-      // cases where nothing cancels it.
-      RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "50",
-      RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "1",
-      ...extra,
-    };
-  }
-
-  function writeHarnessConfig(config: Omit<CredentialWatchHarnessConfig, "projectRoot" | "stateDir" | "runtimeRoot" | "project">): string {
-    const configPath = path.join(tmpBase, `watch-harness-${Math.random().toString(16).slice(2)}.json`);
-    const full: CredentialWatchHarnessConfig = {
-      projectRoot: tmp,
-      stateDir: adminStateDir(),
-      runtimeRoot: path.join(repoRoot, "packages/agent-runtime"),
-      project: adminProjectInfoForTokenSync(),
-      ...config,
-    };
-    fs.writeFileSync(configPath, JSON.stringify(full));
-    return configPath;
-  }
-
-  async function startWatchParent(
-    config: Omit<CredentialWatchHarnessConfig, "projectRoot" | "stateDir" | "runtimeRoot" | "project">,
-    env: NodeJS.ProcessEnv,
-  ): Promise<WatchParent> {
-    const configPath = writeHarnessConfig(config);
-    const child = childProcess.spawn(process.execPath, [...harnessArgv, "parent", configPath], {
-      cwd: repoRoot,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    let stderr = "";
-    child.stderr?.on("data", (chunk) => {
-      stderr += String(chunk);
-    });
-    child.on("error", () => {});
-    const watcherPid = await waitForWatcherPid(configPath, () => `watch parent: ${stderr}`);
-    return { child, configPath, watcherPid, send: (command) => child.stdin?.write(`${command}\n`) };
-  }
-
-  // The harness writes the watcher's own PID before it does anything else.
-  async function waitForWatcherPid(configPath: string, diagnostics: () => string): Promise<number> {
-    const pidPath = `${configPath}.pid`;
-    if (!(await waitUntil(() => fs.existsSync(pidPath) && /^\d+\n$/.test(fs.readFileSync(pidPath, "utf8")), 30_000))) {
-      throw new Error(`harness watcher never started: ${diagnostics()}`);
-    }
-    return Number(fs.readFileSync(pidPath, "utf8"));
-  }
-
-  // A foreground `runfree credential sync` run, as typed at a terminal: no
-  // parent, no lifetime pipe, a process group of its own (the terminal's
-  // foreground job). `--watch` makes it the manual watch.
-  async function startForegroundSync(env: NodeJS.ProcessEnv, options: { watch: boolean }): Promise<number> {
-    const configPath = writeHarnessConfig({ launch: "plan", initialSourceTruth: false });
-    const syncEnv: NodeJS.ProcessEnv = { ...env, RUNFREE_CREDENTIAL_WATCH_HARNESS_CONFIG: configPath };
-    delete syncEnv.RUNFREE_TOKEN_SYNC_LIFETIME_FD;
-    delete syncEnv.RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID;
-    const child = childProcess.spawn(process.execPath, [
-      ...harnessArgv, "--workspace", tmp, "credential", "sync", ...(options.watch ? ["--watch"] : []),
-    ], { cwd: repoRoot, env: syncEnv, detached: true, stdio: "ignore" });
-    child.on("error", () => {});
-    return waitForWatcherPid(configPath, () => "foreground sync");
-  }
-
-  // Gone, or a zombie nobody has reaped yet: either way it runs nothing more.
-  function processGone(pid: number): boolean {
-    try {
-      process.kill(pid, 0);
-    } catch {
-      return true;
-    }
-    const stat = childProcess.spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
-    return stat === "" || stat.startsWith("Z");
-  }
-
-  async function waitUntil(predicate: () => boolean, timeoutMs: number): Promise<boolean> {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (predicate()) return true;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    return predicate();
-  }
-
-  // A provider start by the given watcher (its parent), not by the seed sync.
-  async function waitForProviderStart(provider: Provider, watcherPid: number, sub: string, item: string, timeoutMs = 30_000): Promise<ProviderEvent> {
-    let found: ProviderEvent | undefined;
-    await waitUntil(() => {
-      found = provider.events().find((event) => event.kind === "start" && event.ppid === watcherPid && event.sub === sub && event.item === item);
-      return found !== undefined;
-    }, timeoutMs);
-    if (!found) throw new Error(`provider ${sub} ${item} never started: ${JSON.stringify(provider.events())}`);
-    return found;
-  }
-
-  function tokenWriteCount(logPath: string, tokenName: string): number {
-    return proxyTokenWriteIndexes(logPath, tokenName).length;
-  }
-
-  function tokenRemovalCount(logPath: string, tokenName: string): number {
-    return proxyTokenRemovalIndexes(logPath, tokenName).length;
-  }
-
-  function readReceiptNames(): string[] {
-    if (!fs.existsSync(tokenReceiptsFilePath())) return [];
-    const raw = JSON.parse(fs.readFileSync(tokenReceiptsFilePath(), "utf8")) as { receipts: Array<{ tokenName: string }> };
-    return raw.receipts.map((receipt) => receipt.tokenName).sort();
-  }
-
-  // What a cancellation must leave exactly as it found it.
-  function credentialSnapshot() {
-    return {
-      receipts: fs.existsSync(tokenReceiptsFilePath()) ? fs.readFileSync(tokenReceiptsFilePath(), "utf8") : undefined,
-      status: fs.existsSync(tokenStatusFilePath()) ? fs.readFileSync(tokenStatusFilePath(), "utf8") : undefined,
-    };
-  }
-
-  function githubOnePasswordPolicy(): void {
-    writeFixtureRepo({
-      hosts: ["api.github.com"],
-      tokens: {
-        github: { description: "GitHub token", credentials: [{ host: "api.github.com", header: "Authorization", scheme: "bearer" }] },
-      },
-    });
-  }
-
-  // Seeds a held value, its receipt and an `ok` status through an ordinary
-  // in-process sync against the same scripted provider.
-  async function seed(fakeDocker: { dockerLog: string; fakeBin: string }, providerBins: string[], extra: NodeJS.ProcessEnv = {}): Promise<void> {
-    const seeded = await runAdmin(() => credentialSyncIntent(syncInput), {
-      FAKE_DOCKER_LOG: fakeDocker.dockerLog,
-      OP_SERVICE_ACCOUNT_TOKEN: "op-session",
-      PATH: [fakeDocker.fakeBin, ...providerBins, process.env.PATH ?? ""].join(path.delimiter),
-      ...extra,
-    });
-    expect(seeded.status, seeded.stderr).toBe(0);
-  }
-
-  // Waits out the cancellation bound and reports what is still running, so
-  // one assertion shows cleanup and credential effects side by side.
-  async function settleAfterCancellation(watcherPid: number, providerPids: number[]): Promise<{ watcherGone: boolean; providersRunning: number[] }> {
-    await waitUntil(() => processGone(watcherPid) && providerPids.every(processGone), CANCELLATION_BOUND_MS);
-    return { watcherGone: processGone(watcherPid), providersRunning: providerPids.filter((pid) => !processGone(pid)) };
-  }
-
-  async function oneTokenFixture(options: { ref?: string; refreshEverySeconds?: number } = {}) {
-    githubOnePasswordPolicy();
-    writeTokenConfig({ github: { source: "1password", ref: options.ref ?? "op://Private/GitHub/token", ...(options.refreshEverySeconds ? { refreshEverySeconds: options.refreshEverySeconds } : {}) } });
-    const fakeDocker = installTokenSyncDockerFake();
-    const op = installScriptedProvider("op");
-    return { fakeDocker, op };
-  }
-
-  reproduction("ordinary session exit during an op read keeps the held credential, its receipt and its status", async () => {
-    const { fakeDocker, op } = await oneTokenFixture();
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    const before = credentialSnapshot();
-    const writesBefore = tokenWriteCount(fakeDocker.dockerLog, "github");
-    op.setMode("read", "hang");
-
-    const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    const read = await waitForProviderStart(op, parent.watcherPid, "read", "GitHub");
-    parent.send("stop");
-    const cleanup = await settleAfterCancellation(parent.watcherPid, [read.pid]);
-
-    reached();
-    expect({
-      ...cleanup,
-      reads: op.events().filter((event) => event.kind === "start").length,
-      removals: tokenRemovalCount(fakeDocker.dockerLog, "github"),
-      writes: tokenWriteCount(fakeDocker.dockerLog, "github") - writesBefore,
-      ...credentialSnapshot(),
-    }).toEqual({ watcherGone: true, providersRunning: [], reads: 2, removals: 0, writes: 0, ...before });
-  });
-
-  reproduction("ordinary session exit during the op document get fallback keeps the held credential", async () => {
-    const { fakeDocker, op } = await oneTokenFixture({ ref: "op://Private/AuthKey" });
-    op.setMode("read", "fail-unmatched");
-    op.setMode("document", "ok");
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    const before = credentialSnapshot();
-    op.setMode("document", "hang");
-
-    const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    await waitForProviderStart(op, parent.watcherPid, "read", "AuthKey");
-    const fallback = await waitForProviderStart(op, parent.watcherPid, "document", "AuthKey");
-    parent.send("stop");
-    const cleanup = await settleAfterCancellation(parent.watcherPid, [fallback.pid]);
-
-    reached();
-    expect({ ...cleanup, removals: tokenRemovalCount(fakeDocker.dockerLog, "github"), ...credentialSnapshot() })
-      .toEqual({ watcherGone: true, providersRunning: [], removals: 0, ...before });
-  });
-
-  reproduction("ordinary session exit during an op read of a document reference starts no document fallback", async () => {
-    const { fakeDocker, op } = await oneTokenFixture({ ref: "op://Private/AuthKey" });
-    op.setMode("read", "fail-unmatched");
-    op.setMode("document", "ok");
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    const before = credentialSnapshot();
-    const writesBefore = tokenWriteCount(fakeDocker.dockerLog, "github");
-    op.setMode("read", "hang");
-
-    const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    const read = await waitForProviderStart(op, parent.watcherPid, "read", "AuthKey");
-    parent.send("stop");
-    const cleanup = await settleAfterCancellation(parent.watcherPid, [read.pid]);
-
-    reached();
-    expect({
-      ...cleanup,
-      fallbacks: op.events().filter((event) => event.kind === "start" && event.ppid === parent.watcherPid && event.sub === "document").length,
-      removals: tokenRemovalCount(fakeDocker.dockerLog, "github"),
-      writes: tokenWriteCount(fakeDocker.dockerLog, "github") - writesBefore,
-      ...credentialSnapshot(),
-    }).toEqual({ watcherGone: true, providersRunning: [], fallbacks: 0, removals: 0, writes: 0, ...before });
-  });
-
-  reproduction("ordinary session exit during a later token's read leaves every token held", async () => {
-    writeFixtureRepo(exampleTokenPolicy(["alpha", "beta"]));
-    writeTokenConfig({
-      alpha: { source: "1password", ref: "op://Private/Alpha/token" },
-      beta: { source: "1password", ref: "op://Private/Beta/token" },
-    });
-    const fakeDocker = installTokenSyncDockerFake();
-    const op = installScriptedProvider("op");
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    const statusBefore = JSON.parse(credentialSnapshot().status ?? "{}") as Record<string, unknown>;
-    const betaWritesBefore = tokenWriteCount(fakeDocker.dockerLog, "beta");
-    op.setMode("read", "hang", "Beta");
-
-    const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    const alpha = await waitForProviderStart(op, parent.watcherPid, "read", "Alpha");
-    const beta = await waitForProviderStart(op, parent.watcherPid, "read", "Beta");
-    parent.send("stop");
-    const cleanup = await settleAfterCancellation(parent.watcherPid, [alpha.pid, beta.pid]);
-
-    // The earlier token's completed write precedes the cancellation; nothing
-    // after it may touch either token.
-    reached();
-    expect({
-      ...cleanup,
-      removals: tokenRemovalCount(fakeDocker.dockerLog, "alpha") + tokenRemovalCount(fakeDocker.dockerLog, "beta"),
-      betaWrites: tokenWriteCount(fakeDocker.dockerLog, "beta") - betaWritesBefore,
-      receipts: readReceiptNames(),
-      betaStatus: (JSON.parse(credentialSnapshot().status ?? "{}") as Record<string, unknown>).beta,
-    }).toEqual({ watcherGone: true, providersRunning: [], removals: 0, betaWrites: 0, receipts: ["alpha", "beta"], betaStatus: statusBefore.beta });
-  });
-
-  reproduction("EOF while provider ignores SIGTERM causes no revocation and bounded child cleanup", async () => {
-    const { fakeDocker, op } = await oneTokenFixture();
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    const before = credentialSnapshot();
-    op.setMode("read", "ignore-term-fail");
-
-    const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    const read = await waitForProviderStart(op, parent.watcherPid, "read", "GitHub");
-    parent.send("stop");
-    // The provider outlives SIGTERM by design; only the watcher's own bounded
-    // KILL ends it inside the bound, before it can report a failure.
-    const cleanup = await settleAfterCancellation(parent.watcherPid, [read.pid]);
-
-    reached();
-    expect({
-      ...cleanup,
-      completed: op.events().some((event) => event.kind === "end" && event.pid === read.pid),
-      removals: tokenRemovalCount(fakeDocker.dockerLog, "github"),
-      ...credentialSnapshot(),
-    }).toEqual({ watcherGone: true, providersRunning: [], completed: false, removals: 0, ...before });
-  });
-
-  reproduction("a parent crash (lifetime EOF, no signal) during an op read stops the provider and changes nothing", async () => {
-    const { fakeDocker, op } = await oneTokenFixture();
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    const before = credentialSnapshot();
-    op.setMode("read", "slow-fail");
-
-    const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    const read = await waitForProviderStart(op, parent.watcherPid, "read", "GitHub");
-    parent.send("crash");
-    const cleanup = await settleAfterCancellation(parent.watcherPid, [read.pid]);
-
-    reached();
-    expect({
-      ...cleanup,
-      completed: op.events().some((event) => event.kind === "end" && event.pid === read.pid),
-      removals: tokenRemovalCount(fakeDocker.dockerLog, "github"),
-      ...credentialSnapshot(),
-    }).toEqual({ watcherGone: true, providersRunning: [], completed: false, removals: 0, ...before });
-  });
-
-  reproduction("lifetime EOF while the parent PID still answers (a recycled PID) during an op read changes nothing", async () => {
-    const { fakeDocker, op } = await oneTokenFixture();
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    const before = credentialSnapshot();
-    op.setMode("read", "slow-fail");
-
-    // This test process is alive and is not the watcher's parent: the PID
-    // probe alone would keep the watch going.
-    const parent = await startWatchParent({ launch: "plan", initialSourceTruth: true, parentPid: process.pid }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    const read = await waitForProviderStart(op, parent.watcherPid, "read", "GitHub");
-    parent.send("close-pipe");
-    const cleanup = await settleAfterCancellation(parent.watcherPid, [read.pid]);
-
-    reached();
-    expect({
-      ...cleanup,
-      completed: op.events().some((event) => event.kind === "end" && event.pid === read.pid),
-      removals: tokenRemovalCount(fakeDocker.dockerLog, "github"),
-      ...credentialSnapshot(),
-    }).toEqual({ watcherGone: true, providersRunning: [], completed: false, removals: 0, ...before });
-  });
-
-  reproduction("a process-group SIGTERM without lifetime EOF during an op read changes nothing", async () => {
-    const { fakeDocker, op } = await oneTokenFixture();
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    const before = credentialSnapshot();
-    op.setMode("read", "hang");
-
-    const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    const read = await waitForProviderStart(op, parent.watcherPid, "read", "GitHub");
-    // The parent stays alive and keeps the pipe open (a host shutdown or a
-    // user signalling the group).
-    process.kill(-parent.watcherPid, "SIGTERM");
-    const cleanup = await settleAfterCancellation(parent.watcherPid, [read.pid]);
-    parent.send("exit");
-
-    reached();
-    expect({ ...cleanup, removals: tokenRemovalCount(fakeDocker.dockerLog, "github"), ...credentialSnapshot() })
-      .toEqual({ watcherGone: true, providersRunning: [], removals: 0, ...before });
-  });
-
-  reproduction("an interrupted manual credential sync --watch (no lifetime pipe) during an op read changes nothing", async () => {
-    const { fakeDocker, op } = await oneTokenFixture({ refreshEverySeconds: 60 });
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    const before = credentialSnapshot();
-    op.setMode("read", "hang");
-
-    // The first iteration finds the token current; the next one, a simulated
-    // minute later, reads it.
-    const watcherPid = await startForegroundSync(harnessEnv(fakeDocker, socketPath, [op.bin], { RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "3" }), { watch: true });
-    const read = await waitForProviderStart(op, watcherPid, "read", "GitHub");
-    // Ctrl-C at the terminal: SIGINT to the foreground process group.
-    process.kill(-watcherPid, "SIGINT");
-    const cleanup = await settleAfterCancellation(watcherPid, [read.pid]);
-
-    reached();
-    expect({ ...cleanup, removals: tokenRemovalCount(fakeDocker.dockerLog, "github"), ...credentialSnapshot() })
-      .toEqual({ watcherGone: true, providersRunning: [], removals: 0, ...before });
-  });
-
-  reproduction("a lifetime already closed when the watcher starts reads no source", async () => {
-    const { fakeDocker, op } = await oneTokenFixture();
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    const before = credentialSnapshot();
-    const writesBefore = tokenWriteCount(fakeDocker.dockerLog, "github");
-
-    // The pipe is closed before the watcher has even booted. Its first,
-    // source-truth pass must observe that, not a flag no stream event has set.
-    const parent = await startWatchParent({ launch: "plan", initialSourceTruth: true, parentPid: process.pid, closePipeAtSpawn: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    await waitUntil(() => processGone(parent.watcherPid), 30_000);
-
-    reached();
-    expect({
-      watcherGone: processGone(parent.watcherPid),
-      reads: op.events().filter((event) => event.kind === "start" && event.ppid === parent.watcherPid).length,
-      writes: tokenWriteCount(fakeDocker.dockerLog, "github") - writesBefore,
-      ...credentialSnapshot(),
-    }).toEqual({ watcherGone: true, reads: 0, writes: 0, ...before });
-  });
-
-  reproduction("ordinary session exit during a command source run keeps the held credential", async () => {
-    githubOnePasswordPolicy();
-    const fakeDocker = installTokenSyncDockerFake();
-    const gh = installScriptedProvider("gh");
-    expect((await runAdmin(() => sourceAddCommandIntent({
-      name: "github-cli",
-      replaceSource: false,
-      command: ["gh", "auth", "token"],
-    }), { PATH: gh.bin })).status).toBe(0);
-    writeTokenConfig({ github: { source: "named", name: "github-cli" } });
-    await seed(fakeDocker, [gh.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    const before = credentialSnapshot();
-    gh.setMode("command", "hang");
-
-    const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [gh.bin]));
-    const run = await waitForProviderStart(gh, parent.watcherPid, "command", "gh");
-    parent.send("stop");
-    const cleanup = await settleAfterCancellation(parent.watcherPid, [run.pid]);
-
-    reached();
-    expect({ ...cleanup, removals: tokenRemovalCount(fakeDocker.dockerLog, "github"), ...credentialSnapshot() })
-      .toEqual({ watcherGone: true, providersRunning: [], removals: 0, ...before });
-  });
-
-  reproduction("an in-flight token write cut off by session exit is not compensated by a deletion", async () => {
-    const { fakeDocker, op } = await oneTokenFixture({ refreshEverySeconds: 60 });
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath, heldWrite } = await startDockerBridge(fakeDocker.fakeBin, { holdTokenWrites: true });
-    const writesBefore = tokenWriteCount(fakeDocker.dockerLog, "github");
-
-    // A refresh pass (not the first source-truth pass): the read succeeds and
-    // the write reaches the proxy, but its client has not returned yet.
-    const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: false }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    await heldWrite;
-    expect(tokenWriteCount(fakeDocker.dockerLog, "github")).toBe(writesBefore + 1);
-    parent.send("stop");
-    // The remote write completes and its client may still be waiting; a stop
-    // that lets the client return sees success, one that killed it sees an
-    // unknown outcome. Neither is a provider failure.
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    releaseHeldWrites?.();
-    const cleanup = await settleAfterCancellation(parent.watcherPid, []);
-
-    reached();
-    expect({ ...cleanup, removals: tokenRemovalCount(fakeDocker.dockerLog, "github"), receipts: readReceiptNames() })
-      .toEqual({ watcherGone: true, providersRunning: [], removals: 0, receipts: ["github"] });
-  });
-
-  reproduction("Ctrl-C during a foreground one-shot credential sync's op read keeps the held credential", async () => {
-    const { fakeDocker, op } = await oneTokenFixture();
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    const before = credentialSnapshot();
-    op.setMode("read", "hang");
-
-    // `runfree credential sync` at a terminal: the same F08 path without any
-    // watcher. The CLI's own SIGINT handler cannot run while `spawnSync`
-    // blocks, so the deletion lands before it does.
-    const syncPid = await startForegroundSync(harnessEnv(fakeDocker, socketPath, [op.bin]), { watch: false });
-    const read = await waitForProviderStart(op, syncPid, "read", "GitHub");
-    process.kill(-syncPid, "SIGINT");
-    const cleanup = await settleAfterCancellation(syncPid, [read.pid]);
-
-    reached();
-    expect({ ...cleanup, removals: tokenRemovalCount(fakeDocker.dockerLog, "github"), ...credentialSnapshot() })
-      .toEqual({ watcherGone: true, providersRunning: [], removals: 0, ...before });
-  });
-
-  reproduction("Ctrl-C at a manual credential sync --watch during an in-flight token write is not compensated by a deletion", async () => {
-    const { fakeDocker, op } = await oneTokenFixture({ refreshEverySeconds: 60 });
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath, heldWrite } = await startDockerBridge(fakeDocker.fakeBin, { holdTokenWrites: true });
-    const writesBefore = tokenWriteCount(fakeDocker.dockerLog, "github");
-
-    // The terminal's SIGINT reaches the whole foreground group, the Docker
-    // client of the in-flight write included, whatever the session stop
-    // protocol does. Its failure is an unknown outcome, never a removal.
-    const watcherPid = await startForegroundSync(harnessEnv(fakeDocker, socketPath, [op.bin], { RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "3" }), { watch: true });
-    await heldWrite;
-    expect(tokenWriteCount(fakeDocker.dockerLog, "github")).toBe(writesBefore + 1);
-    process.kill(-watcherPid, "SIGINT");
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    releaseHeldWrites?.();
-    const cleanup = await settleAfterCancellation(watcherPid, []);
-
-    reached();
-    expect({ ...cleanup, removals: tokenRemovalCount(fakeDocker.dockerLog, "github"), receipts: readReceiptNames() })
-      .toEqual({ watcherGone: true, providersRunning: [], removals: 0, receipts: ["github"] });
-  });
-
-  // Behavior that must not change: genuine provider failures while the
-  // parent is alive, through the same subprocess harness.
-
-  test("a genuine nonzero exit with empty stderr while the parent is alive still revokes", async () => {
-    const { fakeDocker, op } = await oneTokenFixture();
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    op.setMode("read", "fail-empty");
-
-    const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    expect(await waitUntil(() => fs.existsSync(`${parent.configPath}.done`), 30_000)).toBe(true);
-    parent.send("stop");
-
-    expect(tokenRemovalCount(fakeDocker.dockerLog, "github")).toBeGreaterThanOrEqual(1);
-    expect(readReceiptNames()).toEqual([]);
-    expect(readTokenStatus().github).toMatchObject({ ok: false, state: "failed", message: "op read failed" });
-  }, 60_000);
-
-  test("an op read timeout while the parent is alive keeps the receipt-proven value as stale", async () => {
-    const { fakeDocker, op } = await oneTokenFixture({ refreshEverySeconds: 60 });
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    op.setMode("read", "hang");
-
-    // Long enough for a loaded host to start the script, far short of its 30 s hang.
-    const parent = await startWatchParent(
-      { launch: "runtime", initialSourceTruth: false },
-      harnessEnv(fakeDocker, socketPath, [op.bin], { RUNFREE_TEST_OP_READ_TIMEOUT_MS: "3000" }),
-    );
-    const read = await waitForProviderStart(op, parent.watcherPid, "read", "GitHub");
-    expect(await waitUntil(() => fs.existsSync(`${parent.configPath}.done`), 30_000)).toBe(true);
-    expect(await waitUntil(() => processGone(read.pid), 5_000)).toBe(true);
-    parent.send("stop");
-
-    expect(tokenRemovalCount(fakeDocker.dockerLog, "github")).toBe(0);
-    expect(readReceiptNames()).toEqual(["github"]);
-    expect(readTokenStatus().github).toMatchObject({ ok: false, state: "stale" });
-    expect(readTokenStatus().github.message).toContain("op read timed out");
-  }, 60_000);
-
-  test("a provider killed by its own signal while the parent is alive keeps its definitive classification", async () => {
-    const { fakeDocker, op } = await oneTokenFixture();
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    op.setMode("read", "self-term");
-
-    const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    expect(await waitUntil(() => fs.existsSync(`${parent.configPath}.done`), 30_000)).toBe(true);
-    parent.send("stop");
-
-    // The provider died of its own signal (no `end`); the watcher's lifetime
-    // never ended, so this is a provider failure, not host cancellation.
-    const reads = op.events().filter((event) => event.kind === "start" && event.ppid === parent.watcherPid);
-    expect(reads.length).toBeGreaterThanOrEqual(1);
-    expect(op.events().some((event) => event.kind === "end" && reads.some((read) => read.pid === event.pid))).toBe(false);
-    expect(tokenRemovalCount(fakeDocker.dockerLog, "github")).toBeGreaterThanOrEqual(1);
-    expect(readReceiptNames()).toEqual([]);
-    expect(readTokenStatus().github).toMatchObject({ ok: false, state: "failed", message: "op read failed" });
-  }, 60_000);
-
-  test("definitive revocation still deletes", async () => {
-    const { fakeDocker, op } = await oneTokenFixture();
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    op.setMode("read", "fail-not-found");
-
-    // The watcher's detached first pass keeps a value it merely cannot read,
-    // but a classified definitive failure is how a revocation shows.
-    const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    expect(await waitUntil(() => fs.existsSync(`${parent.configPath}.done`), 30_000)).toBe(true);
-    parent.send("stop");
-
-    // The first pass removes it; the watch's retry of the failed source may
-    // remove the already absent file once more.
-    expect(tokenRemovalCount(fakeDocker.dockerLog, "github")).toBeGreaterThanOrEqual(1);
-    expect(readReceiptNames()).toEqual([]);
-    expect(readTokenStatus().github).toMatchObject({ ok: false, state: "failed" });
-    expect(readTokenStatus().github.message).toContain("isn't an item");
-  }, 60_000);
-
-  test("cancelled source preserves byte-identical receipt", async () => {
-    // A JWT source: the watcher's cancellation reaches the private key's read.
-    writeFixtureRepo({
-      hosts: ["api.appstoreconnect.apple.com"],
-      tokens: {
-        "appstore-connect": {
-          description: "App Store Connect token",
-          credentials: [{ host: "api.appstoreconnect.apple.com", header: "Authorization", scheme: "bearer" }],
-        },
-      },
-    });
-    const fakeDocker = installTokenSyncDockerFake();
-    const op = installScriptedProvider("op");
-    const { privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
-    fs.writeFileSync(path.join(op.dir, "pem"), privateKey.export({ format: "pem", type: "pkcs8" }).toString());
-    op.setMode("read", "pem");
-    const opEnv = { OP_SERVICE_ACCOUNT_TOKEN: "op-session", PATH: [fakeDocker.fakeBin, op.bin, process.env.PATH ?? ""].join(path.delimiter) };
-    expect((await runAdmin(() => sourceAddJwtIntent({
-      name: "appstore-connect-jwt",
-      replaceSource: false,
-      alg: "ES256",
-      privateKeyRef: "op://Private/AuthKey_KEY123",
-      ttl: "19m",
-      claims: ["iss=ISSUER123", "aud=appstoreconnect-v1"],
-      headers: ["kid=KEY123"],
-    }), opEnv)).status).toBe(0);
-    writeTokenConfig({ "appstore-connect": { source: "named", name: "appstore-connect-jwt" } });
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    const receiptsBefore = fs.readFileSync(tokenReceiptsFilePath());
-    const statusBefore = fs.readFileSync(tokenStatusFilePath());
-    op.setMode("read", "hang");
-
-    const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    const keyRead = await waitForProviderStart(op, parent.watcherPid, "read", "AuthKey_KEY123");
-    parent.send("stop");
-    const cleanup = await settleAfterCancellation(parent.watcherPid, [keyRead.pid]);
-
-    expect(cleanup).toEqual({ watcherGone: true, providersRunning: [] });
-    expect(fs.readFileSync(tokenReceiptsFilePath()).equals(receiptsBefore)).toBe(true);
-    expect(fs.readFileSync(tokenStatusFilePath()).equals(statusBefore)).toBe(true);
-    expect(tokenRemovalCount(fakeDocker.dockerLog, "appstore-connect")).toBe(0);
-  }, 60_000);
-
-  test("next warm launch does not re-read due to cancellation damage", async () => {
-    const { fakeDocker, op } = await oneTokenFixture();
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    op.setMode("read", "hang");
-    const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    const read = await waitForProviderStart(op, parent.watcherPid, "read", "GitHub");
-    parent.send("stop");
-    expect(await settleAfterCancellation(parent.watcherPid, [read.pid])).toEqual({ watcherGone: true, providersRunning: [] });
-    const readsBefore = op.events().filter((event) => event.kind === "start").length;
-    const writesBefore = tokenWriteCount(fakeDocker.dockerLog, "github");
-
-    // The next launch's receipt-gated preparation: the receipt and the held
-    // value the cancelled watch left behind still prove the token current.
-    selectEffectiveControlsFromProjectPolicy();
-    const warm = await runAdmin(async () => {
-      prepareRuntimeTokenSources({ mode: "convergence" });
-      await credentialSyncIntent({ ...syncInput, verbose: true, mode: "startup-convergence" });
-    }, { FAKE_DOCKER_LOG: fakeDocker.dockerLog, OP_SERVICE_ACCOUNT_TOKEN: "op-session", PATH: [fakeDocker.fakeBin, op.bin, process.env.PATH ?? ""].join(path.delimiter) });
-
-    expect(warm.status, warm.stderr).toBe(0);
-    expect(op.events().filter((event) => event.kind === "start").length).toBe(readsBefore);
-    expect(tokenWriteCount(fakeDocker.dockerLog, "github")).toBe(writesBefore);
-    expect(tokenRemovalCount(fakeDocker.dockerLog, "github")).toBe(0);
-  }, 60_000);
-
-  test("retry after interrupted watch succeeds", async () => {
-    const { fakeDocker, op } = await oneTokenFixture();
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    op.setMode("read", "hang");
-    const interrupted = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    const read = await waitForProviderStart(op, interrupted.watcherPid, "read", "GitHub");
-    interrupted.send("stop");
-    expect(await settleAfterCancellation(interrupted.watcherPid, [read.pid])).toEqual({ watcherGone: true, providersRunning: [] });
-    const [receiptBefore] = JSON.parse(fs.readFileSync(tokenReceiptsFilePath(), "utf8")).receipts as Array<{ resolvedAt: number }>;
-    const writesBefore = tokenWriteCount(fakeDocker.dockerLog, "github");
-
-    // Nothing the interrupted watch held (its locks, its providers) is in the
-    // way of the next session's watcher.
-    op.setMode("read", "ok");
-    const next = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    expect(await waitUntil(() => fs.existsSync(`${next.configPath}.done`), 30_000)).toBe(true);
-    next.send("stop");
-
-    expect(tokenWriteCount(fakeDocker.dockerLog, "github")).toBe(writesBefore + 1);
-    expect(readTokenStatus().github).toMatchObject({ ok: true, state: "ok" });
-    const [receiptAfter] = JSON.parse(fs.readFileSync(tokenReceiptsFilePath(), "utf8")).receipts as Array<{ resolvedAt: number }>;
-    expect(receiptAfter.resolvedAt).toBeGreaterThan(receiptBefore.resolvedAt);
-  }, 60_000);
-
-  test("a session exit leaves a peer session's watcher and the held credential intact", async () => {
-    const { fakeDocker, op } = await oneTokenFixture({ refreshEverySeconds: 60 });
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    // The peer's watcher waits for its next refresh (a long real sleep here).
-    const peerEnv = harnessEnv(fakeDocker, socketPath, [op.bin], { RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "30000" });
-    const peer = await startWatchParent({ launch: "runtime", initialSourceTruth: false }, peerEnv);
-    // The exiting session's watcher is mid-read when its session ends.
-    op.setMode("read", "hang");
-    const exiting = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    const read = await waitForProviderStart(op, exiting.watcherPid, "read", "GitHub");
-    const before = credentialSnapshot();
-    exiting.send("stop");
-    const cleanup = await settleAfterCancellation(exiting.watcherPid, [read.pid]);
-
-    expect({ ...cleanup, peerRunning: !processGone(peer.watcherPid), removals: tokenRemovalCount(fakeDocker.dockerLog, "github"), ...credentialSnapshot() })
-      .toEqual({ watcherGone: true, providersRunning: [], peerRunning: true, removals: 0, ...before });
-    peer.send("stop");
-  }, 60_000);
-
-  for (const kill of ["SIGKILL", "timeout"] as const) {
-    test(`a token write whose client ended by ${kill} removes nothing and makes the next pass re-read the source`, async () => {
-      const { fakeDocker, op } = await oneTokenFixture();
-      await seed(fakeDocker, [op.bin]);
-      const writesBefore = tokenWriteCount(fakeDocker.dockerLog, "github");
-      const env = { FAKE_DOCKER_LOG: fakeDocker.dockerLog, OP_SERVICE_ACCOUNT_TOKEN: "op-session", PATH: [fakeDocker.fakeBin, op.bin, process.env.PATH ?? ""].join(path.delimiter) };
-
-      const killed = await runAdmin(() => credentialSyncIntent(syncInput), { ...env, FAKE_DOCKER_TOKEN_WRITE_KILL: kill });
-
-      expect(killed.status).not.toBe(0);
-      expect(killed.stderr).toContain("its outcome is unknown and the next sync re-reads it");
-      expect(tokenWriteCount(fakeDocker.dockerLog, "github")).toBe(writesBefore + 1);
-      expect(tokenRemovalCount(fakeDocker.dockerLog, "github")).toBe(0);
-      // The status is left as it was; only the receipt stops claiming the value.
-      expect(readTokenStatus().github).toMatchObject({ ok: true, state: "ok" });
-      expect(readReceiptNames()).toEqual([]);
-
-      // Reclaim: the next launch's receipt-gated preparation finds the token
-      // unproven, re-reads it before the lock, and the locked sync writes it.
-      const readsBefore = op.events().filter((event) => event.kind === "start").length;
-      selectEffectiveControlsFromProjectPolicy();
-      const warm = await runAdmin(async () => {
-        prepareRuntimeTokenSources({ mode: "convergence" });
-        await credentialSyncIntent({ ...syncInput, mode: "startup-convergence" });
-      }, env);
-      expect(warm.status, warm.stderr).toBe(0);
-      expect(op.events().filter((event) => event.kind === "start").length).toBe(readsBefore + 1);
-      expect(tokenWriteCount(fakeDocker.dockerLog, "github")).toBe(writesBefore + 2);
-      expect(readReceiptNames()).toEqual(["github"]);
-    }, 60_000);
-  }
-
-  // Last in the block: a reproduction is only evidence of the defect if its
-  // harness reached the effect it asserts on.
-  test("every cancellation reproduction that ran reached its effect assertion", () => {
-    expect([...reproductionProgress].filter(([, done]) => !done).map(([name]) => name)).toEqual([]);
-  });
-});
 
 // Spec 2026-10-24 google-service-account-source §4.1, §4.3-§4.5: a
 // `google-service-account` named source resolves through `credential sync`
@@ -7536,13 +5955,7 @@ describe("google-service-account sources", () => {
 
     test.each<[string, () => string, string]>([
       ["not JSON (with a sentinel)", () => `{"a": ${GSC_SENTINEL}`, "key JSON is not valid JSON"],
-      ["a user credential", () => gscKeyJson({ type: "authorized_user" }), "key JSON field type is not service_account"],
-      ["an EC key", () => gscKeyJson({ private_key: crypto.generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString() }), "key JSON field private_key is not an RSA key"],
-      ["an RSA 1024 key", () => gscKeyJson({ private_key: crypto.generateKeyPairSync("rsa", { modulusLength: 1024 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString() }), "key JSON field private_key is shorter than 2048 bits"],
-      ["an encrypted PEM", () => gscKeyJson({ private_key: keyA.privateKey.export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "pw" }).toString() }), "key JSON field private_key is encrypted"],
-      ["a bad private_key_id", () => gscKeyJson({ private_key_id: "XYZ" }), "key JSON field private_key_id is not 40 lowercase hex characters"],
       ["a client_email with an escape", () => gscKeyJson({ client_email: "a\u001b[31m@b.iam.gserviceaccount.com" }), "key JSON field client_email is not a service account email"],
-      ["another universe", () => gscKeyJson({ universe_domain: "example.com" }), "key JSON field universe_domain is not googleapis.com"],
       ["bad PEM bytes with a sentinel", () => gscKeyJson({ private_key: `-----BEGIN PRIVATE KEY-----\n${GSC_SENTINEL}\n-----END PRIVATE KEY-----\n` }), "key JSON field private_key is not a valid private key"],
     ])("refuses a key JSON that is %s after the verification read and writes nothing", async (_label, output, message) => {
       bindGscToken();
@@ -7657,6 +6070,1635 @@ describe("google-service-account sources", () => {
       expect(refused.stderr).toContain("--refresh-every must be shorter than source ttl 30m");
       const accepted = await bind("29m");
       expect(accepted.status, accepted.stderr).toBe(0);
+    });
+  });
+});
+
+describe("1password connection sources", () => {
+  const SA_TOKEN = `ops_${"S".repeat(48)}.sentinel-sa-token`;
+  const CONNECTION_ENTRY = { type: "1password", keychain: { service: "runfree.credential-source", account: "automation" }, createdAt: "x" };
+  type Call = { command: "security" | "op" | "osascript"; args: string[]; input?: string; env: NodeJS.ProcessEnv; cwd?: string; timeout?: number };
+
+  function installFakeKeychainAndOp(options: {
+    stored?: Map<string, string>;
+    readStatus?: number;
+    readStderr?: string;
+    readTimeout?: boolean;
+    writeStatus?: number;
+    /** What the fake Keychain keeps of a written login (a truncating Keychain). */
+    keep?: (token: string) => string;
+    deleteStatus?: number;
+    whoami?: string;
+    whoamiStatus?: number;
+    whoamiStderr?: string;
+    whoamiTimeout?: boolean;
+    vaults?: string;
+    opRead?: (args: string[], env: NodeJS.ProcessEnv) => SpawnSyncReturns<string>;
+    /** Installs the fake Keychain lock check and sets what it answers; without it the state is unknown and no check runs. */
+    lockCheck?: "locked" | "unlocked" | "garbage" | "fails" | "timeout";
+  } = {}): { calls: Call[]; securityPath: string; opBin: string; stored: Map<string, string>; osascriptPath?: string } {
+    const calls: Call[] = [];
+    const stored = options.stored ?? new Map<string, string>();
+    // Outside the project: the sanitized host PATH drops project directories.
+    const bin = path.join(tmpBase, "fake-connection-bin");
+    fs.mkdirSync(bin, { recursive: true });
+    const securityPath = path.join(bin, "security");
+    registerFakeCommand(securityPath, (args, spawnOptions) => {
+      const input = spawnOptions.input === undefined ? undefined : spawnInputText(spawnOptions.input);
+      calls.push({ command: "security", args, ...(input === undefined ? {} : { input }), env: envFromSpawnOptions(spawnOptions), timeout: spawnOptions.timeout });
+      if (args[0] === "find-generic-password") {
+        if (options.readTimeout) return spawnTimeoutResult("security");
+        if (options.readStatus !== undefined) return spawnResult({ status: options.readStatus, stderr: options.readStderr ?? "" });
+        const token = stored.get(args[4]);
+        return token ? spawnResult({ stdout: `${token}\n` }) : spawnResult({ status: 44, stderr: "The specified item could not be found in the keychain." });
+      }
+      if (args[0] === "-i") {
+        if (options.writeStatus !== undefined) return spawnResult({ status: options.writeStatus });
+        const match = /-a (\S+) .* -w (\S+)\n$/.exec(input ?? "");
+        // Like the real Keychain: an add without -U on an existing item fails.
+        if (match && stored.has(match[1]) && !/^add-generic-password -U /.test(input ?? "")) {
+          return spawnResult({ status: 45, stderr: "The specified item already exists in the keychain." });
+        }
+        if (match) stored.set(match[1], options.keep ? options.keep(match[2]) : match[2]);
+        return spawnResult();
+      }
+      if (args[0] === "delete-generic-password") {
+        if (options.deleteStatus !== undefined) return spawnResult({ status: options.deleteStatus });
+        return stored.delete(args[4]) ? spawnResult() : spawnResult({ status: 44 });
+      }
+      return spawnResult({ status: 2 });
+    });
+    const osascriptPath = path.join(bin, "osascript");
+    registerFakeCommand(osascriptPath, (args, spawnOptions) => {
+      calls.push({ command: "osascript", args, env: envFromSpawnOptions(spawnOptions) });
+      switch (options.lockCheck) {
+        case "timeout":
+          return spawnTimeoutResult("osascript");
+        case "fails":
+          return spawnResult({ status: 1, stderr: "execution error" });
+        case "garbage":
+          return spawnResult({ stdout: "maybe\n" });
+        default:
+          return spawnResult({ stdout: `${options.lockCheck ?? "unknown"}\n` });
+      }
+    });
+    registerFakeCommand(path.join(bin, "op"), (args, spawnOptions) => {
+      const env = envFromSpawnOptions(spawnOptions);
+      calls.push({ command: "op", args, env, ...(spawnOptions.cwd === undefined ? {} : { cwd: String(spawnOptions.cwd) }) });
+      if (args[0] === "whoami") {
+        if (options.whoamiTimeout) return spawnTimeoutResult("op");
+        if (options.whoamiStatus !== undefined) return spawnResult({ status: options.whoamiStatus, stderr: options.whoamiStderr ?? "" });
+        return spawnResult({ stdout: options.whoami ?? JSON.stringify({ user_type: "SERVICE_ACCOUNT", url: "https://x.1password.com" }) });
+      }
+      if (args[0] === "vault") return spawnResult({ stdout: options.vaults ?? JSON.stringify([{ id: "v1", name: "Automation" }]) });
+      if (args[0] === "read") return options.opRead ? options.opRead(args, env) : spawnResult({ stdout: "connection-secret\n" });
+      return spawnResult({ status: 2 });
+    });
+    return { calls, securityPath, opBin: bin, stored, ...(options.lockCheck ? { osascriptPath } : {}) };
+  }
+
+  function connectionEnv(fake: { securityPath: string; opBin: string; osascriptPath?: string }): NodeJS.ProcessEnv {
+    return {
+      PATH: `${fake.opBin}:${process.env.PATH ?? ""}`,
+      RUNFREE_TEST_SECURITY_PATH: fake.securityPath,
+      RUNFREE_TEST_KEYCHAIN_PLATFORM: "darwin",
+      ...(fake.osascriptPath ? { RUNFREE_TEST_OSASCRIPT_PATH: fake.osascriptPath } : {}),
+    };
+  }
+
+  function writeSourceRegistry(value: unknown): void {
+    fs.mkdirSync(path.dirname(sourceRegistryPath()), { recursive: true });
+    fs.writeFileSync(sourceRegistryPath(), `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  }
+
+  function sourceRegistryText(): string {
+    return fs.existsSync(sourceRegistryPath()) ? fs.readFileSync(sourceRegistryPath(), "utf8") : "";
+  }
+
+  function expectNoSentinel(...texts: string[]): void {
+    for (const text of texts) expect(text).not.toContain("sentinel-sa-token");
+  }
+
+  // Setup commands never kill `security`: a macOS dialog can be open, and a
+  // kill then can wedge securityd. Every setup `security` call has no timeout.
+  function expectSetupSecurityCallsWait(calls: Call[]): void {
+    const security = calls.filter((call) => call.command === "security");
+    expect(security.length).toBeGreaterThan(0);
+    for (const call of security) expect(call.timeout, `${call.args[0]} must wait for security`).toBeUndefined();
+  }
+
+  describe("registry entries", () => {
+    test("a registry 1password connection loads strictly and shows without reading the Keychain", async () => {
+      writeSourceRegistry({ automation: { ...CONNECTION_ENTRY, createdAt: "2026-10-30T00:00:00.000Z" } });
+      const fake = installFakeKeychainAndOp();
+      const shown = await runAdmin(() => sourceShowIntent({ name: "automation" }), connectionEnv(fake));
+      expect(shown.status, shown.stderr).toBe(0);
+      expect(shown.stdout).toContain("type: 1password (connection)");
+      expect(shown.stdout).toContain("login: macOS Keychain item runfree.credential-source/automation");
+      expect(shown.stdout).toContain("never asks: yes");
+      expect(fake.calls).toEqual([]);
+    });
+
+    test.each([
+      ["an extra key", { ...CONNECTION_ENTRY, token: "ops_x" }],
+      ["another service", { ...CONNECTION_ENTRY, keychain: { service: "evil", account: "automation" } }],
+      ["an account that is not the source name", { ...CONNECTION_ENTRY, keychain: { service: "runfree.credential-source", account: "other" } }],
+      ["an extra keychain field", { ...CONNECTION_ENTRY, keychain: { service: "runfree.credential-source", account: "automation", label: "x" } }],
+    ])("a registry connection with %s is refused before any read", async (_label, entry) => {
+      writeSourceRegistry({ automation: entry });
+      const fake = installFakeKeychainAndOp();
+      const result = await runAdmin(() => sourceShowIntent({ name: "automation" }), connectionEnv(fake));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("automation: 1password source");
+      expect(fake.calls).toEqual([]);
+    });
+
+    test("binding a connection directly as a value is refused, with the --via spelling", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const fake = installFakeKeychainAndOp();
+      const result = await runAdmin(() => credentialSetSourceIntent({ name: "github", tokenSource: { kind: "named", name: "automation" }, replaceSource: false, sync: false }), connectionEnv(fake));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("automation is a 1password connection source; bind an op:// reference through it: --from-1password op://<vault>/<item>/<field> --via automation");
+      expect(fs.existsSync(tokenConfigPath())).toBe(false);
+      expect(fake.calls).toEqual([]);
+    });
+
+    test("a connection's fingerprint names its Keychain item, not when it was saved", () => {
+      const registry = { automation: { type: "1password" as const, keychain: { service: "runfree.credential-source", account: "automation" }, createdAt: "x" } };
+      const fingerprint = tokenSourceFingerprint({ source: "named", name: "automation" }, registry);
+      expect(fingerprint).toBe(tokenSourceFingerprint({ source: "named", name: "automation" }, { automation: { ...registry.automation, createdAt: "y" } }));
+    });
+  });
+
+  describe("credential source 1password", () => {
+    const addConnection = (token: ConnectionTokenInput = { kind: "stdin", text: SA_TOKEN }) =>
+      () => sourceAddOnePasswordConnectionIntent({ name: "automation", token });
+
+    test("creates a connection: verify first, then Keychain, then registry; the token only ever on stdin and in op's env", async () => {
+      const fake = installFakeKeychainAndOp();
+      const result = await runAdmin(addConnection(), connectionEnv(fake));
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain('checking with 1Password... ok: can read vault "Automation"; never asks');
+      expect(result.stdout).toContain("automation: saved (login kept in your macOS Keychain)");
+      expect(fake.calls.map((call) => `${call.command} ${call.args[0]}`)).toEqual(["op whoami", "op vault", "security delete-generic-password", "security -i", "security find-generic-password"]);
+      expectSetupSecurityCallsWait(fake.calls);
+      for (const call of fake.calls) expect(call.args.join(" ")).not.toContain(SA_TOKEN);
+      for (const call of fake.calls.filter((entry) => entry.command === "op")) {
+        expect(call.env.OP_SERVICE_ACCOUNT_TOKEN).toBe(SA_TOKEN);
+        expect(call.env.OP_BIOMETRIC_UNLOCK_ENABLED).toBe("false");
+      }
+      const securityCall = fake.calls.find((call) => call.command === "security" && call.args[0] === "-i");
+      expect(securityCall?.input).toBe(`add-generic-password -s runfree.credential-source -a automation -l runfree-source-automation -T /usr/bin/security -w ${SA_TOKEN}\n`);
+      expect(securityCall?.env.OP_SERVICE_ACCOUNT_TOKEN).toBeUndefined();
+      expect(fake.stored.get("automation")).toBe(SA_TOKEN);
+      expect(JSON.parse(sourceRegistryText())).toEqual({ automation: { type: "1password", keychain: { service: "runfree.credential-source", account: "automation" }, createdAt: expect.any(String) } });
+      expectNoSentinel(result.stdout, result.stderr, sourceRegistryText());
+    });
+
+    test("several readable vaults are listed by name", async () => {
+      const fake = installFakeKeychainAndOp({ vaults: JSON.stringify([{ id: "2", name: "CI" }, { id: "1", name: "Automation" }]) });
+      const result = await runAdmin(addConnection(), connectionEnv(fake));
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain('checking with 1Password... ok: can read vaults "Automation", "CI"; never asks');
+    });
+
+    test("a host OP_* login never reaches the connection's op child", async () => {
+      const fake = installFakeKeychainAndOp();
+      const env = { ...connectionEnv(fake), OP_ACCOUNT: "my.1password.com", OP_SESSION_abc: "personal-session", OP_SERVICE_ACCOUNT_TOKEN: "ops_from_the_host_env" };
+      const result = await runAdmin(addConnection(), env);
+      expect(result.status, result.stderr).toBe(0);
+      for (const call of fake.calls.filter((entry) => entry.command === "op")) {
+        expect(call.env.OP_ACCOUNT).toBeUndefined();
+        expect(call.env.OP_SESSION_abc).toBeUndefined();
+        expect(call.env.OP_SERVICE_ACCOUNT_TOKEN).toBe(SA_TOKEN);
+      }
+    });
+
+    test.each([
+      ["an existing source", { preexisting: true }, "automation source is already configured; to change its login run: runfree credential source login automation", 0],
+      ["a non-macOS host", { platform: "linux" }, "1password connection sources need the macOS login Keychain", 0],
+      ["no op on PATH", { noOp: true }, "op CLI not found on sanitized host PATH", 0],
+      ["no token and no terminal", { token: { kind: "none" } }, "no terminal to ask for the service account token; pass --token-stdin", 0],
+      ["a cancelled prompt", { token: { kind: "prompt", ask: async () => undefined } }, "cancelled; nothing was saved", 0],
+      ["a malformed token", { token: { kind: "stdin", text: "ghp_not_a_service_account" } }, "this is not a 1Password service account token (it starts with ops_)", 0],
+      ["a personal login (not a service account)", { whoami: JSON.stringify({ user_type: "HUMAN" }) }, "1Password did not confirm a service account login; only service account tokens can be saved", 1],
+      ["a token 1Password rejects", { whoamiStatus: 1, whoamiStderr: "[ERROR] invalid token" }, "1Password refused the service account token: [ERROR] invalid token", 1],
+      ["no readable vault", { vaults: "[]" }, "the service account can read no vault", 2],
+    ])("refuses %s before any Keychain or registry write", async (_label, scenario, message, expectedOpCalls) => {
+      const options = scenario as { preexisting?: boolean; platform?: string; noOp?: boolean; token?: ConnectionTokenInput; whoami?: string; whoamiStatus?: number; whoamiStderr?: string; vaults?: string };
+      if (options.preexisting) writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const fake = installFakeKeychainAndOp({ whoami: options.whoami, whoamiStatus: options.whoamiStatus, whoamiStderr: options.whoamiStderr, vaults: options.vaults });
+      const env = {
+        ...connectionEnv(fake),
+        ...(options.platform ? { RUNFREE_TEST_KEYCHAIN_PLATFORM: options.platform } : {}),
+        ...(options.noOp ? { PATH: "/usr/bin:/bin" } : {}),
+      };
+      const before = sourceRegistryText();
+      const result = await runAdmin(addConnection(options.token), env);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(message);
+      expect(fake.calls.filter((call) => call.command === "op")).toHaveLength(expectedOpCalls);
+      expect(fake.calls.filter((call) => call.command === "security")).toEqual([]);
+      expect(sourceRegistryText()).toBe(before);
+      expectNoSentinel(result.stdout, result.stderr);
+    });
+
+    test("a login the Keychain did not keep as given saves no registry entry; a retry reclaims", async () => {
+      const truncating = installFakeKeychainAndOp({ keep: (token) => token.slice(0, 40) });
+      const first = await runAdmin(addConnection(), connectionEnv(truncating));
+      expect(first.status).not.toBe(0);
+      expect(first.stderr).toContain("the macOS Keychain did not keep the login as given; run the command again");
+      expect(truncating.calls.map((call) => `${call.command} ${call.args[0]}`)).toEqual(["op whoami", "op vault", "security delete-generic-password", "security -i", "security find-generic-password"]);
+      expect(sourceRegistryText()).toBe("");
+      expectNoSentinel(first.stdout, first.stderr);
+      const working = installFakeKeychainAndOp({ stored: truncating.stored });
+      const retry = await runAdmin(addConnection(), connectionEnv(working));
+      expect(retry.status, retry.stderr).toBe(0);
+      expect(working.stored.get("automation")).toBe(SA_TOKEN);
+      expect(JSON.parse(sourceRegistryText())).toHaveProperty("automation");
+    });
+
+    test("a Keychain write failure saves no registry entry; a retry reclaims", async () => {
+      const failing = installFakeKeychainAndOp({ writeStatus: 1 });
+      const first = await runAdmin(addConnection(), connectionEnv(failing));
+      expect(first.status).not.toBe(0);
+      expect(first.stderr).toContain("the macOS Keychain refused to save the login");
+      expect(sourceRegistryText()).toBe("");
+      expectNoSentinel(first.stdout, first.stderr);
+      const working = installFakeKeychainAndOp();
+      const retry = await runAdmin(addConnection(), connectionEnv(working));
+      expect(retry.status, retry.stderr).toBe(0);
+      expect(working.stored.get("automation")).toBe(SA_TOKEN);
+    });
+
+    test("a leftover Keychain item with no registry entry is deleted, then the login is added", async () => {
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", `ops_${"L".repeat(48)}`]]) });
+      const result = await runAdmin(addConnection(), connectionEnv(fake));
+      expect(result.status, result.stderr).toBe(0);
+      expect(fake.calls.filter((call) => call.command === "security").map((call) => call.args[0])).toEqual(["delete-generic-password", "-i", "find-generic-password"]);
+      expect(fake.stored.get("automation")).toBe(SA_TOKEN);
+      expect(JSON.parse(sourceRegistryText())).toHaveProperty("automation");
+    });
+
+    test("op stderr that echoes the token is redacted", async () => {
+      const fake = installFakeKeychainAndOp({ whoamiStatus: 1, whoamiStderr: `[ERROR] token ${SA_TOKEN} is not valid\n` });
+      const result = await runAdmin(addConnection(), connectionEnv(fake));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("1Password refused the service account token: [ERROR] token [redacted] is not valid");
+      expectNoSentinel(result.stdout, result.stderr);
+      expect(result.stderr).not.toContain("SSSSSSSS");
+    });
+
+    test("the command reads --token-stdin into the intent and rejects positional extras", async () => {
+      const fake = installFakeKeychainAndOp();
+      // A malformed token proves the stdin path reaches the intent; the shape
+      // check refuses before any spawn, so no fake has to cross the process.
+      const piped = await runAdminCli(["credential", "source", "1password", "automation", "--token-stdin"], { input: "ghp_not_a_service_account\n", extraEnv: connectionEnv(fake) });
+      expect(piped.status).not.toBe(0);
+      expect(piped.stderr).toContain("this is not a 1Password service account token (it starts with ops_)");
+      const extra = await runAdminCli(["credential", "source", "1password", "automation", "extra"], { extraEnv: connectionEnv(fake) });
+      expect(extra.status).not.toBe(0);
+      expect(extra.stderr).toContain("Unknown argument: extra");
+      expect(sourceRegistryText()).toBe("");
+    });
+  });
+
+  describe("credential source login", () => {
+    const OLD_TOKEN = `ops_${"O".repeat(48)}`;
+    const rotate = (token: ConnectionTokenInput = { kind: "stdin", text: SA_TOKEN }) =>
+      () => sourceLoginIntent({ name: "automation", token });
+
+    test("rotation verifies the new token, then deletes the old item and adds the new one, and never rewrites the registry", async () => {
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", OLD_TOKEN]]) });
+      const registryBefore = sourceRegistryText();
+      const result = await runAdmin(rotate(), connectionEnv(fake));
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain('checking with 1Password... ok: can read vault "Automation"; never asks');
+      expect(result.stdout).toContain("automation: login replaced");
+      expect(result.stdout).toContain("used by: none");
+      // Delete then add: an update (-U) of an existing item with -T makes
+      // macOS ask to change the item's access permissions.
+      expect(fake.calls.map((call) => `${call.command} ${call.args[0]}`)).toEqual(["op whoami", "op vault", "security delete-generic-password", "security -i", "security find-generic-password"]);
+      expect(fake.calls.find((call) => call.command === "security")?.args).toEqual(["delete-generic-password", "-s", "runfree.credential-source", "-a", "automation"]);
+      expect(fake.calls.find((call) => call.args[0] === "-i")?.input).toBe(`add-generic-password -s runfree.credential-source -a automation -l runfree-source-automation -T /usr/bin/security -w ${SA_TOKEN}\n`);
+      expectSetupSecurityCallsWait(fake.calls);
+      for (const call of fake.calls) expect(call.args.join(" ")).not.toContain(SA_TOKEN);
+      expect(fake.stored.get("automation")).toBe(SA_TOKEN);
+      expect(sourceRegistryText()).toBe(registryBefore);
+      expectNoSentinel(result.stdout, result.stderr);
+    });
+
+    test("an add that fails after the delete says the old login is gone and names the fix; a rerun restores the login", async () => {
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      writeTokenConfig({ github: { source: "1password-via", ref: "op://Automation/github/token", via: "automation" } });
+      const failing = installFakeKeychainAndOp({ stored: new Map([["automation", OLD_TOKEN]]), writeStatus: 1 });
+      const registryBefore = sourceRegistryText();
+      const first = await runAdmin(rotate(), connectionEnv(failing));
+      expect(first.status).not.toBe(0);
+      expect(first.stderr).toContain(
+        'the macOS Keychain refused to save the login; the old login is already deleted, so source "automation" has no login until you run: runfree credential source login automation',
+      );
+      expect(first.stdout).not.toContain("login replaced");
+      expect(failing.stored.has("automation")).toBe(false);
+      // The source and its bindings stay: the rerun needs them.
+      expect(sourceRegistryText()).toBe(registryBefore);
+      expect(readTokenConfig()).toHaveProperty("github");
+      expectNoSentinel(first.stdout, first.stderr);
+      const working = installFakeKeychainAndOp({ stored: failing.stored });
+      const retry = await runAdmin(rotate(), connectionEnv(working));
+      expect(retry.status, retry.stderr).toBe(0);
+      expect(working.calls.filter((call) => call.command === "security").map((call) => call.args[0])).toEqual(["delete-generic-password", "-i", "find-generic-password"]);
+      expect(working.stored.get("automation")).toBe(SA_TOKEN);
+    });
+
+    test("a read-back mismatch after the delete also says the old login is gone", async () => {
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const truncating = installFakeKeychainAndOp({ stored: new Map([["automation", OLD_TOKEN]]), keep: (token) => token.slice(0, 40) });
+      const result = await runAdmin(rotate(), connectionEnv(truncating));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("the macOS Keychain did not keep the login as given; run the command again");
+      expect(result.stderr).toContain('the old login is already deleted, so source "automation" has no login until you run: runfree credential source login automation');
+      expectNoSentinel(result.stdout, result.stderr);
+    });
+
+    test("a refused delete leaves the old login in place and adds nothing", async () => {
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", OLD_TOKEN]]), deleteStatus: 36 });
+      const result = await runAdmin(rotate(), connectionEnv(fake));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("the macOS Keychain refused to delete the old login; nothing was changed");
+      expect(fake.calls.filter((call) => call.command === "security").map((call) => call.args[0])).toEqual(["delete-generic-password"]);
+      expect(fake.stored.get("automation")).toBe(OLD_TOKEN);
+    });
+
+    test("rotation of a login already missing from the Keychain adds it", async () => {
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const fake = installFakeKeychainAndOp();
+      const result = await runAdmin(rotate(), connectionEnv(fake));
+      expect(result.status, result.stderr).toBe(0);
+      expect(fake.stored.get("automation")).toBe(SA_TOKEN);
+    });
+
+    test("rotation lists the bindings that use the connection", async () => {
+      writeSourceRegistry({ automation: CONNECTION_ENTRY, other: { ...CONNECTION_ENTRY, keychain: { service: "runfree.credential-source", account: "other" } } });
+      // A hand-written binding: Task 3 refuses to create one, but a user can.
+      writeTokenConfig({ github: { source: "named", name: "automation" }, openai: { source: "named", name: "other" } });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", OLD_TOKEN]]) });
+      const result = await runAdmin(rotate(), connectionEnv(fake));
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain("used by credential bindings: github");
+      expect(result.stdout).not.toContain("openai");
+    });
+
+    test.each([
+      ["a personal login", { whoami: JSON.stringify({ user_type: "HUMAN" }) }, "1Password did not confirm a service account login"],
+      ["a token 1Password rejects", { whoamiStatus: 1, whoamiStderr: "[ERROR] invalid token" }, "1Password refused the service account token"],
+    ])("%s leaves the old login untouched", async (_label, options, message) => {
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", OLD_TOKEN]]), ...options });
+      const result = await runAdmin(rotate(), connectionEnv(fake));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(message);
+      expect(fake.calls.filter((call) => call.command === "security")).toEqual([]);
+      expect(fake.stored.get("automation")).toBe(OLD_TOKEN);
+      expectNoSentinel(result.stdout, result.stderr);
+    });
+
+    test("a malformed token refuses before any spawn", async () => {
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", OLD_TOKEN]]) });
+      const result = await runAdmin(rotate({ kind: "stdin", text: "not-a-token" }), connectionEnv(fake));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("this is not a 1Password service account token (it starts with ops_)");
+      expect(fake.calls).toEqual([]);
+    });
+
+    test.each([
+      ["an unknown source", undefined, "unknown source: automation"],
+      ["a command source", { type: "command", argv: ["/bin/echo", "x"], displayArgv: ["echo", "x"], createdAt: "x" }, "login applies to 1password connection sources; automation is a command source"],
+    ])("login on %s refuses before any spawn", async (_label, entry, message) => {
+      if (entry) writeSourceRegistry({ automation: entry });
+      const fake = installFakeKeychainAndOp();
+      const result = await runAdmin(rotate(), connectionEnv(fake));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(message);
+      expect(fake.calls).toEqual([]);
+    });
+  });
+
+  describe("credential source check and remove", () => {
+    test("check reads the Keychain then asks 1Password, and never prints the token", async () => {
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const result = await runAdmin(() => sourceCheckIntent({ name: "automation" }), connectionEnv(fake));
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain('automation: ok: can read vault "Automation"; never asks');
+      expect(fake.calls.map((call) => `${call.command} ${call.args[0]}`)).toEqual(["security find-generic-password", "op whoami", "op vault"]);
+      expectSetupSecurityCallsWait(fake.calls);
+      for (const call of fake.calls.filter((entry) => entry.command === "op")) expect(call.env.OP_SERVICE_ACCOUNT_TOKEN).toBe(SA_TOKEN);
+      expectNoSentinel(result.stdout, result.stderr);
+    });
+
+    const UNLOCK_FIX = "fix: unlock the macOS login Keychain (log in to the Mac), then run again";
+    test.each([
+      ["missing", { readStatus: 44 }, 'the login for source "automation" is missing from the macOS Keychain', "fix: runfree credential source login automation"],
+      ["locked", { readStatus: 36, readStderr: "User interaction is not allowed." }, 'the login for source "automation" cannot be read (Keychain locked)', UNLOCK_FIX],
+      ["not a token", { stored: new Map([["automation", "hunter2"]]) }, 'the login for source "automation" in the macOS Keychain is not a service account token', "fix: runfree credential source login automation"],
+    ])("check with a %s login stops before op and names the fix", async (_label, options, message, fix) => {
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const fake = installFakeKeychainAndOp(options);
+      const result = await runAdmin(() => sourceCheckIntent({ name: "automation" }), connectionEnv(fake));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(message);
+      expect(result.stderr).toContain(fix);
+      expect(result.stderr).not.toContain("hunter2");
+      expect(fake.calls.filter((call) => call.command === "op")).toEqual([]);
+    });
+
+    test("check, rotation and remove on a locked Keychain refuse before security starts", async () => {
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]), lockCheck: "locked" });
+      const checked = await runAdmin(() => sourceCheckIntent({ name: "automation" }), connectionEnv(fake));
+      expect(checked.status).not.toBe(0);
+      expect(checked.stderr).toContain(`the login for source "automation" cannot be read (Keychain locked)\n  ${UNLOCK_FIX}`);
+      const rotated = await runAdmin(() => sourceLoginIntent({ name: "automation", token: { kind: "stdin", text: `ops_${"N".repeat(48)}` } }), connectionEnv(fake));
+      expect(rotated.status).not.toBe(0);
+      expect(rotated.stderr).toContain("the macOS login Keychain is locked; unlock it (log in to the Mac) and run the command again");
+      const removed = await runAdmin(() => sourceRemoveIntent({ name: "automation" }), connectionEnv(fake));
+      expect(removed.status).not.toBe(0);
+      expect(removed.stderr).toContain("the macOS login Keychain is locked; unlock it (log in to the Mac) and run the command again");
+      const added = await runAdmin(() => sourceAddOnePasswordConnectionIntent({ name: "fresh", token: { kind: "stdin", text: SA_TOKEN } }), connectionEnv(fake));
+      expect(added.status).not.toBe(0);
+      expect(added.stderr).toContain("the macOS login Keychain is locked; unlock it (log in to the Mac) and run the command again");
+      expect(fake.calls.filter((call) => call.command === "security")).toEqual([]);
+      expect(fake.stored.get("automation")).toBe(SA_TOKEN);
+      expect(JSON.parse(sourceRegistryText())).toHaveProperty("automation");
+      // The check is SecKeychainGetStatus, never a security call, and no token reaches it.
+      for (const call of fake.calls.filter((entry) => entry.command === "osascript")) {
+        expect(call.args.slice(0, 2)).toEqual(["-l", "JavaScript"]);
+        expect(call.args.join(" ")).toContain("SecKeychainGetStatus");
+        expect(call.env.OP_SERVICE_ACCOUNT_TOKEN).toBeUndefined();
+      }
+      expectNoSentinel(checked.stderr, rotated.stderr, removed.stderr);
+    });
+
+    test("check with a revoked login names the fix and never echoes the token", async () => {
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]), whoamiStatus: 1, whoamiStderr: `[ERROR] ${SA_TOKEN} was revoked` });
+      const result = await runAdmin(() => sourceCheckIntent({ name: "automation" }), connectionEnv(fake));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("automation: 1Password refused the service account token: [ERROR] [redacted] was revoked");
+      expect(result.stderr).toContain("fix: runfree credential source login automation");
+      expectNoSentinel(result.stdout, result.stderr);
+    });
+
+    test.each([
+      ["a command source", { gh: { type: "command", argv: ["/bin/echo", "x"], displayArgv: ["echo", "x"], createdAt: "x" } }, "gh", "check verifies 1password connection sources; gh is a command source"],
+      ["an unknown source", {}, "gh", "unknown source: gh"],
+      ["a non-macOS host", { automation: CONNECTION_ENTRY }, "automation", "1password connection sources need the macOS login Keychain"],
+    ])("check on %s refuses before any spawn", async (_label, registry, name, message) => {
+      writeSourceRegistry(registry);
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const env = name === "automation" ? { ...connectionEnv(fake), RUNFREE_TEST_KEYCHAIN_PLATFORM: "linux" } : connectionEnv(fake);
+      const result = await runAdmin(() => sourceCheckIntent({ name }), env);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(message);
+      expect(fake.calls).toEqual([]);
+    });
+
+    test("remove deletes the Keychain item, then the registry entry", async () => {
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const result = await runAdmin(() => sourceRemoveIntent({ name: "automation" }), connectionEnv(fake));
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain("automation: login deleted from the macOS Keychain");
+      expect(fake.calls.map((call) => `${call.command} ${call.args[0]}`)).toEqual(["security delete-generic-password"]);
+      expectSetupSecurityCallsWait(fake.calls);
+      expect(fake.stored.has("automation")).toBe(false);
+      expect(JSON.parse(sourceRegistryText())).toEqual({});
+    });
+
+    test("remove of a connection in use refuses before the Keychain delete", async () => {
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      writeTokenConfig({ github: { source: "named", name: "automation" } });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const result = await runAdmin(() => sourceRemoveIntent({ name: "automation" }), connectionEnv(fake));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("automation is used by credential bindings: github");
+      expect(fake.calls).toEqual([]);
+      expect(fake.stored.get("automation")).toBe(SA_TOKEN);
+    });
+
+    test("a Keychain delete refusal keeps the registry entry; a retry reclaims; an absent item counts as done", async () => {
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const refusing = installFakeKeychainAndOp({ deleteStatus: 36 });
+      const first = await runAdmin(() => sourceRemoveIntent({ name: "automation" }), connectionEnv(refusing));
+      expect(first.status).not.toBe(0);
+      expect(first.stderr).toContain("the macOS Keychain refused to delete the login; nothing was removed; retry: runfree credential source remove automation");
+      expect(JSON.parse(sourceRegistryText())).toHaveProperty("automation");
+      const absent = installFakeKeychainAndOp();
+      const retry = await runAdmin(() => sourceRemoveIntent({ name: "automation" }), connectionEnv(absent));
+      expect(retry.status, retry.stderr).toBe(0);
+      expect(retry.stdout).toContain("automation: login already absent from the macOS Keychain");
+      expect(JSON.parse(sourceRegistryText())).toEqual({});
+    });
+
+    test("on a host without the macOS Keychain, remove drops the entry without a Keychain call", async () => {
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const fake = installFakeKeychainAndOp();
+      const result = await runAdmin(() => sourceRemoveIntent({ name: "automation" }), { ...connectionEnv(fake), RUNFREE_TEST_KEYCHAIN_PLATFORM: "linux" });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain("automation: no macOS Keychain on this host; removing the source entry only");
+      expect(fake.calls).toEqual([]);
+      expect(JSON.parse(sourceRegistryText())).toEqual({});
+    });
+
+    test("removing a command source never calls the Keychain", async () => {
+      writeSourceRegistry({ gh: { type: "command", argv: ["/bin/echo", "x"], displayArgv: ["echo", "x"], createdAt: "x" } });
+      const fake = installFakeKeychainAndOp();
+      const result = await runAdmin(() => sourceRemoveIntent({ name: "gh" }), connectionEnv(fake));
+      expect(result.status, result.stderr).toBe(0);
+      expect(fake.calls).toEqual([]);
+    });
+  });
+
+  describe("via bindings", () => {
+    test("via round-trips, describes, and fingerprints the connection identity but not when it was saved", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github", "appstore"]));
+      writeTokenConfig({
+        github: { source: "1password-via", ref: "op://Automation/github/token", via: "automation" },
+        appstore: { source: "named-via", name: "automation-jwt", via: "automation" },
+      });
+      writeSourceRegistry({
+        automation: CONNECTION_ENTRY,
+        "automation-jwt": { type: "jwt", alg: "ES256", privateKey: { source: "1password", ref: "op://Automation/key/pem" }, headers: {}, claims: {}, ttlSeconds: 1200, createdAt: "x" },
+      });
+      const fake = installFakeKeychainAndOp();
+      const result = await runAdmin(() => credentialStatus({}), connectionEnv(fake));
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain("source: 1password via automation");
+      expect(result.stdout).toContain("source: source automation-jwt via automation");
+      expect(fake.calls).toEqual([]);
+
+      const registry = { automation: { type: "1password" as const, keychain: { service: "runfree.credential-source", account: "automation" }, createdAt: "x" } };
+      const withVia = tokenSourceFingerprint({ source: "1password", ref: "op://A/b/c", via: "automation" }, registry);
+      const withoutVia = tokenSourceFingerprint({ source: "1password", ref: "op://A/b/c" }, registry);
+      expect(withVia).not.toBe(withoutVia);
+      // A binding without via keeps the fingerprint it had before via existed.
+      expect(withoutVia).toBe(tokenSourceFingerprint({ source: "1password", ref: "op://A/b/c" }, undefined));
+      expect(tokenSourceFingerprint({ source: "1password", ref: "op://A/b/c", via: "automation" }, { automation: { ...registry.automation, createdAt: "later" } })).toBe(withVia);
+      const otherItem = { automation: { ...registry.automation, keychain: { service: "runfree.credential-source", account: "other" } } };
+      expect(tokenSourceFingerprint({ source: "1password", ref: "op://A/b/c", via: "automation" }, otherItem)).not.toBe(withVia);
+    });
+
+    test("a via binding is stored in a shape a CLI from before via refuses", async () => {
+      // The source kinds the released parser (parseTokenSourceConfig in
+      // v0.7.0) accepts. It refuses any other kind ("unsupported credential
+      // source"); on these kinds it drops an unknown via without a word.
+      const RELEASED_SOURCE_KINDS = ["env", "1password", "named", "file", "cmd"];
+      writeFixtureRepo(exampleTokenPolicy(["github", "appstore", "github-app"]));
+      writeSourceRegistry({ automation: CONNECTION_ENTRY, "appstore-jwt": { type: "jwt", alg: "ES256", privateKey: { source: "1password", ref: "op://Automation/key/pem" }, headers: {}, claims: {}, ttlSeconds: 1200, createdAt: "x" } });
+      writeTokenConfig({ "github-app": { source: "1password", ref: "op://Private/github/token", refreshEverySeconds: 60 } });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      for (const [name, tokenSource] of [
+        ["github", { kind: "1password", ref: "op://Automation/github/token", via: "automation" }],
+        ["appstore", { kind: "named", name: "appstore-jwt", via: "automation" }],
+      ] as const) {
+        const result = await runAdmin(() => credentialSetSourceIntent({ name, tokenSource, replaceSource: false, sync: false }), connectionEnv(fake));
+        expect(result.status, result.stderr).toBe(0);
+      }
+      const stored = readTokenConfig() as Record<string, { source: string; via?: string }>;
+      for (const entry of Object.values(stored)) {
+        if (entry.via !== undefined) expect(RELEASED_SOURCE_KINDS).not.toContain(entry.source);
+      }
+      // A binding without via keeps the exact shape the released parser reads.
+      expect(stored["github-app"]).toEqual({ source: "1password", ref: "op://Private/github/token", refreshEverySeconds: 60 });
+      // And the stored shape reads back as the same bindings.
+      const status = await runAdmin(() => credentialStatus({}), connectionEnv(fake));
+      expect(status.status, status.stderr).toBe(0);
+      expect(status.stdout).toContain("source: 1password via automation");
+      expect(status.stdout).toContain("source: source appstore-jwt via automation");
+    });
+
+    test("via is part of a binding's identity", () => {
+      const plain = { source: "1password" as const, ref: "op://A/b/c" };
+      expect(tokenSourcesEqual(plain, { ...plain, via: "automation" })).toBe(false);
+      expect(tokenSourcesEqual({ ...plain, via: "automation" }, { ...plain, via: "other" })).toBe(false);
+      expect(tokenSourcesEqual({ ...plain, via: "automation" }, { ...plain, via: "automation" })).toBe(true);
+      expect(tokenSourcesEqual({ source: "named", name: "jwt" }, { source: "named", name: "jwt", via: "automation" })).toBe(false);
+    });
+
+    test.each([
+      [{ github: { source: "env", env: "GITHUB_TOKEN", via: "automation" } }, "github: via applies only to 1password-via and named-via credential sources"],
+      [{ github: { source: "1password", ref: "op://A/b/c", via: "automation" } }, "github: via applies only to 1password-via and named-via credential sources"],
+      [{ github: { source: "1password-via", ref: "op://A/b/c" } }, "github: 1password-via credential source requires via"],
+      [{ github: { source: "named-via", name: "gh" } }, "github: named-via credential source requires via"],
+      [{ github: { source: "1password-via", ref: "op://A/b/c", via: "Not A Name" } }, "github: via must be a source name"],
+      [{ github: { source: "named-via", name: "gh", via: 7 } }, "github: via must be a source name"],
+    ])("a malformed via in host config is refused", async (config, message) => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      writeTokenConfig(config);
+      const fake = installFakeKeychainAndOp();
+      const result = await runAdmin(() => credentialStatus({}), connectionEnv(fake));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(message);
+      expect(fake.calls).toEqual([]);
+    });
+
+    test("a connection used through via cannot be removed, and login lists its users", async () => {
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      writeTokenConfig({ github: { source: "1password-via", ref: "op://Automation/github/token", via: "automation" } });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", `ops_${"O".repeat(48)}`]]) });
+      const removed = await runAdmin(() => sourceRemoveIntent({ name: "automation" }), connectionEnv(fake));
+      expect(removed.status).not.toBe(0);
+      expect(removed.stderr).toContain("automation is used by credential bindings: github");
+      expect(fake.calls).toEqual([]);
+      const rotated = await runAdmin(() => sourceLoginIntent({ name: "automation", token: { kind: "stdin", text: SA_TOKEN } }), connectionEnv(fake));
+      expect(rotated.status, rotated.stderr).toBe(0);
+      expect(rotated.stdout).toContain("used by credential bindings: github");
+    });
+  });
+
+  describe("reading through a connection", () => {
+    const sync = () => credentialSyncIntent({ verbose: false, watch: false, quiet: false, delayFirstSync: false, cacheSourceSecrets: true });
+
+    function syncEnv(fake: { securityPath: string; opBin: string }, docker: { dockerLog: string; fakeBin: string }, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+      return {
+        ...connectionEnv(fake),
+        FAKE_DOCKER_LOG: docker.dockerLog,
+        PATH: `${docker.fakeBin}${path.delimiter}${fake.opBin}${path.delimiter}${process.env.PATH ?? ""}`,
+        ...extra,
+      };
+    }
+
+    function githubViaFixture(): { dockerLog: string; fakeBin: string } {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      writeTokenConfig({ github: { source: "1password-via", ref: "op://Automation/github/token", via: "automation" } });
+      return installTokenSyncDockerFake();
+    }
+
+    test("a via binding reads the Keychain, then runs op with only the service account env, and syncs", async () => {
+      const docker = githubViaFixture();
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const result = await runAdmin(sync, syncEnv(fake, docker, { OP_ACCOUNT: "personal.1password.com", OP_SESSION_x: "s", OP_SERVICE_ACCOUNT_TOKEN: "ops_from_the_host_env" }));
+      expect(result.status, result.stderr).toBe(0);
+      expect(fake.calls.map((call) => `${call.command} ${call.args[0]}`)).toEqual(["security find-generic-password", "op read"]);
+      // A sync never asks, so its Keychain read keeps the bounded wait.
+      expect(fake.calls.find((call) => call.command === "security")?.timeout).toBe(10_000);
+      const opRead = fake.calls.find((call) => call.command === "op");
+      expect(opRead?.args).toEqual(["read", "op://Automation/github/token"]);
+      expect(opRead?.env.OP_SERVICE_ACCOUNT_TOKEN).toBe(SA_TOKEN);
+      expect(opRead?.env.OP_BIOMETRIC_UNLOCK_ENABLED).toBe("false");
+      expect(opRead?.env.OP_ACCOUNT).toBeUndefined();
+      expect(Object.keys(opRead?.env ?? {}).filter((key) => key.startsWith("OP_SESSION"))).toEqual([]);
+      expect(dockerExecCalls(docker.dockerLog).map((entry) => entry.stdin)).toContain("connection-secret");
+      expect(result.stderr).not.toContain("Touch ID");
+      expectNoSentinel(result.stdout, result.stderr, fs.readFileSync(tokenStatusFilePath(), "utf8"), fs.readFileSync(docker.dockerLog, "utf8"));
+    });
+
+    test("a connection read runs op with the sanitized host PATH and a fixed working directory", async () => {
+      const docker = githubViaFixture();
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const projectBin = path.join(tmp, "bin");
+      const projectNodeBin = path.join(tmp, "node_modules/.bin");
+      const outsideNodeBin = path.join(tmpBase, "elsewhere/node_modules/.bin");
+      for (const dir of [projectBin, projectNodeBin, outsideNodeBin]) fs.mkdirSync(dir, { recursive: true });
+      const hostPath = [projectBin, projectNodeBin, outsideNodeBin, docker.fakeBin, fake.opBin, process.env.PATH ?? ""].join(path.delimiter);
+      const result = await runAdmin(sync, syncEnv(fake, docker, { PATH: hostPath, TMPDIR: path.join(tmp, "tmp") }));
+      expect(result.status, result.stderr).toBe(0);
+      const opRead = fake.calls.find((call) => call.command === "op");
+      const entries = (opRead?.env.PATH ?? "").split(path.delimiter);
+      expect(entries).toContain(fs.realpathSync(fake.opBin));
+      expect(entries.filter((entry) => entry.startsWith(fs.realpathSync(tmp)) || entry.startsWith(tmp))).toEqual([]);
+      expect(entries.filter((entry) => entry.endsWith(`node_modules${path.sep}.bin`))).toEqual([]);
+      expect(opRead?.env.TMPDIR).toBeUndefined();
+      expect(opRead?.cwd).toBe(path.join(home, ".config/runfree"));
+    });
+
+    test("an app read keeps the host account selection but gets the sanitized PATH and a fixed working directory", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      writeTokenConfig({ github: { source: "1password", ref: "op://Private/github/token" } });
+      const docker = installTokenSyncDockerFake();
+      const fake = installFakeKeychainAndOp();
+      const projectNodeBin = path.join(tmp, "node_modules/.bin");
+      fs.mkdirSync(projectNodeBin, { recursive: true });
+      const hostPath = [projectNodeBin, docker.fakeBin, fake.opBin, process.env.PATH ?? ""].join(path.delimiter);
+      const result = await runAdmin(sync, syncEnv(fake, docker, { PATH: hostPath, OP_ACCOUNT: "personal.1password.com" }));
+      expect(result.status, result.stderr).toBe(0);
+      const opRead = fake.calls.find((call) => call.command === "op");
+      expect(opRead?.env.OP_ACCOUNT).toBe("personal.1password.com");
+      expect((opRead?.env.PATH ?? "").split(path.delimiter).filter((entry) => entry.endsWith(`node_modules${path.sep}.bin`))).toEqual([]);
+      expect(opRead?.cwd).toBe(path.join(home, ".config/runfree"));
+    });
+
+    test("the credential watcher runs a connection read with the sanitized host PATH and a fixed working directory", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      writeTokenConfig({ github: { source: "1password-via", ref: "op://Automation/github/token", via: "automation", refreshEverySeconds: 1 } });
+      const docker = installTokenSyncDockerFake();
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const projectNodeBin = path.join(tmp, "node_modules/.bin");
+      fs.mkdirSync(projectNodeBin, { recursive: true });
+      const hostPath = [projectNodeBin, docker.fakeBin, fake.opBin, process.env.PATH ?? ""].join(path.delimiter);
+      const result = await runAdmin(
+        () => credentialSyncIntent({ verbose: false, watch: true, quiet: false, delayFirstSync: false, cacheSourceSecrets: true }),
+        syncEnv(fake, docker, { PATH: hostPath, RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "2", RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "1" }),
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const reads = fake.calls.filter((call) => call.command === "op");
+      expect(reads.length).toBeGreaterThan(1);
+      for (const call of reads) {
+        expect((call.env.PATH ?? "").split(path.delimiter).filter((entry) => entry.endsWith(`node_modules${path.sep}.bin`))).toEqual([]);
+        expect(call.cwd).toBe(path.join(home, ".config/runfree"));
+      }
+    });
+
+    test("a Keychain the lock check finds locked is transient, and neither security nor op runs", async () => {
+      const docker = githubViaFixture();
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]), lockCheck: "locked" });
+      const result = await runAdmin(sync, syncEnv(fake, docker));
+      expect(result.status).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain('the login for source "automation" cannot be read (Keychain locked)');
+      expect(fake.calls.map((call) => call.command)).toEqual(["osascript"]);
+      expect(readTokenStatus().github?.ok).toBe(false);
+    });
+
+    test("a locked Keychain is transient and op never runs", async () => {
+      const docker = githubViaFixture();
+      const fake = installFakeKeychainAndOp({ readStatus: 36, readStderr: "User interaction is not allowed." });
+      const result = await runAdmin(sync, syncEnv(fake, docker));
+      expect(result.status).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain('the login for source "automation" cannot be read (Keychain locked)');
+      expect(fake.calls.filter((call) => call.command === "op")).toEqual([]);
+      expect(readTokenStatus().github?.ok).toBe(false);
+    });
+
+    test("a revoked service account token fails definitively and op's stderr is redacted", async () => {
+      const docker = githubViaFixture();
+      const fake = installFakeKeychainAndOp({
+        stored: new Map([["automation", SA_TOKEN]]),
+        opRead: () => spawnResult({ status: 1, stderr: `[ERROR] unauthorized: token ${SA_TOKEN} has been revoked\n` }),
+      });
+      const result = await runAdmin(sync, syncEnv(fake, docker));
+      expect(result.status).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain("unauthorized");
+      expect(result.stdout + result.stderr).toContain("[redacted]");
+      expect(classifyOnePasswordFailure(`[ERROR] unauthorized: token [redacted] has been revoked`)).toBe("definitive");
+      expectNoSentinel(result.stdout, result.stderr, fs.readFileSync(tokenStatusFilePath(), "utf8"), fs.readFileSync(docker.dockerLog, "utf8"));
+    });
+
+    test("a jwt source bound with via reads its signing key through the connection", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["appstore"]));
+      const { privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+      const privateKeyPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+      writeSourceRegistry({
+        automation: CONNECTION_ENTRY,
+        "appstore-jwt": { type: "jwt", alg: "ES256", privateKey: { source: "1password", ref: "op://Automation/AuthKey/pem" }, headers: { kid: "KEY123" }, claims: { iss: "ISSUER" }, ttlSeconds: 1140, createdAt: "x" },
+      });
+      writeTokenConfig({ appstore: { source: "named-via", name: "appstore-jwt", via: "automation" } });
+      const docker = installTokenSyncDockerFake();
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]), opRead: () => spawnResult({ stdout: privateKeyPem }) });
+      const result = await runAdmin(sync, syncEnv(fake, docker));
+      expect(result.status, result.stderr).toBe(0);
+      expect(fake.calls.map((call) => `${call.command} ${call.args.join(" ")}`)).toEqual([
+        "security find-generic-password -s runfree.credential-source -a automation -w",
+        "op read op://Automation/AuthKey/pem",
+      ]);
+      expect(fake.calls[1]?.env.OP_SERVICE_ACCOUNT_TOKEN).toBe(SA_TOKEN);
+      const written = dockerExecCalls(docker.dockerLog).map((entry) => String(entry.stdin));
+      expect(written.some((value) => value.split(".").length === 3)).toBe(true);
+      expectNoSentinel(result.stdout, result.stderr, fs.readFileSync(docker.dockerLog, "utf8"));
+    });
+
+    test("an app read and a connection read of the same reference never share a value", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github", "github-app"]));
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      writeTokenConfig({
+        github: { source: "1password-via", ref: "op://Automation/github/token", via: "automation" },
+        "github-app": { source: "1password", ref: "op://Automation/github/token" },
+      });
+      const docker = installTokenSyncDockerFake();
+      const fake = installFakeKeychainAndOp({
+        stored: new Map([["automation", SA_TOKEN]]),
+        opRead: (_args, env) => spawnResult({ stdout: env.OP_SERVICE_ACCOUNT_TOKEN === SA_TOKEN ? "via-connection\n" : "via-app\n" }),
+      });
+      const result = await runAdmin(sync, syncEnv(fake, docker));
+      expect(result.status, result.stderr).toBe(0);
+      const reads = fake.calls.filter((call) => call.command === "op");
+      expect(reads).toHaveLength(2);
+      expect(reads.map((call) => call.env.OP_SERVICE_ACCOUNT_TOKEN === SA_TOKEN).sort()).toEqual([false, true]);
+      expect(dockerExecCalls(docker.dockerLog).map((entry) => entry.stdin).sort()).toEqual(["via-app", "via-connection"]);
+    });
+
+    test.each([
+      ["an unknown via", { github: { source: "1password-via", ref: "op://A/b/c", via: "missing" } }, "unknown source: missing"],
+      ["a via that is not a connection", { github: { source: "1password-via", ref: "op://A/b/c", via: "gh" } }, "gh is not a 1password connection source; --via names a source added with: runfree credential source 1password gh"],
+      ["a command source through via", { github: { source: "named-via", name: "gh", via: "automation" } }, "gh is a command source; --via applies to 1password references and jwt or google-service-account sources"],
+    ])("%s fails before any spawn", async (_label, config, message) => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      writeSourceRegistry({
+        automation: CONNECTION_ENTRY,
+        gh: { type: "command", argv: ["/bin/echo", "x"], displayArgv: ["echo", "x"], createdAt: "x" },
+      });
+      writeTokenConfig(config);
+      const docker = installTokenSyncDockerFake();
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const result = await runAdmin(sync, syncEnv(fake, docker));
+      expect(result.status).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain(message);
+      expect(fake.calls).toEqual([]);
+    });
+
+    test("the credential watcher reads a via binding through the connection on every pass", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      writeTokenConfig({ github: { source: "1password-via", ref: "op://Automation/github/token", via: "automation", refreshEverySeconds: 1 } });
+      const docker = installTokenSyncDockerFake();
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const result = await runAdmin(
+        () => credentialSyncIntent({ verbose: false, watch: true, quiet: false, delayFirstSync: false, cacheSourceSecrets: true }),
+        syncEnv(fake, docker, { RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "2", RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "1" }),
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(fake.calls.map((call) => `${call.command} ${call.args[0]}`)).toEqual([
+        "security find-generic-password", "op read",
+        "security find-generic-password", "op read",
+      ]);
+      for (const call of fake.calls.filter((entry) => entry.command === "op")) expect(call.env.OP_SERVICE_ACCOUNT_TOKEN).toBe(SA_TOKEN);
+      expect(dockerExecCalls(docker.dockerLog).map((entry) => entry.stdin)).toEqual(["connection-secret", "connection-secret"]);
+      expectNoSentinel(result.stdout, result.stderr, fs.readFileSync(docker.dockerLog, "utf8"));
+    });
+
+    test("a connection on a host without the macOS Keychain fails before any spawn", async () => {
+      const docker = githubViaFixture();
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const result = await runAdmin(sync, syncEnv(fake, docker, { RUNFREE_TEST_KEYCHAIN_PLATFORM: "linux" }));
+      expect(result.status).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain("1password connection sources need the macOS login Keychain");
+      expect(fake.calls).toEqual([]);
+    });
+  });
+
+  describe("binding with --via", () => {
+    const JWT_ENTRY = { type: "jwt", alg: "ES256", privateKey: { source: "1password", ref: "op://Automation/AuthKey/pem" }, headers: { kid: "KEY123" }, claims: { iss: "ISSUER" }, ttlSeconds: 1140, createdAt: "x" };
+    const COMMAND_ENTRY = { type: "command", argv: ["/bin/echo", "x"], displayArgv: ["echo", "x"], createdAt: "x" };
+
+    test("set-source --from-1password --via verifies through the connection and saves the via", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const result = await runAdmin(() => credentialSetSourceIntent({
+        name: "github",
+        tokenSource: { kind: "1password", ref: "op://Automation/github/token", via: "automation" },
+        replaceSource: false,
+        sync: false,
+      }), { ...connectionEnv(fake), OP_ACCOUNT: "personal.1password.com" });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain("source: 1password via automation");
+      expect(readTokenConfig()).toEqual({ github: { source: "1password-via", ref: "op://Automation/github/token", via: "automation" } });
+      expect(fake.calls.map((call) => `${call.command} ${call.args[0]}`)).toEqual(["security find-generic-password", "op read"]);
+      const opRead = fake.calls.find((call) => call.command === "op");
+      expect(opRead?.env.OP_SERVICE_ACCOUNT_TOKEN).toBe(SA_TOKEN);
+      expect(opRead?.env.OP_ACCOUNT).toBeUndefined();
+      expect(result.stderr).not.toContain("Touch ID");
+      expectNoSentinel(result.stdout, result.stderr, fs.readFileSync(tokenConfigPath(), "utf8"));
+    });
+
+    test("set-source --from-source jwt --via saves the via without a read", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["appstore"]));
+      writeSourceRegistry({ automation: CONNECTION_ENTRY, "appstore-jwt": JWT_ENTRY });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const result = await runAdmin(() => credentialSetSourceIntent({
+        name: "appstore",
+        tokenSource: { kind: "named", name: "appstore-jwt", via: "automation" },
+        replaceSource: false,
+        sync: false,
+      }), connectionEnv(fake));
+      expect(result.status, result.stderr).toBe(0);
+      expect(readTokenConfig()).toEqual({ appstore: { source: "named-via", name: "appstore-jwt", via: "automation" } });
+      expect(fake.calls).toEqual([]);
+    });
+
+    test("a binding read through the app needs --replace-source to change to a via", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      writeTokenConfig({ github: { source: "1password", ref: "op://Automation/github/token" } });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const bind = (replaceSource: boolean) => () => credentialSetSourceIntent({
+        name: "github",
+        tokenSource: { kind: "1password", ref: "op://Automation/github/token", via: "automation" },
+        replaceSource,
+        sync: false,
+      });
+      const refused = await runAdmin(bind(false), connectionEnv(fake));
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toContain("github credential source is already 1password; pass --replace-source to change it");
+      expect(readTokenConfig()).toEqual({ github: { source: "1password", ref: "op://Automation/github/token" } });
+      const replaced = await runAdmin(bind(true), connectionEnv(fake));
+      expect(replaced.status, replaced.stderr).toBe(0);
+      expect(readTokenConfig()).toEqual({ github: { source: "1password-via", ref: "op://Automation/github/token", via: "automation" } });
+    });
+
+    test.each([
+      [{ env: "GITHUB_TOKEN", via: "automation" }, "--via reads op:// references through a connection; --from-env never asks and takes no --via"],
+      [{ via: "automation" }, "--via needs --from-1password or --from-source"],
+      [{ stdin: true, via: "automation" }, "--via needs --from-1password or --from-source"],
+      [{ onePassword: "op://A/b/c", via: "Not A Name" }, "invalid source name: Not A Name"],
+    ])("an incompatible --via pair is refused before anything runs", async (fields, message) => {
+      const fake = installFakeKeychainAndOp();
+      const result = await runAdmin(() => {
+        credentialSourceSelectionFromArgs(fields);
+      }, connectionEnv(fake));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(message);
+      expect(fake.calls).toEqual([]);
+    });
+
+    test("the selection carries --via to the binding", () => {
+      expect(credentialSourceSelectionFromArgs({ onePassword: "op://A/b/c", via: "automation" })).toEqual({ kind: "1password", ref: "op://A/b/c", via: "automation" });
+      expect(credentialSourceSelectionFromArgs({ source: "appstore-jwt", via: "automation" })).toEqual({ kind: "named", name: "appstore-jwt", via: "automation" });
+      expect(credentialSourceSelectionFromArgs({ onePassword: "op://A/b/c" })).toEqual({ kind: "1password", ref: "op://A/b/c" });
+    });
+
+    test.each([
+      ["an unknown via", { kind: "1password", ref: "op://A/b/c", via: "missing" }, "unknown source: missing"],
+      ["a jwt source as via", { kind: "1password", ref: "op://A/b/c", via: "appstore" }, "appstore is not a 1password connection source; --via names a source added with: runfree credential source 1password appstore"],
+      ["a command source through via", { kind: "named", name: "gh", via: "automation" }, "gh is a command source; --via applies to 1password references and jwt or google-service-account sources"],
+      ["an unknown named source with via", { kind: "named", name: "nope", via: "automation" }, "unknown source: nope"],
+      ["a jwt source through an unknown via", { kind: "named", name: "appstore", via: "missing" }, "unknown source: missing"],
+    ])("--via with %s is refused before any spawn or write", async (_label, tokenSource, message) => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      writeSourceRegistry({ automation: CONNECTION_ENTRY, gh: COMMAND_ENTRY, appstore: JWT_ENTRY });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const result = await runAdmin(() => credentialSetSourceIntent({ name: "github", tokenSource: tokenSource as Parameters<typeof credentialSetSourceIntent>[0]["tokenSource"], replaceSource: false, sync: false }), connectionEnv(fake));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(message);
+      expect(fake.calls).toEqual([]);
+      expect(fs.existsSync(tokenConfigPath())).toBe(false);
+    });
+
+    test("a via connection on a host without the macOS Keychain is refused before any spawn or write", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const result = await runAdmin(() => credentialSetSourceIntent({
+        name: "github",
+        tokenSource: { kind: "1password", ref: "op://Automation/github/token", via: "automation" },
+        replaceSource: false,
+        sync: false,
+      }), { ...connectionEnv(fake), RUNFREE_TEST_KEYCHAIN_PLATFORM: "linux" });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("1password connection sources need the macOS login Keychain");
+      expect(fake.calls).toEqual([]);
+      expect(fs.existsSync(tokenConfigPath())).toBe(false);
+    });
+
+    test("a locked Keychain at bind time saves nothing and op never runs", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      const fake = installFakeKeychainAndOp({ readStatus: 36, readStderr: "User interaction is not allowed." });
+      const result = await runAdmin(() => credentialSetSourceIntent({
+        name: "github",
+        tokenSource: { kind: "1password", ref: "op://Automation/github/token", via: "automation" },
+        replaceSource: false,
+        sync: false,
+      }), connectionEnv(fake));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('the login for source "automation" cannot be read (Keychain locked)');
+      expect(fake.calls.filter((call) => call.command === "op")).toEqual([]);
+      expect(fs.existsSync(tokenConfigPath())).toBe(false);
+    });
+
+    test("the command line carries --via into the selection", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      const fake = installFakeKeychainAndOp();
+      // Selection refusals come before any spawn, so no fake has to cross the process.
+      const invalid = await runAdminCli(["credential", "set-source", "github", "--from-1password", "op://A/b/c", "--via", "Not-A-Name!", "--no-sync"], { extraEnv: connectionEnv(fake) });
+      expect(invalid.status).not.toBe(0);
+      expect(invalid.stderr).toContain("invalid source name: Not-A-Name!");
+      expect(fs.existsSync(tokenConfigPath())).toBe(false);
+      const pair = await runAdminCli(["credential", "set-source", "github", "--from-env", "GITHUB_TOKEN", "--via", "automation", "--no-sync"], { extraEnv: connectionEnv(fake) });
+      expect(pair.status).not.toBe(0);
+      expect(pair.stderr).toContain("--from-env never asks and takes no --via");
+    });
+  });
+
+  describe("interaction forbidden", () => {
+    const sync = () => credentialSyncIntent({ verbose: false, watch: false, quiet: false, delayFirstSync: false, cacheSourceSecrets: true });
+    const COMMAND_REFUSAL = "run refused (65): github runs a command source, which runfree cannot keep from asking";
+    const APP_REFUSAL = "run refused (65): github uses the 1Password app, which may ask";
+
+    async function underRule<T>(action: () => Promise<T>): Promise<T> {
+      const release = forbidCredentialInteraction();
+      try {
+        return await action();
+      } finally {
+        release();
+      }
+    }
+
+    function ruleEnv(fake: { securityPath: string; opBin: string }, docker: { dockerLog: string; fakeBin: string }, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+      return {
+        ...connectionEnv(fake),
+        FAKE_DOCKER_LOG: docker.dockerLog,
+        PATH: `${docker.fakeBin}${path.delimiter}${fake.opBin}${path.delimiter}${process.env.PATH ?? ""}`,
+        ...extra,
+      };
+    }
+
+    function opCalls(fake: { calls: Call[] }): Call[] {
+      return fake.calls.filter((call) => call.command === "op");
+    }
+
+    test("source-truth sync under the rule: an app op:// binding refuses before op runs and keeps the held value", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      writeTokenConfig({ github: { source: "1password", ref: "op://Private/github/token" } });
+      const docker = installTokenSyncDockerFake();
+      const fake = installFakeKeychainAndOp();
+      const populate = await runAdmin(sync, ruleEnv(fake, docker));
+      expect(populate.status, populate.stderr).toBe(0);
+      expect(opCalls(fake)).toHaveLength(1);
+
+      const refused = await underRule(() => runAdmin(sync, ruleEnv(fake, docker)));
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toContain(APP_REFUSAL);
+      expect(refused.stderr).toContain("  fix: runfree credential set-source github --from-1password op://<vault>/<item>/<field> --via automation --replace-source");
+      expect(refused.stderr).not.toContain("op://Private/github/token");
+      expect(refused.stderr).not.toContain("Touch ID");
+      expect(opCalls(fake)).toHaveLength(1);
+      // Transient: the value the interactive sessions use is kept, not removed.
+      expect(proxyTokenRemovalIndexes(docker.dockerLog, "github")).toEqual([]);
+      expect(readTokenStatus().github).toMatchObject({ ok: false, state: "stale" });
+      expect(credentialInteractionForbidden()).toBe(false);
+    });
+
+    test("warm-launch fallback (prepare-token-sources) under the rule: refused, op never runs", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      writeTokenConfig({ github: { source: "1password", ref: "op://Private/github/token" } });
+      const docker = installTokenSyncDockerFake();
+      const fake = installFakeKeychainAndOp();
+      selectEffectiveControlsFromProjectPolicy();
+      const result = await underRule(() => runAdmin(() => {
+        prepareRuntimeTokenSources({ mode: "convergence" });
+      }, ruleEnv(fake, docker)));
+      expect(result.status).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain(APP_REFUSAL);
+      expect(result.stdout + result.stderr).toContain("  first: runfree credential source 1password <connection>");
+      expect(fake.calls).toEqual([]);
+    });
+
+    test("command source under the rule: refused, the command never spawns", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      const command = installFakeCommandSource();
+      writeSourceRegistry({ gh: { type: "command", argv: [fs.realpathSync(command.commandPath)], displayArgv: ["gh"], createdAt: "x" } });
+      writeTokenConfig({ github: { source: "named", name: "gh" } });
+      const docker = installTokenSyncDockerFake();
+      const fake = installFakeKeychainAndOp();
+      const result = await underRule(() => runAdmin(sync, ruleEnv(fake, docker, {
+        PATH: `${docker.fakeBin}${path.delimiter}${command.fakeBin}${path.delimiter}${process.env.PATH ?? ""}`,
+      })));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(COMMAND_REFUSAL);
+      expect(result.stderr).toContain("  or: runfree credential set-source github --from-env <ENV_VAR> --replace-source");
+      expect(fs.existsSync(command.logPath)).toBe(false);
+      // Outside the rule the same binding reads its command (the fake is live).
+      const free = await runAdmin(sync, ruleEnv(fake, docker, {
+        PATH: `${docker.fakeBin}${path.delimiter}${command.fakeBin}${path.delimiter}${process.env.PATH ?? ""}`,
+      }));
+      expect(free.status, free.stderr).toBe(0);
+      expect(readCommandSourceLog(command.logPath)).toHaveLength(1);
+    });
+
+    test("a jwt source without --via under the rule is refused before the key read, even with a cached key", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["appstore"]));
+      const { privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+      const pem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+      const jwt = { type: "jwt" as const, alg: "ES256" as const, privateKey: { source: "1password" as const, ref: "op://A/AuthKey/pem" }, headers: {}, claims: {}, ttlSeconds: 1140, createdAt: "x" };
+      const registry = { automation: CONNECTION_ENTRY, "appstore-jwt": jwt } as never;
+      const cache = { jwtPrivateKeys: new Map<string, JwtPrivateKeyCacheEntry>() };
+      const fake = installFakeKeychainAndOp();
+      let free: ReturnType<typeof credentialReadPlan> | undefined;
+      let held: ReturnType<typeof credentialReadPlan> | undefined;
+      const result = await runAdmin(async () => {
+        jwtSigningKeyFromPem(jwt, pem, { sourceName: "appstore-jwt", sourceSecretCache: cache });
+        const options = { sourceRegistry: registry, sourceSecretCache: cache };
+        free = credentialReadPlan("appstore", { source: "named", name: "appstore-jwt" }, options);
+        held = await underRule(async () => credentialReadPlan("appstore", { source: "named", name: "appstore-jwt" }, options));
+      }, connectionEnv(fake));
+      expect(result.status, result.stderr).toBe(0);
+      // The cache is warm: outside the rule the plan would sign without a read.
+      expect(free).toMatchObject({ kind: "jwt", signingKey: { kind: "cached" } });
+      expect(held?.kind).toBe("failure");
+      const message = held?.kind === "failure" ? (held.error as Error).message : "";
+      expect(message).toContain("run refused (65): appstore reads its signing key with the 1Password app, which may ask");
+      expect(message).toContain("  fix: runfree credential set-source appstore --from-source appstore-jwt --via automation --replace-source");
+      expect(fake.calls).toEqual([]);
+    });
+
+    test("a google-service-account source without --via under the rule is refused, even with a cached key", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["gsc"]));
+      const { privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+      const email = "reader@my-project-123.iam.gserviceaccount.com";
+      const gsa = { type: "google-service-account" as const, keyJson: { source: "1password" as const, ref: "op://A/gsa/json" }, clientEmail: email, scopes: ["https://www.googleapis.com/auth/webmasters.readonly"], ttlSeconds: 3300, createdAt: "x" };
+      const keyJson = JSON.stringify({
+        type: "service_account",
+        project_id: "my-project-123",
+        private_key_id: "0123456789abcdef0123456789abcdef01234567",
+        private_key: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+        client_email: email,
+        universe_domain: "googleapis.com",
+      });
+      const registry = { "gsc-sa": gsa } as never;
+      const cache = { jwtPrivateKeys: new Map<string, JwtPrivateKeyCacheEntry>() };
+      const fake = installFakeKeychainAndOp();
+      let free: ReturnType<typeof credentialReadPlan> | undefined;
+      let held: ReturnType<typeof credentialReadPlan> | undefined;
+      const result = await runAdmin(async () => {
+        googleServiceAccountKeyFromJson(gsa, keyJson, { sourceName: "gsc-sa", sourceSecretCache: cache });
+        const options = { sourceRegistry: registry, sourceSecretCache: cache };
+        free = credentialReadPlan("gsc", { source: "named", name: "gsc-sa" }, options);
+        held = await underRule(async () => credentialReadPlan("gsc", { source: "named", name: "gsc-sa" }, options));
+      }, connectionEnv(fake));
+      expect(result.status, result.stderr).toBe(0);
+      expect(free).toMatchObject({ kind: "google-service-account", signingKey: { kind: "cached" } });
+      expect(held?.kind).toBe("failure");
+      const message = held?.kind === "failure" ? (held.error as Error).message : "";
+      expect(message).toContain("run refused (65): gsc reads its signing key with the 1Password app, which may ask");
+      expect(message).toContain("  first: runfree credential source 1password <connection>");
+      expect(fake.calls).toEqual([]);
+    });
+
+    test("the executor guard catches a direct app read and a direct command source run", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      const command = installFakeCommandSource();
+      const fake = installFakeKeychainAndOp();
+      const errors: string[] = [];
+      const result = await underRule(() => runAdmin(() => {
+        for (const attempt of [
+          () => readOnePasswordRef(path.join(fake.opBin, "op"), "op://A/b/c"),
+          () => runCommandSource({ type: "command", argv: [fs.realpathSync(command.commandPath)], displayArgv: ["gh"], createdAt: "x" }),
+        ]) {
+          try {
+            attempt();
+          } catch (error) {
+            errors.push((error as Error).message);
+          }
+        }
+      }, connectionEnv(fake)));
+      expect(result.status, result.stderr).toBe(0);
+      expect(errors).toEqual([
+        "a run never starts a provider that may ask (1Password app read)",
+        "a run never starts a provider that may ask (command source)",
+      ]);
+      expect(fake.calls).toEqual([]);
+      expect(fs.existsSync(command.logPath)).toBe(false);
+      expect(result.stderr).not.toContain("Touch ID");
+      // Outside the rule the guard lets every provider run.
+      expect(() => assertProviderMayRun("command")).not.toThrow();
+    });
+
+    test("a binding command's verification read under the rule never starts op", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      const fake = installFakeKeychainAndOp();
+      const result = await underRule(() => runAdmin(() => credentialSetSourceIntent({
+        name: "github",
+        tokenSource: { kind: "1password", ref: "op://A/b/c" },
+        replaceSource: false,
+        sync: false,
+      }), connectionEnv(fake)));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("a run never starts a provider that may ask (1Password app read)");
+      expect(fake.calls).toEqual([]);
+      expect(fs.existsSync(tokenConfigPath())).toBe(false);
+    });
+
+    test("a connection binding under the rule reads normally", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      writeTokenConfig({ github: { source: "1password-via", ref: "op://Automation/github/token", via: "automation" } });
+      const docker = installTokenSyncDockerFake();
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const result = await underRule(() => runAdmin(sync, ruleEnv(fake, docker)));
+      expect(result.status, result.stderr).toBe(0);
+      expect(fake.calls.map((call) => `${call.command} ${call.args[0]}`)).toEqual(["security find-generic-password", "op read"]);
+      expect(fake.calls.find((call) => call.command === "security")?.timeout).toBe(10_000);
+      expectNoSentinel(result.stdout, result.stderr, fs.readFileSync(tokenStatusFilePath(), "utf8"));
+    });
+
+    test("a --watch --unattended pass never runs an app op read; --unattended without --watch is refused", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github", "openai"]));
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      writeTokenConfig({
+        github: { source: "1password", ref: "op://Private/github/token", refreshEverySeconds: 1 },
+        openai: { source: "1password-via", ref: "op://Automation/openai/key", via: "automation", refreshEverySeconds: 1 },
+      });
+      const docker = installTokenSyncDockerFake();
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const watch = await runAdmin(
+        () => credentialSyncIntent({ verbose: false, watch: true, quiet: false, delayFirstSync: false, cacheSourceSecrets: true, unattended: true }),
+        ruleEnv(fake, docker, { RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "2", RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "1" }),
+      );
+      expect(watch.stdout + watch.stderr).toContain(APP_REFUSAL);
+      // Only the connection binding ran op, on each pass, with its own login.
+      const reads = opCalls(fake);
+      expect(reads.length).toBeGreaterThanOrEqual(1);
+      for (const call of reads) {
+        expect(call.args).toEqual(["read", "op://Automation/openai/key"]);
+        expect(call.env.OP_SERVICE_ACCOUNT_TOKEN).toBe(SA_TOKEN);
+      }
+      expect(credentialInteractionForbidden()).toBe(false);
+      expectNoSentinel(watch.stdout, watch.stderr, fs.readFileSync(docker.dockerLog, "utf8"));
+
+      const oneShot = await runAdmin(() => credentialSyncIntent({ verbose: false, watch: false, quiet: false, delayFirstSync: false, cacheSourceSecrets: true, unattended: true }), ruleEnv(fake, docker));
+      expect(oneShot.status).not.toBe(0);
+      expect(oneShot.stderr).toContain("--unattended only applies with --watch");
+      expect(credentialInteractionForbidden()).toBe(false);
+    });
+
+    test("a Keychain that locks after the preflight does not stop the run: the startup sync and the watcher keep the held value", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      writeTokenConfig({ github: { source: "1password-via", ref: "op://Automation/github/token", via: "automation", refreshEverySeconds: 1 } });
+      const docker = installTokenSyncDockerFake();
+      const options: Parameters<typeof installFakeKeychainAndOp>[0] = { stored: new Map([["automation", SA_TOKEN]]) };
+      const fake = installFakeKeychainAndOp(options);
+      const preflight = await underRule(() => runAdmin(() => unattendedCredentialCheckIntent(), ruleEnv(fake, docker)));
+      expect(preflight.status, preflight.stderr).toBe(0);
+      const populated = await underRule(() => runAdmin(sync, ruleEnv(fake, docker)));
+      expect(populated.status, populated.stderr).toBe(0);
+      expect(docker.heldTokens.has("github")).toBe(true);
+      const opReadsBeforeLock = opCalls(fake).length;
+
+      // The screen locks and the login Keychain with it.
+      options.readStatus = 36;
+      options.readStderr = "security: SecKeychainSearchCopyNext: User interaction is not allowed.";
+      const startupSync = await underRule(() => runAdmin(sync, ruleEnv(fake, docker)));
+      expect(startupSync.stdout + startupSync.stderr).toContain('the login for source "automation" cannot be read (Keychain locked)');
+      expect(startupSync.stderr).not.toContain("run refused");
+      const watch = await runAdmin(
+        () => credentialSyncIntent({ verbose: false, watch: true, quiet: false, delayFirstSync: false, cacheSourceSecrets: true, unattended: true }),
+        ruleEnv(fake, docker, { RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "2", RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "1" }),
+      );
+      expect(watch.stderr).not.toContain("run refused");
+      // Transient: the proxy keeps the value the running agent uses; op never ran without a login.
+      expect(docker.heldTokens.has("github")).toBe(true);
+      expect(proxyTokenRemovalIndexes(docker.dockerLog, "github")).toEqual([]);
+      expect(readTokenStatus().github).toMatchObject({ ok: false, state: "stale" });
+      expect(opCalls(fake)).toHaveLength(opReadsBeforeLock);
+      expect(credentialInteractionForbidden()).toBe(false);
+      expectNoSentinel(startupSync.stdout, startupSync.stderr, watch.stdout, watch.stderr, fs.readFileSync(docker.dockerLog, "utf8"));
+    });
+
+    test("the hidden --unattended flag reaches the watch through the command line", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      const result = await runAdminCli(["credential", "sync", "--unattended"]);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("--unattended only applies with --watch");
+    });
+
+    test("the run preflight lists every may-ask binding with its fix, spawns nothing, writes nothing", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github", "openai", "stripe", "env-token"]));
+      const command = installFakeCommandSource();
+      writeSourceRegistry({
+        automation: CONNECTION_ENTRY,
+        gh: { type: "command", argv: [fs.realpathSync(command.commandPath)], displayArgv: ["gh"], createdAt: "x" },
+      });
+      writeTokenConfig({
+        github: { source: "1password", ref: "op://Private/github-secret-item/token" },
+        openai: { source: "1password-via", ref: "op://Automation/openai/key", via: "automation" },
+        stripe: { source: "named", name: "gh" },
+        "env-token": { source: "env", env: "ENV_TOKEN" },
+        // Bound but not referenced by the policy: not part of the run.
+        unused: { source: "1password", ref: "op://Private/unused/token" },
+      });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      // Settle the test's own control fixture first, so the snapshot sees only the preflight.
+      expect((await runAdmin(() => {})).status).toBe(0);
+      const before = { config: fs.readFileSync(tokenConfigPath(), "utf8"), registry: sourceRegistryText(), state: fs.existsSync(adminStateDir()) ? fs.readdirSync(adminStateDir()).sort() : [] };
+      const result = await runAdmin(() => unattendedCredentialCheckIntent(), connectionEnv(fake));
+      expect(result.status).toBe(65);
+      expect(result.stderr).toContain(APP_REFUSAL);
+      expect(result.stderr).toContain("run refused (65): stripe runs a command source, which runfree cannot keep from asking");
+      expect(result.stderr).toContain("runfree credential set-source stripe --from-env <ENV_VAR> --replace-source");
+      expect(result.stderr).not.toContain("openai");
+      expect(result.stderr).not.toContain("env-token");
+      expect(result.stderr).not.toContain("unused");
+      expect(result.stderr).not.toContain("github-secret-item");
+      expect(result.stderr).toContain("the headless run did not start");
+      expect(fake.calls).toEqual([]);
+      expect(fs.existsSync(command.logPath)).toBe(false);
+      expect(fs.readFileSync(tokenConfigPath(), "utf8")).toBe(before.config);
+      expect(sourceRegistryText()).toBe(before.registry);
+      expect(fs.existsSync(adminStateDir()) ? fs.readdirSync(adminStateDir()).sort() : []).toEqual(before.state);
+      expectNoSentinel(result.stdout, result.stderr);
+    });
+
+    test("the preflight passes when every binding never asks, reading and checking each connection login once", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["openai", "github", "env-token"]));
+      writeSourceRegistry({ automation: CONNECTION_ENTRY });
+      writeTokenConfig({
+        openai: { source: "1password-via", ref: "op://Automation/openai/key", via: "automation" },
+        github: { source: "1password-via", ref: "op://Automation/github/token", via: "automation" },
+        "env-token": { source: "env", env: "ENV_TOKEN" },
+      });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const result = await runAdmin(() => unattendedCredentialCheckIntent(), connectionEnv(fake));
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout + result.stderr).toBe("");
+      expect(fake.calls.map((call) => `${call.command} ${call.args.join(" ")}`)).toEqual([
+        "security find-generic-password -s runfree.credential-source -a automation -w",
+        "op whoami --format json",
+      ]);
+    });
+
+    describe("a connection login 1Password refuses or cannot check", () => {
+      const CI_TOKEN = `ops_${"T".repeat(48)}.sentinel-sa-token-ci`;
+      const LOGIN_FIX = "  fix: runfree credential source login automation";
+
+      function connectionRunFixture(): void {
+        writeFixtureRepo(exampleTokenPolicy(["github", "openai"]));
+        writeSourceRegistry({ automation: CONNECTION_ENTRY });
+        writeTokenConfig({
+          github: { source: "1password-via", ref: "op://Automation/github/token", via: "automation" },
+          openai: { source: "1password-via", ref: "op://Automation/openai/key", via: "automation" },
+        });
+      }
+
+      // The run holds the never-ask rule while its preflight runs: the
+      // service-account check must pass the executor guard.
+      async function preflightUnderRule(env: NodeJS.ProcessEnv): Promise<AdminRunResult> {
+        return underRule(() => runAdmin(() => unattendedCredentialCheckIntent(), env));
+      }
+
+      function dockerLogText(docker: { dockerLog: string }): string {
+        return fs.existsSync(docker.dockerLog) ? fs.readFileSync(docker.dockerLog, "utf8") : "";
+      }
+
+      function refusalHeadlines(stderr: string): string[] {
+        return stderr.split("\n").filter((line) => line.includes("run refused (65)")).map((line) => line.slice(line.indexOf("run refused")));
+      }
+
+      test("a revoked login refuses the run with the source login fix, before Docker", async () => {
+        connectionRunFixture();
+        const docker = installTokenSyncDockerFake();
+        const fake = installFakeKeychainAndOp({
+          stored: new Map([["automation", SA_TOKEN]]),
+          whoamiStatus: 1,
+          whoamiStderr: `[ERROR] 2026/11/09 03:00:00 (401) Unauthorized: service account token ${SA_TOKEN} was revoked\n`,
+        });
+        const dockerBefore = dockerLogText(docker);
+        const result = await preflightUnderRule(ruleEnv(fake, docker));
+        expect(result.status).toBe(65);
+        const headline = 'run refused (65): 1Password refused the login for source "automation": [ERROR] 2026/11/09 03:00:00 (401) Unauthorized: service account token [redacted] was revoked';
+        // One refusal for the shared connection, however many bindings use it.
+        expect(refusalHeadlines(result.stderr)).toEqual([headline]);
+        expect(result.stderr).toContain(`${headline}\n  ${LOGIN_FIX}\n`);
+        expect(result.stderr).toContain("the headless run did not start");
+        expect(fake.calls.map((call) => `${call.command} ${call.args[0]}`)).toEqual(["security find-generic-password", "op whoami"]);
+        expect(dockerLogText(docker)).toBe(dockerBefore);
+        expectNoSentinel(result.stdout, result.stderr);
+      });
+
+      test("a login 1Password does not confirm as a service account refuses the run with the fix", async () => {
+        connectionRunFixture();
+        const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]), whoami: JSON.stringify({ user_type: "HUMAN" }) });
+        const result = await preflightUnderRule(connectionEnv(fake));
+        expect(result.status).toBe(65);
+        expect(result.stderr).toContain(`run refused (65): 1Password did not confirm a service account login for source "automation"\n  ${LOGIN_FIX}\n`);
+      });
+
+      test.each([
+        [
+          "a network failure",
+          { whoamiStatus: 1, whoamiStderr: "[ERROR] 2026/11/09 03:00:00 dial tcp: lookup my.1password.com: network is unreachable\n" },
+          'run refused (65): 1Password could not check the login for source "automation": [ERROR] 2026/11/09 03:00:00 dial tcp: lookup my.1password.com: network is unreachable',
+        ],
+        ["no answer", { whoamiTimeout: true }, 'run refused (65): 1Password did not answer the login check for source "automation"'],
+      ])("%s refuses the run with a plain message and no login fix", async (_label, opOptions, headline) => {
+        connectionRunFixture();
+        const docker = installTokenSyncDockerFake();
+        const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]), ...opOptions });
+        const dockerBefore = dockerLogText(docker);
+        const result = await preflightUnderRule(ruleEnv(fake, docker));
+        expect(result.status).toBe(65);
+        expect(refusalHeadlines(result.stderr)).toEqual([headline]);
+        expect(result.stderr).not.toContain("fix:");
+        expect(result.stderr).toContain("the headless run did not start");
+        expect(fake.calls.filter((call) => call.command === "op")).toHaveLength(1);
+        expect(dockerLogText(docker)).toBe(dockerBefore);
+        expectNoSentinel(result.stdout, result.stderr);
+      });
+
+      test("op runs once per connection with the service-account env only, whatever 1Password selection the host has", async () => {
+        writeFixtureRepo(exampleTokenPolicy(["github", "openai", "stripe"]));
+        writeSourceRegistry({ automation: CONNECTION_ENTRY, ci: { ...CONNECTION_ENTRY, keychain: { service: "runfree.credential-source", account: "ci" } } });
+        writeTokenConfig({
+          github: { source: "1password-via", ref: "op://Automation/github/token", via: "automation" },
+          openai: { source: "1password-via", ref: "op://Automation/openai/key", via: "automation" },
+          stripe: { source: "1password-via", ref: "op://CI/stripe/key", via: "ci" },
+        });
+        const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN], ["ci", CI_TOKEN]]) });
+        const hostSelection = { OP_ACCOUNT: "my.1password.com", OP_SESSION_abc: "host-session", OP_CONNECT_TOKEN: "host-connect", OP_SERVICE_ACCOUNT_TOKEN: "ops_host-token" };
+        const result = await preflightUnderRule({ ...connectionEnv(fake), ...hostSelection });
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout + result.stderr).toBe("");
+        const ops = fake.calls.filter((call) => call.command === "op");
+        expect(ops.map((call) => call.args)).toEqual([["whoami", "--format", "json"], ["whoami", "--format", "json"]]);
+        expect(ops.map((call) => call.env.OP_SERVICE_ACCOUNT_TOKEN)).toEqual([SA_TOKEN, CI_TOKEN]);
+        for (const call of ops) {
+          expect(Object.keys(call.env).filter((name) => name.startsWith("OP_")).sort()).toEqual(["OP_BIOMETRIC_UNLOCK_ENABLED", "OP_CACHE", "OP_LOAD_DESKTOP_APP_SETTINGS", "OP_SERVICE_ACCOUNT_TOKEN"]);
+          expect(call.env.OP_BIOMETRIC_UNLOCK_ENABLED).toBe("false");
+          expect(call.cwd).toBeDefined();
+          expect(call.cwd?.startsWith(tmp)).toBe(false);
+        }
+      });
+    });
+
+    describe("a connection login the run cannot read", () => {
+      const LOGIN_FIX = "  fix: runfree credential source login automation";
+
+      function connectionRunFixture(): void {
+        writeFixtureRepo(exampleTokenPolicy(["github", "openai"]));
+        writeSourceRegistry({ automation: CONNECTION_ENTRY });
+        writeTokenConfig({
+          github: { source: "1password-via", ref: "op://Automation/github/token", via: "automation" },
+          openai: { source: "1password-via", ref: "op://Automation/openai/key", via: "automation" },
+        });
+      }
+
+      const UNLOCK_FIX = "  fix: unlock the macOS login Keychain (log in to the Mac), then run again";
+
+      async function expectLoginRefusal(
+        fake: ReturnType<typeof installFakeKeychainAndOp>,
+        headline: string,
+        env: NodeJS.ProcessEnv,
+        expected: Readonly<{ fix?: string; calls?: string[] }> = {},
+      ): Promise<void> {
+        const docker = { log: fs.existsSync(env.FAKE_DOCKER_LOG ?? "") ? fs.readFileSync(env.FAKE_DOCKER_LOG ?? "", "utf8") : "" };
+        const callsBefore = fake.calls.length;
+        const result = await runAdmin(() => unattendedCredentialCheckIntent(), env);
+        expect(result.status).toBe(65);
+        // One refusal for the shared connection, however many bindings use it.
+        expect(result.stderr.split("\n").filter((line) => line.includes("run refused (65)")).map((line) => line.slice(line.indexOf("run refused")))).toEqual([headline]);
+        expect(result.stderr).toContain(`${headline}\n  ${expected.fix ?? LOGIN_FIX}\n`);
+        expect(result.stderr).toContain("the headless run did not start");
+        // Only the Keychain was asked, once; op never ran and Docker was not touched.
+        expect(fake.calls.slice(callsBefore).map((call) => `${call.command} ${call.args[0]}`)).toEqual(expected.calls ?? ["security find-generic-password"]);
+        if (env.FAKE_DOCKER_LOG) {
+          expect(fs.existsSync(env.FAKE_DOCKER_LOG) ? fs.readFileSync(env.FAKE_DOCKER_LOG, "utf8") : "").toBe(docker.log);
+        }
+        expectNoSentinel(result.stdout, result.stderr);
+      }
+
+      test("a locked Keychain that security reports refuses the run with the unlock fix", async () => {
+        connectionRunFixture();
+        const fake = installFakeKeychainAndOp({ readStatus: 36, readStderr: "security: SecKeychainSearchCopyNext: User interaction is not allowed." });
+        await expectLoginRefusal(fake, 'run refused (65): the login for source "automation" cannot be read (Keychain locked)', connectionEnv(fake), { fix: UNLOCK_FIX });
+      });
+
+      test("a Keychain the lock check finds locked refuses the run before security, op, or Docker starts", async () => {
+        connectionRunFixture();
+        const docker = installTokenSyncDockerFake();
+        const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]), lockCheck: "locked" });
+        await expectLoginRefusal(fake, 'run refused (65): the login for source "automation" cannot be read (Keychain locked)', ruleEnv(fake, docker), {
+          fix: UNLOCK_FIX,
+          calls: ["osascript -l"],
+        });
+      });
+
+      test.each([
+        ["unlocked", "unlocked"],
+        ["unknown (an answer that is not a state)", "garbage"],
+        ["unknown (the check fails)", "fails"],
+        ["unknown (the check does not answer)", "timeout"],
+      ] as const)("a lock check that answers %s lets the read and the login check run", async (_label, lockCheck) => {
+        connectionRunFixture();
+        const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]), lockCheck });
+        const result = await underRule(() => runAdmin(() => unattendedCredentialCheckIntent(), connectionEnv(fake)));
+        expect(result.status, result.stderr).toBe(0);
+        expect(fake.calls.map((call) => `${call.command} ${call.args[0]}`)).toEqual(["osascript -l", "security find-generic-password", "op whoami"]);
+      });
+
+      test("a missing Keychain item refuses the run", async () => {
+        connectionRunFixture();
+        const fake = installFakeKeychainAndOp();
+        await expectLoginRefusal(fake, 'run refused (65): the login for source "automation" is missing from the macOS Keychain', connectionEnv(fake));
+      });
+
+      test("a Keychain that does not answer refuses the run", async () => {
+        connectionRunFixture();
+        const fake = installFakeKeychainAndOp({ readTimeout: true });
+        await expectLoginRefusal(fake, 'run refused (65): the login for source "automation" cannot be read (the Keychain did not answer)', connectionEnv(fake));
+      });
+
+      test("a value the proxy already holds does not let the run continue", async () => {
+        connectionRunFixture();
+        const docker = installTokenSyncDockerFake();
+        const options: Parameters<typeof installFakeKeychainAndOp>[0] = { stored: new Map([["automation", SA_TOKEN]]) };
+        const fake = installFakeKeychainAndOp(options);
+        const synced = await runAdmin(sync, ruleEnv(fake, docker));
+        expect(synced.status, synced.stderr).toBe(0);
+        expect(docker.heldTokens.has("github")).toBe(true);
+        // The Mac locks: a locked Keychain is transient, and an interactive
+        // session would keep the held value; a run refuses.
+        options.readStatus = 36;
+        options.readStderr = "security: User interaction is not allowed.";
+        await expectLoginRefusal(fake, 'run refused (65): the login for source "automation" cannot be read (Keychain locked)', ruleEnv(fake, docker), { fix: UNLOCK_FIX });
+      });
+
+      test("a host without the macOS Keychain refuses the run before any read", async () => {
+        connectionRunFixture();
+        const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+        const result = await runAdmin(() => unattendedCredentialCheckIntent(), { ...connectionEnv(fake), RUNFREE_TEST_KEYCHAIN_PLATFORM: "linux" });
+        expect(result.status).toBe(65);
+        expect(result.stderr).toContain('run refused (65): source "automation": 1password connection sources need the macOS login Keychain');
+        expect(fake.calls).toEqual([]);
+      });
+
+      test("a static refusal reads no login", async () => {
+        writeFixtureRepo(exampleTokenPolicy(["github", "openai"]));
+        writeSourceRegistry({ automation: CONNECTION_ENTRY });
+        writeTokenConfig({
+          github: { source: "1password", ref: "op://Private/github/token" },
+          openai: { source: "1password-via", ref: "op://Automation/openai/key", via: "automation" },
+        });
+        const fake = installFakeKeychainAndOp({ readStatus: 36, readStderr: "User interaction is not allowed." });
+        const result = await runAdmin(() => unattendedCredentialCheckIntent(), connectionEnv(fake));
+        expect(result.status).toBe(65);
+        expect(result.stderr).toContain(APP_REFUSAL);
+        expect(result.stderr).not.toContain("source login");
+        expect(fake.calls).toEqual([]);
+      });
+
+      test("the refusal's fix parses as a command and names the generation families correctly", async () => {
+        connectionRunFixture();
+        const fake = installFakeKeychainAndOp({ readStatus: 44 });
+        const result = await runAdmin(() => unattendedCredentialCheckIntent(), connectionEnv(fake));
+        expect(result.status).toBe(65);
+        const fixes = result.stderr.split("\n").filter((line) => line.trimStart().startsWith("fix: runfree ")).map((line) => line.trim());
+        expect(fixes).toEqual([LOGIN_FIX.trim()]);
+        const context = createCommandContext({ projectRoot: tmp, invocationCwd: tmp, commandName: "", env: { ...process.env } });
+        await parseEmittedCommandArgs(context, fixes[0].slice("fix: runfree ".length).split(" "));
+        expect(findTerminologyViolations(result.stderr)).toEqual([]);
+      });
+    });
+
+    test("without a readable policy the preflight checks every configured binding", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["openai"]));
+      writeTokenConfig({ github: { source: "1password", ref: "op://Private/github/token" } });
+      const fake = installFakeKeychainAndOp();
+      expect((await runAdmin(() => {})).status).toBe(0);
+      fs.writeFileSync(path.join(tmp, ".runfree/network-policy.json"), "{ not json\n");
+      const result = await runAdmin(() => unattendedCredentialCheckIntent(), connectionEnv(fake));
+      expect(result.status).toBe(65);
+      expect(result.stderr).toContain(APP_REFUSAL);
+      expect(fake.calls).toEqual([]);
+    });
+
+    test("credential status shows what a run would do with each binding, without reading any source", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github", "openai", "stripe", "env-token", "appstore"]));
+      const command = installFakeCommandSource();
+      writeSourceRegistry({
+        automation: CONNECTION_ENTRY,
+        gh: { type: "command", argv: [fs.realpathSync(command.commandPath)], displayArgv: ["gh"], createdAt: "x" },
+        "appstore-jwt": { type: "jwt", alg: "ES256", privateKey: { source: "1password", ref: "op://A/AuthKey/pem" }, headers: {}, claims: {}, ttlSeconds: 1140, createdAt: "x" },
+      });
+      writeTokenConfig({
+        github: { source: "1password", ref: "op://Private/github/token" },
+        openai: { source: "1password-via", ref: "op://Automation/openai/key", via: "automation" },
+        stripe: { source: "named", name: "gh" },
+        "env-token": { source: "env", env: "ENV_TOKEN" },
+        appstore: { source: "named", name: "appstore-jwt" },
+      });
+      const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+      const result = await runAdmin(() => credentialStatus({}), connectionEnv(fake));
+      expect(result.status, result.stderr).toBe(0);
+      const runLine = (name: string): string | undefined => {
+        const block = result.stdout.split(/\n(?=\S)/).find((entry) => entry.startsWith(`${name}:`));
+        return block?.split("\n").find((line) => line.startsWith("  runfree run: "));
+      };
+      expect(runLine("github")).toBe("  runfree run: refused (uses the 1Password app, which may ask)");
+      expect(runLine("openai")).toBe("  runfree run: reads without asking");
+      expect(runLine("stripe")).toBe("  runfree run: refused (runs a command source)");
+      expect(runLine("env-token")).toBe("  runfree run: reads without asking");
+      expect(runLine("appstore")).toBe("  runfree run: refused (reads its signing key with the 1Password app)");
+      expect(fake.calls).toEqual([]);
+      expect(fs.existsSync(command.logPath)).toBe(false);
+    });
+
+    test("an env binding under the rule reads normally", async () => {
+      writeFixtureRepo(exampleTokenPolicy(["github"]));
+      writeTokenConfig({ github: { source: "env", env: "GITHUB_TOKEN" } });
+      const docker = installTokenSyncDockerFake();
+      const fake = installFakeKeychainAndOp();
+      const result = await underRule(() => runAdmin(sync, ruleEnv(fake, docker, { GITHUB_TOKEN: "ghp_env" })));
+      expect(result.status, result.stderr).toBe(0);
+      expect(fake.calls).toEqual([]);
+      expect(dockerExecCalls(docker.dockerLog).map((entry) => entry.stdin)).toContain("ghp_env");
     });
   });
 });

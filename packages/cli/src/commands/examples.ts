@@ -27,6 +27,7 @@ export const COMMAND_EXAMPLES = {
     { cmd: "runfree claude", blurb: "Start or reuse the sandbox with Claude" },
     { cmd: "runfree codex", blurb: "Start or reuse the sandbox with Codex" },
     { cmd: "runfree pi", blurb: "Start or reuse the sandbox with Pi" },
+    { cmd: "runfree antigravity", blurb: "Start or reuse the sandbox with the Antigravity CLI" },
     { cmd: "runfree shell", blurb: "Open a shell in the agent container" },
   ],
   init: [

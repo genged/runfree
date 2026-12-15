@@ -28,7 +28,7 @@ import {
   type SessionContainerRecordV2,
 } from "../../../packages/cli/src/runtime/session-containers.ts";
 import { runfreeStateRoot } from "../../../packages/cli/src/paths.ts";
-import { cliEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand } from "../../support/prebuilt-entry.ts";
 import { stageLongLivedAgentBinary, startObservationStub } from "./agent-stub.ts";
 import { ATTACHED_WAIT_TIMEOUT_MS, REPO_ROOT, SESSION_TEARDOWN_TIMEOUT_MS, awaitAgentStarted } from "./attached-support.ts";
 import { containerAddressOnNetwork, docker, dockerOrThrow, internalNetworkId } from "./docker.ts";
@@ -340,8 +340,8 @@ export async function startCliSession(
   const stateDir = path.join(runfreeStateRoot(fixture.env), "projects", projectId);
   const before = new Set(sessionAgentContainerIds(project));
   const child = childProcess.spawn(
-    process.execPath,
-    [...cliEntryArgv(), "--workspace", fixture.projectRoot, ...args],
+    cliCommand().command,
+    [...cliCommand().args, "--workspace", fixture.projectRoot, ...args],
     {
       cwd: REPO_ROOT,
       env: { ...fixture.env, RUNFREE_INVOCATION_CWD: REPO_ROOT, RUNFREE_PROJECT_ROOT: REPO_ROOT, ...options.extraEnv },
@@ -696,8 +696,8 @@ export type SpawnedCli = Readonly<{
 export function spawnCli(fixture: LiveFixture, args: readonly string[], extraEnv: NodeJS.ProcessEnv = {}): SpawnedCli {
   const startedAt = Date.now();
   const child = childProcess.spawn(
-    process.execPath,
-    [...cliEntryArgv(), "--workspace", fixture.projectRoot, ...args],
+    cliCommand().command,
+    [...cliCommand().args, "--workspace", fixture.projectRoot, ...args],
     {
       cwd: REPO_ROOT,
       detached: true,

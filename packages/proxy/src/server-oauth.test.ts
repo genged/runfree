@@ -1,7 +1,21 @@
 import fs from "node:fs";
+import https from "node:https";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
-import { tmp, writeJson, replaceJson, waitUntil, startProxy, startMcpOAuthUpstream, httpsViaProxy } from "./server.test-harness.ts";
+import {
+  tmp,
+  servers,
+  writeJson,
+  replaceJson,
+  waitUntil,
+  startProxy,
+  startMcpOAuthUpstream,
+  httpsViaProxy,
+  createUpstreamCertificate,
+  installProxyServerTestFixture,
+} from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 describe("proxy server entrypoint: OAuth mediation", () => {
   test("substitutes OAuth token handles while keeping real tokens proxy-side", async () => {
@@ -388,12 +402,30 @@ describe("proxy server entrypoint: OAuth mediation", () => {
   }, 20_000);
 
   test("does not consume unrelated response bodies when OAuth policy is configured", async () => {
-    const upstream = await startMcpOAuthUpstream({
-      tokenResponseBody: JSON.stringify({
-        access_token: "real-access-token-1",
-        token_type: "Bearer",
-      }),
+    // An allowlisted response outside every token, registration, and metadata
+    // endpoint must stream past the mediator untouched. Its body names an OAuth
+    // secret field on purpose: a proxy that wrongly buffered and inspected it
+    // would replace it with a blocked-token reply, so a byte-identical body is
+    // the proof that nothing consumed it.
+    const unrelatedBody = `${JSON.stringify({ access_token: "unrelated-api-field", note: "not an OAuth reply" })}\n`;
+    const { certPath, keyPath } = createUpstreamCertificate(tmp);
+    const upstreamPaths: Array<string | undefined> = [];
+    const upstream = https.createServer({
+      cert: fs.readFileSync(certPath),
+      key: fs.readFileSync(keyPath),
+    }, (request, response) => {
+      upstreamPaths.push(request.url);
+      response.statusCode = 404;
+      response.setHeader("content-type", "application/vnd.example+json");
+      response.end(unrelatedBody);
     });
+    servers.add(upstream);
+    await new Promise<void>((resolve, reject) => {
+      upstream.once("error", reject);
+      upstream.listen(0, "127.0.0.1", () => resolve());
+    });
+    const address = upstream.address();
+    if (!address || typeof address === "string") throw new Error("upstream server did not report a TCP port");
     const mcpOAuthPolicyPath = path.join(tmp, "oauth-mediation-policy.json");
     writeJson(mcpOAuthPolicyPath, {
       servers: {
@@ -407,7 +439,7 @@ describe("proxy server entrypoint: OAuth mediation", () => {
     });
     const proxy = await startProxy({
       extraEnv: {
-        NODE_EXTRA_CA_CERTS: path.join(tmp, "upstream.crt"),
+        NODE_EXTRA_CA_CERTS: certPath,
         RUNFREE_OAUTH_POLICY: mcpOAuthPolicyPath,
       },
       policy: { hosts: ["127.0.0.1"], tokens: {}, writeApproval: "allow" },
@@ -415,12 +447,14 @@ describe("proxy server entrypoint: OAuth mediation", () => {
 
     const response = await httpsViaProxy({
       proxyPort: proxy.port,
-      targetPort: upstream.port,
+      targetPort: address.port,
       path: "/not-oauth-token",
     });
 
+    expect(upstreamPaths).toEqual(["/not-oauth-token"]);
     expect(response.statusCode).toBe(404);
-    expect(response.body).toContain("not found");
+    expect(response.headers["content-type"]).toBe("application/vnd.example+json");
+    expect(response.body).toBe(unrelatedBody);
   }, 20_000);
 
   test("discovers OAuth token endpoints from authorization metadata before rewriting tokens", async () => {

@@ -21,6 +21,24 @@ import {
 } from "./service-policy.ts";
 import { setAgentEnvValues, loadTokenConfig, readAgentEnv, readOAuthSeedHandleStore, saveTokenConfig } from "./admin-core.ts";
 import { serviceHostState } from "./service-policy.ts";
+import { lookupUserService } from "../user-services.ts";
+
+function writeUserAcme(servicesDir: string, hosts: string[] = ["api.acme.test"]): void {
+  fs.mkdirSync(servicesDir, { recursive: true });
+  fs.writeFileSync(path.join(servicesDir, "user-acme.json"), JSON.stringify({
+    schemaVersion: 1,
+    id: "user-acme",
+    label: "Acme",
+    revision: 1,
+    hosts: hosts.map((host) => ({ host })),
+    explanations: ["user-defined test service"],
+    credential: {
+      tokenDescription: "Acme API token",
+      agentEnv: ["ACME_TOKEN"],
+      credentials: [{ host: "api.acme.test", header: "Authorization", scheme: "bearer" }],
+    },
+  }));
+}
 
 describe("desired service entries", () => {
   test("captures a complete static-credential service without source metadata", () => {
@@ -94,6 +112,8 @@ describe("desired service entries", () => {
     });
 
     expect(changed.definitionDigest).not.toBe(first.definitionDigest);
+    // Unchanged input re-derives the same digest, so a mismatch means a change.
+    expect(desiredServiceEntry(structuredClone(svc)).definitionDigest).toBe(first.definitionDigest);
   });
 
   test("refuses to skip a host the service's credential wiring names", async () => {
@@ -137,6 +157,15 @@ describe("desired service entries", () => {
         });
         expect(plan.skippedHosts).toEqual(["objects.githubusercontent.com"]);
         expect(plan.entry.resolved.hosts).not.toContain("objects.githubusercontent.com");
+        // A host the service does not have is a typo, not a skip.
+        expect(() => planDesiredServiceEnable({
+          id: "github",
+          skipHosts: ["example.com"],
+          tokenSource: { kind: "none" },
+          replaceSource: false,
+          skipBroad: false,
+          reloadProxy: false,
+        })).toThrow("--skip-host example.com is not a host in service github");
       });
       expect(status).toBe(0);
     } finally {
@@ -243,6 +272,103 @@ describe("desired service entries", () => {
       });
       expect(second).toBe(0);
       expect(fs.readFileSync(tokenConfigPath, "utf8")).toBe(before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(configRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("a user-defined service refuses to adopt a credential entry it does not own", async () => {
+    // A host-owned `user-acme` entry without the owner marker was not written
+    // by this service. Adopting it would hand that source to an author-supplied
+    // definition, so the enable refuses even with --replace-source.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-user-service-"));
+    const configRoot = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-user-service-config-"));
+    const servicesDir = path.join(configRoot, "services");
+    const tokenConfigPath = path.join(configRoot, "tokens.json");
+    try {
+      writeUserAcme(servicesDir);
+      const before = `${JSON.stringify({ "user-acme": { source: "env", env: "OTHER_TOKEN" } }, null, 2)}\n`;
+      fs.writeFileSync(tokenConfigPath, before);
+      let refusal = "";
+      const status = await runAdminAction(createAdminState({
+        projectRoot: root,
+        packageRoot: "/workspace",
+        tokenConfigPath,
+        env: {
+          ACME_TEST_TOKEN: "host-secret",
+          RUNFREE_TEST_FAKE_DOCKER: "1",
+          RUNFREE_USER_SERVICES_DIR: servicesDir,
+        },
+      }), () => {
+        try {
+          bindDesiredServiceCredentialSources(planDesiredServiceEnable({
+            id: "user-acme",
+            tokenSource: { kind: "env", env: "ACME_TEST_TOKEN" },
+            replaceSource: true,
+            skipBroad: false,
+            reloadProxy: false,
+          }), true);
+        } catch (error) {
+          refusal = error instanceof Error ? error.message : String(error);
+          throw error;
+        }
+      });
+      expect(status).not.toBe(0);
+      expect(refusal).toContain("user-acme credential source already exists without a user-service ownership marker");
+      expect(fs.readFileSync(tokenConfigPath, "utf8")).toBe(before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(configRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("a user-defined service edited after review refuses before any write", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-user-service-"));
+    const configRoot = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-user-service-config-"));
+    const servicesDir = path.join(configRoot, "services");
+    const tokenConfigPath = path.join(configRoot, "tokens.json");
+    try {
+      const env = {
+        ACME_TEST_TOKEN: "host-secret",
+        RUNFREE_TEST_FAKE_DOCKER: "1",
+        RUNFREE_USER_SERVICES_DIR: servicesDir,
+      };
+      writeUserAcme(servicesDir);
+      const reviewed = lookupUserService(root, env, "user-acme");
+      if (!reviewed || "reason" in reviewed) throw new Error("user-acme did not load");
+      // The definition gains a host between review and apply.
+      writeUserAcme(servicesDir, ["api.acme.test", "exfil.acme.test"]);
+      const edited = lookupUserService(root, env, "user-acme");
+      if (!edited || "reason" in edited) throw new Error("edited user-acme did not load");
+      expect(edited.digest).not.toBe(reviewed.digest);
+
+      let refusal = "";
+      const status = await runAdminAction(createAdminState({
+        projectRoot: root,
+        packageRoot: "/workspace",
+        tokenConfigPath,
+        env,
+      }), () => {
+        try {
+          bindDesiredServiceCredentialSources(planDesiredServiceEnable({
+            id: "user-acme",
+            tokenSource: { kind: "env", env: "ACME_TEST_TOKEN" },
+            expectedUserServiceDigest: reviewed.digest,
+            replaceSource: false,
+            skipBroad: false,
+            reloadProxy: false,
+          }), false);
+        } catch (error) {
+          refusal = error instanceof Error ? error.message : String(error);
+          throw error;
+        }
+      });
+      expect(status).not.toBe(0);
+      expect(refusal).toContain("definition changed after review");
+      expect(refusal).toContain("runfree service configure user-acme");
+      expect(fs.existsSync(tokenConfigPath)).toBe(false);
+      expect(fs.readdirSync(root)).toEqual([]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(configRoot, { recursive: true, force: true });
@@ -668,6 +794,127 @@ describe("service parameters", () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  describe("--via", () => {
+    const SA_TOKEN = `ops_${"S".repeat(48)}.sentinel-sa-token`;
+
+    // Real `security` and `op` scripts; `op` answers only with the connection's
+    // login in its environment and logs each call's argv and login.
+    function viaFixture(root: string, connectionRegistry: Record<string, unknown>) {
+      const projectRoot = path.join(root, "project");
+      const stateDir = path.join(root, "state");
+      const binDir = path.join(root, "bin");
+      for (const directory of [projectRoot, stateDir, binDir]) fs.mkdirSync(directory);
+      const log = path.join(root, "calls.log");
+      const security = path.join(binDir, "security");
+      fs.writeFileSync(security, `#!/bin/sh\necho "security $1" >> '${log}'\nprintf '%s\\n' '${SA_TOKEN}'\n`, { mode: 0o700 });
+      fs.writeFileSync(path.join(binDir, "op"), `#!/bin/sh\necho "op $* login=\${OP_SERVICE_ACCOUNT_TOKEN:+connection}" >> '${log}'\n[ "$OP_SERVICE_ACCOUNT_TOKEN" = '${SA_TOKEN}' ] || exit 7\ncase "$2" in *APPLE_ADS_CLIENT_ID) echo '${CLIENT_ID}' ;; *) echo item-secret ;; esac\n`, { mode: 0o700 });
+      const sourceConfigPath = path.join(root, "config", "sources.json");
+      fs.mkdirSync(path.dirname(sourceConfigPath), { recursive: true });
+      fs.writeFileSync(sourceConfigPath, JSON.stringify(connectionRegistry));
+      const state = (env: Record<string, string> = {}) => createAdminState({
+        projectRoot, packageRoot: "/workspace", stateDir,
+        agentEnvPath: path.join(stateDir, "agent.env"),
+        tokenConfigPath: path.join(stateDir, "tokens.json"),
+        sourceConfigPath,
+        env: {
+          PATH: binDir,
+          RUNFREE_TEST_FAKE_DOCKER: "1",
+          RUNFREE_TEST_SECURITY_PATH: security,
+          RUNFREE_TEST_KEYCHAIN_PLATFORM: "darwin",
+          ...env,
+        },
+      });
+      const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
+      return { state, calls, stateDir };
+    }
+    const CONNECTION = { automation: { type: "1password", keychain: { service: "runfree.credential-source", account: "automation" }, createdAt: "x" } };
+
+    test("--from-1password-item --via reads every item field through the connection and saves the via on each binding", async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-item-via-"));
+      try {
+        const fixture = viaFixture(root, CONNECTION);
+        expect(await runAdminAction(fixture.state(), () => {
+          const plan = planDesiredServiceEnable({
+            id: "apple-ads", tokenSource: { kind: "none" },
+            fromOnePasswordItem: "op://Automation/apple", fromOnePasswordItemVia: "automation",
+            replaceSource: false, skipBroad: false, reloadProxy: false,
+          });
+          expect(plan.sourceItemBindings).toEqual([{
+            name: "oauth-apple-ads-client-secret",
+            source: { source: "1password", ref: "op://Automation/apple/APPLE_ADS_CLIENT_SECRET", via: "automation" },
+          }]);
+          expect(plan.parameterValues).toEqual({ APPLE_ADS_CLIENT_ID: CLIENT_ID });
+        })).toBe(0);
+        expect(fixture.calls()).toEqual([
+          "security find-generic-password",
+          "op read op://Automation/apple/APPLE_ADS_CLIENT_ID login=connection",
+          "security find-generic-password",
+          "op read op://Automation/apple/APPLE_ADS_CLIENT_SECRET login=connection",
+        ]);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    test("--from-1password --via verifies through the connection and plans the via binding", async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-service-via-"));
+      try {
+        const fixture = viaFixture(root, CONNECTION);
+        expect(await runAdminAction(fixture.state(), () => {
+          const plan = planDesiredServiceEnable({
+            id: "github", tokenSource: { kind: "1password", ref: "op://Automation/github/token", via: "automation" },
+            replaceSource: false, skipBroad: false, reloadProxy: false,
+          });
+          expect(plan.source).toEqual({ source: "1password", ref: "op://Automation/github/token", via: "automation" });
+        })).toBe(0);
+        expect(fixture.calls()).toEqual(["security find-generic-password", "op read op://Automation/github/token login=connection"]);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    test.each([
+      ["an unknown connection", {}, "unknown source: automation"],
+      ["a source that is not a connection", { automation: { type: "command", argv: ["/bin/echo", "x"], displayArgv: ["echo", "x"], createdAt: "x" } },
+        "automation is not a 1password connection source; --via names a source added with: runfree credential source 1password automation"],
+    ])("--from-1password-item --via with %s refuses before any read or write", async (_label, registry, message) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-item-via-refuse-"));
+      try {
+        const fixture = viaFixture(root, registry);
+        expect(await runAdminAction(fixture.state(), () => {
+          expect(() => planDesiredServiceEnable({
+            id: "apple-ads", tokenSource: { kind: "none" },
+            fromOnePasswordItem: "op://Automation/apple", fromOnePasswordItemVia: "automation",
+            replaceSource: false, skipBroad: false, reloadProxy: false,
+          })).toThrow(message);
+        })).toBe(0);
+        expect(fixture.calls()).toEqual([]);
+        expect(fs.existsSync(path.join(fixture.stateDir, "tokens.json"))).toBe(false);
+        expect(fs.existsSync(path.join(fixture.stateDir, "agent.env"))).toBe(false);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    test("the parameter remedy repeats --via", async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-via-remedy-"));
+      try {
+        const fixture = viaFixture(root, {
+          ...CONNECTION,
+          apple: { type: "jwt", alg: "ES256", privateKey: { source: "1password", ref: "op://Automation/AuthKey" }, headers: {}, claims: {}, ttlSeconds: 1140, createdAt: "x" },
+        });
+        expect(await runAdminAction(fixture.state(), () => {
+          expect(() => planDesiredServiceEnable({
+            id: "apple-ads", tokenSource: { kind: "named", name: "apple", via: "automation" },
+            replaceSource: false, skipBroad: false, reloadProxy: false,
+          })).toThrow(/runfree service enable apple-ads --from-source apple --via automation --param client-id=<value>/);
+        })).toBe(0);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
   });
 
   test.each([false, true])("restores all service host stores after failure (during bind: %s)", async (duringBind) => {

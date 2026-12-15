@@ -357,12 +357,19 @@ networks are gone and no session state remains, it also forgets the runtime
 selection so the next start begins fresh; otherwise it keeps the selection and
 warns.
 
+A start does the same when it finds the proxy stopped, both selected networks
+deleted (a Docker reset or a prune), and no session state. It removes the
+stopped containers, discards a proxy replacement that never created its
+candidate, forgets the selection, and starts fresh. If any part of that proof
+is missing, the start changes nothing and the proxy replacement decides.
+
 `runfree destroy` removes the whole project runtime under the lifecycle lock.
 Without `--force` it refuses live sessions and unclaimed containers carrying
 this project's label. It tears down in the same safe order as rebuild, and
 also removes the session containers (which Compose does not own), volumes,
-and local images. The project agent images Runfree built go last, by this
-project's image labels, once no container of the project is left.
+and, as its last step, the project's own agent images. Image removal is by
+exact image id and never forced: an image Docker refuses to remove is kept
+with a warning, and running destroy again retries it.
 
 Teardown of utilities and networks, forced or not, removes only exact Docker
 IDs that Runfree inspected and proved it owns. Names and runtime shape
@@ -496,7 +503,9 @@ every launch preflight (or in the startup that handed over the lock) and at
 `runfree up`. It deletes proxy files no lifecycle record claims, tears down
 records whose owner is provably dead, removes session containers no record
 claims, keeps records whose owner cannot be proved either way (reported, with
-`runfree destroy --force` as the remedy), and republishes eligibility from
+`runfree destroy --force` as the remedy), keeps the record and address of a
+live owner whose container has stopped (that owner removes the container once
+it gets the lock), and republishes eligibility from
 what survived. A file listing the host could not read refuses the launch
 rather than allocating over files it cannot see. `runfree sessions` runs the
 same observation in report mode: no lock, no writes, no Docker effects.
@@ -625,21 +634,26 @@ project agent image.
 
 - **Bounded, under the lock.** A helper starts only while the project
   lifecycle lock is held, with hardened flags and a hard timeout.
-- **Marked on the host.** Before the spawn, each run writes a marker into
-  host project state, which the agent cannot see; a clean exit clears it. The
-  marker grants nothing; it only tells the next lock holder to sweep.
-- **Swept by label under the lock.** After an unclean exit, and at the next
-  lock acquisition when the marker is present, Runfree removes this project's
-  helper-labeled containers and confirms none remain. Helpers run only while
-  the lock is held, so any helper a lock holder sees is residue. Every
-  container Runfree creates sets its own role and project labels, which
-  override any image label, so a project image cannot make a session look like
-  a helper. An unconfirmed sweep keeps the marker and refuses the launch.
+- **Swept by label under the lock.** Every lock span that can run a helper
+  first removes this project's helper-labeled containers and confirms none
+  remain, and so does `destroy`. Session admission does not need the sweep,
+  because it ignores helpers (below). A run that did not exit
+  cleanly sweeps again before it returns. Helpers run only while the lock is
+  held, so any helper a lock holder sees is residue. Docker decides, not a
+  host file: no run writes a host record, so residue that nothing on the host
+  names is still found. Every container Runfree creates sets its own role and
+  project labels, which override any image label, so a project image cannot
+  make a session look like a helper. An unconfirmed sweep refuses the launch,
+  and the next lock holder sweeps again.
+- **Never a session.** Session reconciliation ignores helper-labeled
+  containers, which have their own reclaimer, unless they also carry a session
+  name or label. A leftover helper therefore never blocks admission.
 - **Late create (accepted).** If the Docker client dies mid-create, the daemon
-  can still create the helper after a sweep found none. The marker is kept for
-  a while so later lock holders sweep again; such a container stays `created`
-  with no network endpoint, and an orphaned client that does start it is
-  dropped by the firewall as an unadmitted source.
+  can still create the helper after this run's sweep found none. With the
+  client dead, nothing can start it, and the next lock holder's sweep removes
+  it. Until then it stays `created` with no network endpoint, and an
+  orphaned client that does start it is dropped by the firewall as an
+  unadmitted source.
 - **Label minting (accepted).** A process with Docker socket access can put
   the helper labels on another container, which the sweep then removes. The
   agent has no Docker socket, and the Docker daemon is trusted. Two Runfree
@@ -723,6 +737,13 @@ in [Headless runs](cli.md#headless-runs).
   life: nothing prompts, a confirmation answers no, the approvals heartbeat
   never starts, and the host's own TTYs are ignored even in a tmux pane. A
   step that needs an answer refuses before the launch.
+- **Never asks for a credential.** The run holds a never-ask rule for its
+  whole life, and its credential watcher is started with the same rule. The
+  run refuses any credential binding that may ask a person before it
+  launches, and checks each read again while it runs, so no 1Password app
+  read and no command source starts. Only env sources and 1Password
+  connection sources pass
+  ([`CRED-7`](security-rules.md#credentials)).
 - **Launch target.** The headless target is built next to the interactive
   one and still runs through the session entry, so the readiness gate is
   unchanged. Runfree sets the whole agent command line; the prompt is stdin,
@@ -1154,7 +1175,9 @@ Credential values never need to enter the agent environment.
 Supported source types include:
 
 - host environment variables;
-- 1Password secret refs;
+- 1Password secret refs, read through the desktop app or through a
+  1Password connection source: a service account whose token stays in the
+  macOS login Keychain and is passed only to the `op` process;
 - host-owned commands such as `gh auth token`;
 - stdin for one-shot setup;
 - generated JWT sources: host-signed JWTs from a private key you supply, and Google service-account signers whose key stays in 1Password and is read on the host for each signature;
@@ -1180,9 +1203,17 @@ re-reads every source, so a value rotated or revoked at its source reaches the
 proxy seconds later. The reuse and failure rules are in
 [security-rules.md](security-rules.md#credentials).
 
+One selector decides which runtime is live: the effective runtime that
+startup records in the project state. Session start, the credential watcher,
+`runfree credential sync`, and a policy reload all check the proxy against
+that runtime and nothing else. Files left from older runtime layouts are
+never read; startup removes them. When no effective runtime is recorded, or
+the running proxy cannot be checked against it, the host writes no credential
+and names the cause and the fix.
+
 ## Services
 
-Services are named host bundles. Curated services ship with Runfree, and `runfree service explain <id>` describes one; user-defined services use `user-*` ids and are stored under the Runfree XDG config root. Credentialless operational services cover native subscription/login traffic for Claude and Codex, and model-catalog reads for Pi. Pi's model-provider access remains a separate choice. These services are distinct from credential-bearing API-key services.
+Services are named host bundles. Curated services ship with Runfree, and `runfree service explain <id>` describes one; user-defined services use `user-*` ids and are stored under the Runfree XDG config root. Credentialless operational services cover native subscription/login traffic for Claude, Codex, and the Antigravity CLI, and model-catalog reads for Pi. Pi's model-provider access remains a separate choice. These services are distinct from credential-bearing API-key services.
 
 A service may declare `parameters`: non-secret inputs it needs beside its
 secrets (such as an OAuth client id), which `service enable` resolves and

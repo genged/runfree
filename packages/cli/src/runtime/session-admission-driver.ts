@@ -121,6 +121,7 @@ import {
   classifySessionContainerReconciliation,
   inspectSessionContainerInventory,
   type SessionReconciliationClassification,
+  type StoppedLiveOwnerSessionClassification,
 } from "./session-container-reconciliation.ts";
 import { assertSessionContainerNarrowRunningInspect } from "./session-container-narrow-liveness.ts";
 import { waitForRunningSessionContainerProof } from "./session-container-running-proof.ts";
@@ -368,8 +369,7 @@ export type SessionAdmissionLaunchOptions = Readonly<{
    */
   resume?: SessionAdmissionResumeRequest;
   /**
-   * Host-chosen conversation id for a fresh launch only (spec `local/specs/
-   * 2026-10-04-same-terminal-session-resume-design.md` section 2). The public
+   * Host-chosen conversation id for a fresh launch only. The public
    * launch frame mints this once with `crypto.randomUUID()`, outside its own
    * retry loop, so an admission retry after a re-prepared runtime still
    * resumes the same conversation. Never present together with `resume`: the
@@ -1345,10 +1345,14 @@ class InternalBuiltinAdmissionProbeSteps implements SessionAdmissionProbeSteps {
       preflight.expectedProject,
       this.#dockerOptions(),
     );
+    const env = this.#input.context.env;
     return classifySessionContainerReconciliation({
       expectedProject: preflight.expectedProject,
       records,
       containers,
+      // A stopped container whose owner is proved alive is that owner's to
+      // tear down, not an uncertainty to refuse over.
+      ownerLiveness: (record) => sessionRecordOwnerLiveness(record, env),
     }).filter((classification) => {
       if (classification.kind !== "untrusted-container") return true;
       const container = classification.container;
@@ -1451,7 +1455,11 @@ class InternalBuiltinAdmissionProbeSteps implements SessionAdmissionProbeSteps {
       classification.kind === "mismatch" || classification.kind === "untrusted-container"
     ));
     if (uncertain && (uncertain.kind === "mismatch" || uncertain.kind === "untrusted-container")) {
-      throw new Error(`session-container reconciliation refused ${uncertain.kind}: ${uncertain.reason}`);
+      throw new CliError(
+        `session-container reconciliation refused ${uncertain.kind}: ${uncertain.reason}; `
+        + `run \`${remedy.sessions()}\` to inspect sessions, or \`${remedy.destroyForce()}\` to clear residue whose owner cannot be proved `
+        + "(this destroys the whole project runtime and ends all of its sessions)",
+      );
     }
   }
 
@@ -1716,11 +1724,33 @@ class InternalBuiltinAdmissionProbeSteps implements SessionAdmissionProbeSteps {
       "Docker failed to inspect the exact internal network",
       this.#captureCommand(sessionNetworkInspectCommand(authority.networkId)),
     );
-    this.#baseline = validateExactInternalNetworkParticipantBaseline({
-      participantAuthority: authority,
-      networkInspectJson: networkResult.stdout,
-      records,
-    });
+    try {
+      this.#baseline = validateExactInternalNetworkParticipantBaseline({
+        participantAuthority: authority,
+        networkInspectJson: networkResult.stdout,
+        records,
+      });
+    } catch (refusal) {
+      // A live session whose agent exited while this launch held the lock has
+      // a stopped container and no endpoint, until its owner gets the lock to
+      // tear it down. Only on that refusal, and only for an owner proved
+      // alive, take one exact inventory after the network inspection above
+      // and judge the same inspection again. A container that stops never
+      // starts again (restart policy "no"), so a container this inventory
+      // sees stopped had no endpoint in that inspection either.
+      this.#lock();
+      const stoppedLiveOwner = this.#inventoryClassifications(records)
+        .filter((classification): classification is StoppedLiveOwnerSessionClassification => (
+          classification.kind === "stopped-live-owner"
+        ));
+      if (stoppedLiveOwner.length === 0) throw refusal;
+      this.#baseline = validateExactInternalNetworkParticipantBaseline({
+        participantAuthority: authority,
+        networkInspectJson: networkResult.stdout,
+        records,
+        stoppedLiveOwner,
+      });
+    }
   };
 
   /**

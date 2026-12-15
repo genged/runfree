@@ -41,6 +41,7 @@ export const OBSERVE_LOG_ENV = "RUNFREE_TEST_OBSERVE_LOG";
 export const OBSERVER_ACTIVE_MARKER = "observer-active";
 // Read by `server.test-entry.ts`: the umask the proxy under test runs with.
 export const TEST_UMASK_ENV = "RUNFREE_TEST_UMASK";
+export const TEST_EXIT_WITH_STDIN_ENV = "RUNFREE_TEST_EXIT_WITH_STDIN";
 
 type ObservedOwner = Record<string, unknown>;
 

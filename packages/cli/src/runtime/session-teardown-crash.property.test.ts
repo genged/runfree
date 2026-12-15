@@ -61,6 +61,7 @@ import { readSessionHostStatus, removeSessionHostStatus, writeSessionHostStatus 
 import { sessionTeardownInFlight } from "./session-teardown-in-flight.ts";
 import { activeLifecycleSessions, type ProjectLifecycleLock } from "./sessions.ts";
 import type { CaptureResult, RuntimeContext } from "./types.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 const RECORDED_BOOT = "linux:11111111-1111-4111-8111-111111111111";
 const CURRENT_BOOT = "linux:22222222-2222-4222-8222-222222222222";
@@ -195,13 +196,15 @@ function setup(): { model: Model; real: Real } {
           : { hostPid: process.pid, hostBootId: CURRENT_BOOT, hostProcessStart: OWN_START }),
       },
     });
-    writeSessionContainerRecordV2(stateDir, expectedProject, {
+    // Fixture state: the records a teardown starts from. The teardown steps
+    // under test run later, with real fsync.
+    withoutFsync(() => writeSessionContainerRecordV2(stateDir, expectedProject, {
       ...base,
       state: "attached",
       admittedAt: "2026-08-08T12:00:01.000Z",
       leaseGeneration: "8".repeat(32),
       leaseExpiresAt: "2026-08-08T12:05:00.000Z",
-    });
+    }));
   }
   const lock: ProjectLifecycleLock = { ownerToken: "test-owner", assertHeld: () => undefined, release: () => undefined };
   const context = {

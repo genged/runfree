@@ -114,6 +114,18 @@ export type McpLoopbackDeps = {
 
 export type McpLoopbackOptions = { loopback?: McpLoopbackDeps };
 
+// The questions `mcp configure` asks on a terminal. Each defaults to its clack
+// prompt; a caller may answer any of them itself.
+export type McpConfigurePrompts = {
+  select(options: { message: string; options: Array<{ value: string; label: string }> }): Promise<string | symbol>;
+  text(options: { message: string }): Promise<string | symbol>;
+  confirm(options: { message: string; initialValue?: boolean }): Promise<boolean | symbol>;
+};
+
+export type McpConfigureDeps = McpLoopbackOptions & { prompts?: Partial<McpConfigurePrompts> };
+
+export const CLACK_CONFIGURE_PROMPTS: Readonly<McpConfigurePrompts> = Object.freeze({ select, text, confirm: confirmPrompt });
+
 type LoopbackHostServices = { ok: true; hostServices: HostServicesJson } | { ok: false; reason: string };
 
 // One command's view of the loopback deps: the host services are read at most
@@ -940,8 +952,8 @@ export function mcpRulesIntent(input: McpRulesInput): void {
   }
 }
 
-async function promptTokenSourceForStatic(entry: McpInventoryEntry): Promise<TokenSourceSelection | undefined> {
-  const choice = await select({
+async function promptTokenSourceForStatic(entry: McpInventoryEntry, prompts: McpConfigurePrompts): Promise<TokenSourceSelection | undefined> {
+  const choice = await prompts.select({
     message: `Credential source for ${agentChoiceLabel(entry.agent)} / ${entry.name}`,
     options: [
       { value: "env", label: "Host env var" },
@@ -951,7 +963,7 @@ async function promptTokenSourceForStatic(entry: McpInventoryEntry): Promise<Tok
     ],
   });
   if (isCancel(choice) || choice === "none") return undefined;
-  const answer = await text({
+  const answer = await prompts.text({
     message: choice === "env"
       ? "Env var name"
       : choice === "1password"
@@ -971,7 +983,8 @@ type ConfigureChange = {
   review?: string[];
 };
 
-export async function mcpConfigureIntent(input: McpConfigureInput, deps: McpLoopbackOptions = {}): Promise<McpConfigureResult> {
+export async function mcpConfigureIntent(input: McpConfigureInput, deps: McpConfigureDeps = {}): Promise<McpConfigureResult> {
+  const prompts: McpConfigurePrompts = { ...CLACK_CONFIGURE_PROMPTS, ...deps.prompts };
   if (!interactiveTty()) {
     die("runfree mcp configure requires a TTY; for scripts use mcp list, mcp enable, and mcp rules");
   }
@@ -992,7 +1005,7 @@ export async function mcpConfigureIntent(input: McpConfigureInput, deps: McpLoop
   console.log(`Found ${entries.length} MCP ${entries.length === 1 ? "server" : "servers"}.`);
   const selectedKey = entries.length === 1
     ? "0"
-    : await select({
+    : await prompts.select({
       message: "Select an MCP server",
       options: entries.map((entry, index) => ({
         value: String(index),
@@ -1005,7 +1018,7 @@ export async function mcpConfigureIntent(input: McpConfigureInput, deps: McpLoop
   let selectedEntryWillRemain = true;
 
   if (entry.source === "project") {
-    const approvalChoice = await select({
+    const approvalChoice = await prompts.select({
       message: `Project approval for ${agentChoiceLabel(entry.agent)} / ${entry.name}`,
       options: [
         { value: "keep", label: "Keep current approval state" },
@@ -1018,7 +1031,7 @@ export async function mcpConfigureIntent(input: McpConfigureInput, deps: McpLoop
     });
     if (isCancel(approvalChoice)) return {};
     if (approvalChoice === "approve") {
-      const tokenSource = entry.auth === "static" ? await promptTokenSourceForStatic(entry) : { kind: "none" as const };
+      const tokenSource = entry.auth === "static" ? await promptTokenSourceForStatic(entry, prompts) : { kind: "none" as const };
       if (!tokenSource) return {};
       // S7: the same loopback reach and L6 lines `mcp enable` shows, in this
       // review, so they are seen before the save prompt.
@@ -1043,7 +1056,7 @@ export async function mcpConfigureIntent(input: McpConfigureInput, deps: McpLoop
   }
 
   if (selectedEntryWillRemain && entry.endpoint && entry.mcpPolicy) {
-    const policyChoice = await select({
+    const policyChoice = await prompts.select({
       message: `How should Runfree handle tool calls for ${agentChoiceLabel(entry.agent)} / ${entry.name}?`,
       options: [
         { value: "keep", label: "Keep current tool-call rules" },
@@ -1060,9 +1073,9 @@ export async function mcpConfigureIntent(input: McpConfigureInput, deps: McpLoop
         apply: () => mcpRulesIntent({ agent: entry.agent, server: entry.name, source: entry.source, write: policyChoice }),
       });
     } else if (policyChoice === "tool") {
-      const toolName = await text({ message: "MCP tool name" });
+      const toolName = await prompts.text({ message: "MCP tool name" });
       if (isCancel(toolName) || toolName.trim() === "") return {};
-      const toolAction = await select({
+      const toolAction = await prompts.select({
         message: `Handling for ${toolName.trim()}`,
         options: [
           { value: "ask", label: "Ask before this tool" },
@@ -1070,7 +1083,7 @@ export async function mcpConfigureIntent(input: McpConfigureInput, deps: McpLoop
           { value: "deny", label: "Deny this tool" },
         ],
       });
-      if (isCancel(toolAction)) return {};
+      if (isCancel(toolAction) || (toolAction !== "ask" && toolAction !== "allow" && toolAction !== "deny")) return {};
       changes.push({
         label: `${toolAction} tool "${toolName.trim()}" on ${entry.agent}/${entry.name}`,
         apply: () => mcpRulesIntent({
@@ -1086,7 +1099,7 @@ export async function mcpConfigureIntent(input: McpConfigureInput, deps: McpLoop
 
   let auth: McpConfigureResult["auth"];
   if (selectedEntryWillRemain && (entry.auth === "oauth" || entry.auth === "public") && entry.transport === "http") {
-    const authChoice = await select({
+    const authChoice = await prompts.select({
       message: `Authenticate ${agentChoiceLabel(entry.agent)} / ${entry.name} after saving?`,
       options: [
         { value: "no", label: "No" },
@@ -1113,7 +1126,7 @@ export async function mcpConfigureIntent(input: McpConfigureInput, deps: McpLoop
     console.log(`After saving, Runfree will authenticate with: runfree mcp auth ${auth.agent} ${auth.server}${auth.source ? ` --source ${auth.source}` : ""}`);
   }
   console.log("No project files will be modified.");
-  const confirmed = await confirmPrompt({ message: "Save these changes?", initialValue: changes.length > 0 || auth !== undefined });
+  const confirmed = await prompts.confirm({ message: "Save these changes?", initialValue: changes.length > 0 || auth !== undefined });
   if (isCancel(confirmed) || confirmed !== true) return {};
 
   for (const change of changes) await change.apply();

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { sessionFilePath } from "@runfree/runtime-contracts/session-file";
 
-import { runtimeEffectiveSelectionPath, sha256Digest } from "./component-state.ts";
+import { sha256Digest } from "./component-state.ts";
 import {
   controlPlaneEffectiveSelectionPathV2,
   createControlPlaneGenerationV2,
@@ -25,7 +25,7 @@ import {
   type FencedProjectRebuildTeardownInput,
 } from "./destroy.ts";
 import type { RuntimeDocker } from "./docker.ts";
-import { helperMarkerPath, legacyHelperRunsRoot, markHelperRunPending } from "./ephemeral-helper-residue.ts";
+import { legacyHelperMarkerPath, legacyHelperRunsRoot } from "./ephemeral-helper-residue.ts";
 import {
   SESSION_TEST_PROJECT,
   SESSION_TEST_PROJECT_ROOT,
@@ -49,6 +49,7 @@ import {
 import { sessionHostStatusPath, writeSessionHostStatus } from "./session-host-status.ts";
 import type { ProjectLifecycleLock } from "./sessions.ts";
 import type { CaptureResult, RuntimeContext, RuntimeIO } from "./types.ts";
+import { flushWarnings, pendingWarningsForTest } from "../warnings.ts";
 
 // The fixture registry is pinned to SESSION_TEST_PROJECT, so project identity
 // derivation is pinned to the same values rather than to a hash of the
@@ -130,13 +131,26 @@ function harness(options: {
   project?: string | undefined;
   proxyId?: string | undefined;
   residueIds?: string[];
+  /** Which of `residueIds` carry the ephemeral-helper role. */
+  helperIds?: string[];
+  /** Makes the helper-role listing fail, as an unavailable daemon would. */
+  failHelperListing?: boolean;
+  /** The lifecycle lock is lost while the helper-role listing runs. */
+  loseLockAtHelperListing?: boolean;
   residueRunning?: boolean;
   failSessionRemove?: boolean;
   failProxyStop?: boolean;
   failResidueStop?: boolean;
   agentSessions?: unknown[];
   composeNetworkRemains?: boolean;
-  composeImageRemains?: boolean;
+  /**
+   * Images the daemon holds. `tagged` ones answer the project's tag-pattern
+   * listing, the rest the untagged listing; `labels: null` is an image built
+   * with no labels.
+   */
+  images?: readonly Readonly<{ id: string; tagged: boolean; labels: Record<string, string> | null }>[];
+  failImageListing?: boolean;
+  failImageRemove?: boolean;
   inspectOperationalError?: boolean;
   composeDownFailsWhileResidueRemains?: boolean;
   composeDownFails?: boolean;
@@ -157,13 +171,6 @@ function harness(options: {
    * present/missing reply.
    */
   residueInspectResponse?: (refs: readonly string[]) => CaptureResult | undefined;
-  /**
-   * Managed project-agent images the label-filtered listing returns, each
-   * with the project id its re-inspection reports (default: this project).
-   */
-  projectImages?: ReadonlyArray<Readonly<{ id: string; projectId?: string; role?: string }>>;
-  /** `docker image rm` fails, as it does for an image a container still uses. */
-  failImageRemove?: boolean;
 } = {}): Harness {
   const stateDir = temporaryState();
   const projectInfo = sessionTestProjectInfo();
@@ -180,8 +187,8 @@ function harness(options: {
   const calls: string[][] = [];
   const composeDownCalls: string[] = [];
   const removedContainers = new Set<string>(options.vanishedResidueIds ?? []);
-  const removedImages = new Set<string>();
   let residueIds = [...(options.residueIds ?? [])];
+  let lockLost = false;
 
   const capture = (command: string, args: string[]): CaptureResult => {
     calls.push([command, ...args]);
@@ -238,6 +245,12 @@ function harness(options: {
     if (args[0] === "ps") {
       const filter = args[args.indexOf("--filter") + 1] ?? "";
       if (!filter.startsWith("label=io.runfree.project-id=")) return ok("");
+      if (args.includes("label=io.runfree.container-role=ephemeral-helper")) {
+        if (options.loseLockAtHelperListing) lockLost = true;
+        if (options.failHelperListing) return fail("Cannot connect to the Docker daemon");
+        const helpers = residueIds.filter((id) => options.helperIds?.includes(id));
+        return ok(helpers.length > 0 ? `${helpers.join("\n")}\n` : "");
+      }
       if (args.includes("--quiet") && !args.includes("--all") && options.residueRunning === false) return ok("");
       return ok(`${residueIds.join("\n")}\n`);
     }
@@ -246,28 +259,22 @@ function harness(options: {
     }
     if (args[0] === "volume" && args[1] === "ls") return ok("");
     if (args[0] === "image" && args[1] === "ls") {
-      if (args.includes("label=io.runfree.managed=true")) {
-        const images = (options.projectImages ?? []).filter((image) => !removedImages.has(image.id));
-        return ok(images.map((image) => `${image.id}\n`).join(""));
+      if (options.failImageListing) return fail("Cannot connect to the Docker daemon");
+      const images = options.images ?? [];
+      if (args.includes("reference=runfree/agent-project:0123456789ab-*")) {
+        return ok(images.filter((image) => image.tagged).map((image) => `${image.id}\n`).join(""));
       }
-      return ok(options.composeImageRemains ? "sha256:1234\n" : "");
+      if (args.includes("dangling=true")) {
+        return ok(images.filter((image) => !image.tagged).map((image) => `${image.id}\n`).join(""));
+      }
+      throw new Error(`unexpected image listing: ${args.join(" ")}`);
     }
     if (args[0] === "image" && args[1] === "inspect") {
-      const refs = args.slice(2);
-      const elements = refs.map((id) => {
-        const image = (options.projectImages ?? []).find((candidate) => candidate.id === id);
-        return {
-          Id: id,
-          Config: {
-            Labels: {
-              "io.runfree.managed": "true",
-              "io.runfree.project-id": image?.projectId ?? SESSION_TEST_PROJECT.projectId,
-              "io.runfree.image-role": image?.role ?? "agent-project",
-            },
-          },
-        };
-      });
-      return ok(JSON.stringify(elements));
+      const requested = args.slice(2);
+      return ok(JSON.stringify(requested.map((id) => {
+        const image = (options.images ?? []).find((candidate) => candidate.id === id);
+        return { Id: id, Config: { Labels: image?.labels ?? null } };
+      })));
     }
     throw new Error(`unexpected docker invocation: ${args.join(" ")}`);
   };
@@ -293,18 +300,16 @@ function harness(options: {
     )),
     composeDown: vi.fn(composeDown),
     destroyProject: vi.fn(composeDown),
-    activeAgentSessions: vi.fn(() => options.agentSessions ?? []),
-    removeImages: vi.fn((refs: string[]) => {
-      calls.push(["image-rm", ...refs]);
-      if (options.failImageRemove) return 1;
-      for (const ref of refs) removedImages.add(ref);
-      return 0;
+    removeImages: vi.fn((ids: string[]) => {
+      calls.push(["remove-images", ...ids]);
+      return options.failImageRemove ? 1 : 0;
     }),
+    activeAgentSessions: vi.fn(() => options.agentSessions ?? []),
   } as unknown as RuntimeDocker;
 
   const lifecycleLock: ProjectLifecycleLock = {
     ownerToken: "test-owner",
-    assertHeld: () => {},
+    assertHeld: () => { if (lockLost) throw new Error("project lifecycle lock was lost"); },
     release: () => {},
   };
 
@@ -443,15 +448,6 @@ describe("fenced project rebuild teardown", () => {
     expect(fs.existsSync(rebindPath)).toBe(false);
     expect(fs.existsSync(controlPlaneEffectiveSelectionPathV2(stateDir))).toBe(false);
     expect(fs.existsSync(sessionContainerRecordsRoot(stateDir))).toBe(false);
-  });
-
-  test("keeps the project's agent images: rebuild replaces them through the start-time cleanup", () => {
-    const { input, stateDir, calls } = harness({ projectImages: [{ id: `sha256:${"a".repeat(64)}` }] });
-    writeRecord(stateDir, attachedRecord());
-
-    expect(runFencedProjectRebuildTeardown(rebuildInput(input))).toBe(0);
-
-    expect(calls.filter((call) => call[0] === "image-rm")).toEqual([]);
   });
 
   test("keeps revoking lifecycle evidence when Compose teardown fails", () => {
@@ -685,135 +681,6 @@ describe("fenced project destroy", () => {
     expect(fs.existsSync(transactionPath)).toBe(false);
   });
 
-  test("removes this project's built agent images after the Compose teardown and before the records", () => {
-    // Session containers are not Compose services, so `down --rmi local`
-    // never reaches the project-agent images Runfree builds itself: without
-    // this step every destroyed project leaves its images behind.
-    const images = [{ id: `sha256:${"a".repeat(64)}` }, { id: `sha256:${"b".repeat(64)}` }];
-    const { input, stateDir, calls } = harness({ projectImages: images });
-    writeRecord(stateDir, attachedRecord());
-    let recordsWhenImagesRemoved: boolean | undefined;
-    const removeImages = vi.mocked(input.docker.removeImages);
-    const original = removeImages.getMockImplementation();
-    removeImages.mockImplementation((refs) => {
-      recordsWhenImagesRemoved = fs.existsSync(sessionContainerRecordsRoot(stateDir));
-      return original?.(refs) ?? 0;
-    });
-
-    expect(runFencedProjectDestroy(input)).toBe(0);
-
-    const effects = calls
-      .filter((call) => call[0] === "compose-down" || call[0] === "image-rm"
-        || (call[1] === "container" && call[2] === "rm"))
-      .map((call) => call[0] === "image-rm" ? call.join(" ") : (call[0] === "compose-down" ? "compose-down" : `rm ${call.at(-1)}`));
-    expect(effects).toEqual([
-      `rm ${SESSION_CONTAINER_ID}`,
-      "compose-down",
-      `image-rm ${images[0]?.id} ${images[1]?.id}`,
-    ]);
-    // Only images labelled managed, with this project's id and the
-    // project-agent role, are listed: shared runtime images are never asked for.
-    const listing = calls.find((call) => call[1] === "image" && call[2] === "ls" && call.includes("label=io.runfree.managed=true"));
-    expect(listing).toEqual(expect.arrayContaining([
-      `label=io.runfree.project-id=${SESSION_TEST_PROJECT.projectId}`,
-      "label=io.runfree.image-role=agent-project",
-    ]));
-    expect(recordsWhenImagesRemoved).toBe(true);
-    expect(fs.existsSync(sessionContainerRecordsRoot(stateDir))).toBe(false);
-  });
-
-  test("never removes an image whose re-inspection names another project, and exits 1", () => {
-    const own = { id: `sha256:${"a".repeat(64)}` };
-    const foreign = { id: `sha256:${"f".repeat(64)}`, projectId: "fedcba987654" };
-    const { input, stateDir, calls } = harness({ projectImages: [own, foreign] });
-    writeRecord(stateDir, attachedRecord());
-    const errors: string[] = [];
-    vi.spyOn(console, "error").mockImplementation((message?: unknown) => { errors.push(String(message)); });
-
-    expect(runFencedProjectDestroy(input)).toBe(1);
-
-    expect(calls.filter((call) => call[0] === "image-rm")).toEqual([]);
-    expect(errors.join("\n")).toContain("re-run `runfree destroy`");
-    // The images are found by label, not from the records, so the rest of
-    // the teardown still finishes.
-    expect(fs.existsSync(sessionContainerRecordsRoot(stateDir))).toBe(false);
-  });
-
-  test("never lists or removes images when a live session refuses destroy", () => {
-    const { input, stateDir, calls } = harness({
-      nowEpochMs: DURING_LEASE_MS,
-      projectImages: [{ id: `sha256:${"a".repeat(64)}` }],
-    });
-    writeRecord(stateDir, attachedRecord({}, { hostPid: process.pid }));
-    vi.spyOn(console, "error").mockImplementation(() => {});
-
-    expect(runFencedProjectDestroy(input)).toBe(1);
-
-    expect(calls.filter((call) => call[0] === "image-rm" || (call[1] === "image" && call[2] === "inspect"))).toEqual([]);
-  });
-
-  test("keeps the images while unclaimed residue may still use them", () => {
-    const { input, calls } = harness({
-      residueIds: [RESIDUE_CONTAINER_ID],
-      residueRunning: false,
-      projectImages: [{ id: `sha256:${"a".repeat(64)}` }],
-    });
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.spyOn(console, "log").mockImplementation(() => {});
-
-    expect(runFencedProjectDestroy(input)).toBe(1);
-
-    expect(calls.filter((call) => call[0] === "image-rm")).toEqual([]);
-  });
-
-  test("a failed image removal still finishes the teardown and exits 1, and a re-run removes the images", () => {
-    const images = [{ id: `sha256:${"a".repeat(64)}` }];
-    const failing = harness({ projectImages: images, failImageRemove: true });
-    writeRecord(failing.stateDir, attachedRecord());
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-
-    expect(runFencedProjectDestroy(failing.input)).toBe(1);
-    // The re-run finds the images by label, not from the records, so the
-    // records go as on success and nothing waits on the images.
-    expect(fs.existsSync(sessionContainerRecordsRoot(failing.stateDir))).toBe(false);
-    expect(errors.mock.calls.flat().join("\n")).toMatch(/agent images/u);
-
-    vi.mocked(failing.input.docker.removeImages).mockImplementation((refs) => {
-      failing.calls.push(["image-rm", ...refs]);
-      return 0;
-    });
-    expect(runFencedProjectDestroy(failing.input)).toBe(0);
-    expect(failing.calls.filter((call) => call[0] === "image-rm").at(-1)).toEqual(["image-rm", images[0]?.id]);
-    expect(fs.existsSync(sessionContainerRecordsRoot(failing.stateDir))).toBe(false);
-  });
-
-  test("--force still clears its recovery state when the image removal fails", () => {
-    const forced = harness({ force: true, projectImages: [{ id: `sha256:${"b".repeat(64)}` }], failImageRemove: true });
-    // An unreadable selection pointer: what a forced destroy is run to clear.
-    fs.mkdirSync(path.dirname(runtimeEffectiveSelectionPath(forced.stateDir)), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(runtimeEffectiveSelectionPath(forced.stateDir), "not json", { mode: 0o600 });
-    fs.mkdirSync(sessionContainerQuarantineRoot(forced.stateDir), { recursive: true, mode: 0o700 });
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.spyOn(console, "log").mockImplementation(() => {});
-
-    expect(runFencedProjectDestroy(forced.input)).toBe(1);
-
-    expect(fs.existsSync(sessionContainerQuarantineRoot(forced.stateDir))).toBe(false);
-    expect(fs.existsSync(runtimeEffectiveSelectionPath(forced.stateDir))).toBe(false);
-  });
-
-  test("removes an exact interrupted control-plane rebind journal", () => {
-    const { input, stateDir } = harness();
-    const record = attachedRecord();
-    writeRecord(stateDir, record);
-    const rebindPath = prepareRebindTransaction(stateDir, record);
-
-    expect(runFencedProjectDestroy(input)).toBe(0);
-
-    expect(fs.existsSync(rebindPath)).toBe(false);
-    expect(fs.existsSync(sessionContainerRecordsRoot(stateDir))).toBe(false);
-  });
-
   test("plain destroy refuses malformed journal evidence; --force removes its exact path", () => {
     const plain = harness();
     const plainPath = controlPlaneRebindTransactionPath(plain.stateDir);
@@ -882,9 +749,15 @@ describe("fenced project destroy", () => {
   });
 
   test("--force ends live sessions through the same fenced sequence", () => {
-    const { input, stateDir } = harness({ force: true, nowEpochMs: DURING_LEASE_MS });
-    writeRecord(stateDir, attachedRecord());
+    const { input, stateDir, calls, composeDownCalls } = harness({ force: true, nowEpochMs: DURING_LEASE_MS });
+    // This process owns the record inside its lease, so the session is live:
+    // the same record refuses plain destroy (see "refuses to end a live
+    // session without --force"). Destroy removes the session's container; it
+    // never signals the owning host process.
+    writeRecord(stateDir, attachedRecord({}, { hostPid: process.pid }));
     expect(runFencedProjectDestroy(input)).toBe(0);
+    expect(calls.some((call) => call[1] === "container" && call[2] === "rm" && call.at(-1) === SESSION_CONTAINER_ID)).toBe(true);
+    expect(composeDownCalls).toHaveLength(1);
     expect(enumerateSessionContainerRecordsV2(stateDir, SESSION_TEST_PROJECT).records).toEqual([]);
   });
 
@@ -919,21 +792,6 @@ describe("fenced project destroy", () => {
   const residueInspectCalls = (calls: readonly string[][]): string[][] => (
     calls.filter((call) => call[1] === "container" && call[2] === "inspect" && call[4] === RESIDUE_INSPECT_FORMAT)
   );
-
-  test("inspects multiple residue candidates in one batched docker call instead of one per id", () => {
-    const ids = ["d".repeat(64), "e".repeat(64), "f".repeat(64)];
-    const forced = harness({ residueIds: ids, force: true });
-
-    expect(runFencedProjectDestroy(forced.input)).toBe(0);
-    const inspects = residueInspectCalls(forced.calls);
-    expect(inspects).toHaveLength(1);
-    expect(inspects[0]?.slice(5)).toEqual(ids);
-    // Every candidate the one batched call named is still removed, so the
-    // batched parse returns the same candidates the former per-id loop did.
-    for (const id of ids) {
-      expect(forced.calls.some((call) => call[1] === "container" && call[2] === "rm" && call.at(-1) === id)).toBe(true);
-    }
-  });
 
   test("inspects residue candidates in id-bounded chunks", () => {
     // Mirrors the stop fence's own 65-id chunk-boundary test above, for the
@@ -1275,10 +1133,69 @@ describe("fenced project destroy", () => {
     expect(fs.lstatSync(recordsRoot).isSymbolicLink()).toBe(true);
   });
 
-  test("runs Compose teardown when only a Compose-built local image remains", () => {
-    const { input, composeDownCalls } = harness({ project: undefined, proxyId: undefined, composeImageRemains: true });
-    expect(runFencedProjectDestroy(input)).toBe(0);
-    expect(composeDownCalls).toEqual([COMPOSE_PROJECT]);
+  describe("project agent images", () => {
+    const OWN_LABELS = Object.freeze({
+      "io.runfree.managed": "true",
+      "io.runfree.project-id": "0123456789ab",
+      "io.runfree.image-role": "agent-project",
+    });
+    const OWN_TAGGED = `sha256:${"1".repeat(64)}`;
+    const OWN_UNTAGGED = `sha256:${"2".repeat(64)}`;
+    const OTHER_PROJECT = `sha256:${"3".repeat(64)}`;
+    const UNLABELLED = `sha256:${"4".repeat(64)}`;
+    const FOREIGN_WITH_OUR_TAG = `sha256:${"5".repeat(64)}`;
+    const IMAGES = [
+      { id: OWN_TAGGED, tagged: true, labels: OWN_LABELS },
+      { id: OWN_UNTAGGED, tagged: false, labels: OWN_LABELS },
+      { id: OTHER_PROJECT, tagged: false, labels: { ...OWN_LABELS, "io.runfree.project-id": "ba9876543210" } },
+      { id: UNLABELLED, tagged: false, labels: null },
+      { id: FOREIGN_WITH_OUR_TAG, tagged: true, labels: { "io.runfree.managed": "true" } },
+    ];
+
+    beforeEach(() => flushWarnings());
+
+    test("destroy removes exactly this project's agent images by id, after the Compose teardown", () => {
+      const { input, calls } = harness({ images: IMAGES });
+      expect(runFencedProjectDestroy(input)).toBe(0);
+      const removals = calls.filter((call) => call[0] === "remove-images");
+      expect(removals).toEqual([["remove-images", OWN_TAGGED, OWN_UNTAGGED]]);
+      expect(calls.findIndex((call) => call[0] === "remove-images"))
+        .toBeGreaterThan(calls.findIndex((call) => call[0] === "compose-down"));
+      expect(pendingWarningsForTest()).toEqual([]);
+    });
+
+    test("no image is listed by label: the daemon is asked by tag pattern and for untagged images only", () => {
+      const { input, calls } = harness({ images: IMAGES });
+      expect(runFencedProjectDestroy(input)).toBe(0);
+      const imageListings = calls.filter((call) => call[1] === "image" && call[2] === "ls");
+      expect(imageListings.length).toBeGreaterThan(0);
+      for (const listing of imageListings) {
+        expect(listing.some((arg) => arg.startsWith("label="))).toBe(false);
+      }
+    });
+
+    test("an image Docker refuses to remove is kept with a warning naming the retry, and destroy still completes", () => {
+      const { input, stateDir } = harness({ images: IMAGES, failImageRemove: true });
+      expect(runFencedProjectDestroy(input)).toBe(0);
+      expect(fs.existsSync(sessionContainerRecordsRoot(stateDir))).toBe(false);
+      expect(pendingWarningsForTest().map((event) => event.message).join("\n"))
+        .toMatch(/Docker kept 2 project agent images .*re-run `runfree destroy`/u);
+    });
+
+    test("an image listing failure removes no image and warns, without failing destroy", () => {
+      const { input, calls } = harness({ images: IMAGES, failImageListing: true });
+      expect(runFencedProjectDestroy(input)).toBe(0);
+      expect(calls.some((call) => call[0] === "remove-images")).toBe(false);
+      expect(pendingWarningsForTest().map((event) => event.message).join("\n"))
+        .toMatch(/project agent images were kept because they could not be identified exactly/u);
+    });
+
+    test("a destroy that refuses removes no image", () => {
+      const { input, stateDir, calls } = harness({ images: IMAGES, failSessionRemove: true });
+      writeRecord(stateDir, attachedRecord());
+      expect(runFencedProjectDestroy(input)).toBe(1);
+      expect(calls.some((call) => call[0] === "remove-images")).toBe(false);
+    });
   });
 
   test("rediscovers an interrupted illegible-registry aside: plain destroy refuses, --force clears it", () => {
@@ -1328,21 +1245,6 @@ describe("fenced project destroy", () => {
     const removeIndex = calls.findIndex((call) => call[1] === "container" && call[2] === "rm" && call.at(-1) === SESSION_CONTAINER_ID);
     expect(stopIndex).toBeGreaterThan(-1);
     expect(removeIndex).toBeGreaterThan(stopIndex);
-  });
-
-  test("--force stops every running project container in one Docker call", () => {
-    // Docker stops the ids of a multi-id `stop` concurrently, so N live
-    // project-labeled containers share one grace period instead of paying
-    // for N sequential ones.
-    const ids = ["d".repeat(64), "e".repeat(64)];
-    const { input, stateDir, calls } = harness({ force: true, residueIds: ids });
-    writeRecord(stateDir, attachedRecord());
-
-    expect(runFencedProjectDestroy(input)).toBe(0);
-    const residueStops = calls.filter(
-      (call) => call[1] === "container" && call[2] === "stop" && ids.some((id) => call.includes(id)),
-    );
-    expect(residueStops).toEqual([["docker", "container", "stop", "--time", "10", ...ids]]);
   });
 
   test("--force stops running project-labeled containers in id-bounded chunks", () => {
@@ -1629,45 +1531,69 @@ describe("fenced project destroy", () => {
   });
 });
 
-describe("helper marker", () => {
+describe("helper residue", () => {
   const HELPER_ID = RESIDUE_CONTAINER_ID;
 
-  test("destroy --force removes the helper with every project container, then the marker and legacy records", () => {
-    const forced = harness({ force: true, residueIds: [HELPER_ID] });
-    markHelperRunPending(forced.stateDir);
-    fs.mkdirSync(path.join(legacyHelperRunsRoot(forced.stateDir), "run-Torn01"), { recursive: true });
+  test("a plain destroy removes a leftover helper before Compose teardown and succeeds", () => {
+    // A never-started helper used to make plain destroy exit 1 as residue.
+    const plain = harness({ residueIds: [HELPER_ID], helperIds: [HELPER_ID], composeDownFailsWhileResidueRemains: true });
 
+    expect(runFencedProjectDestroy(plain.input)).toBe(0);
+    const removal = plain.calls.findIndex((call) => call.join(" ") === `docker container rm --force ${HELPER_ID}`);
+    expect(removal).toBeGreaterThanOrEqual(0);
+    expect(removal).toBeLessThan(plain.calls.findIndex((call) => call[0] === "compose-down"));
+  });
+
+  test("a plain destroy never removes non-helper residue", () => {
+    const plain = harness({ residueIds: [HELPER_ID], helperIds: [], residueRunning: false });
+
+    expect(runFencedProjectDestroy(plain.input)).toBe(1);
+    expect(plain.calls.some((call) => call[1] === "container" && call[2] === "rm")).toBe(false);
+  });
+
+  test("an unconfirmed helper sweep is reported, the helper stays residue, and a later destroy --force removes it", () => {
+    const errors: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((message?: unknown) => { errors.push(String(message)); });
+    const plain = harness({ residueIds: [HELPER_ID], helperIds: [HELPER_ID], residueRunning: false, failHelperListing: true });
+    expect(runFencedProjectDestroy(plain.input)).toBe(1);
+    expect(errors.join("\n")).toContain("ephemeral helpers could not be confirmed removed");
+    expect(plain.calls.some((call) => call[1] === "container" && call[2] === "rm")).toBe(false);
+
+    const forced = harness({ force: true, residueIds: [HELPER_ID], helperIds: [HELPER_ID], failHelperListing: true });
     expect(runFencedProjectDestroy(forced.input)).toBe(0);
     expect(forced.calls).toContainEqual(["docker", "container", "rm", "--force", HELPER_ID]);
-    expect(fs.existsSync(helperMarkerPath(forced.stateDir))).toBe(false);
-    expect(fs.existsSync(legacyHelperRunsRoot(forced.stateDir))).toBe(false);
   });
 
-  test("a plain destroy that tore everything down clears the marker", () => {
+  test("a plain destroy removes a leftover helper but still refuses a live session and tears nothing down", () => {
+    const { input, calls, composeDownCalls, beforeTeardown } = harness({
+      residueIds: [HELPER_ID],
+      helperIds: [HELPER_ID],
+      agentSessions: [{ name: "live", command: "claude", containerTty: "pts/1", processCount: 1 }],
+    });
+
+    expect(runFencedProjectDestroy(input)).toBe(1);
+    expect(calls).toContainEqual(["docker", "container", "rm", "--force", HELPER_ID]);
+    expect(calls.filter((call) => call[1] === "container" && call[2] === "rm")).toHaveLength(1);
+    expect(beforeTeardown).not.toHaveBeenCalled();
+    expect(composeDownCalls).toEqual([]);
+  });
+
+  test("a lock lost during the helper sweep stops destroy instead of being reported as an unconfirmed sweep", () => {
+    const { input, calls, composeDownCalls } = harness({ residueIds: [HELPER_ID], helperIds: [HELPER_ID], loseLockAtHelperListing: true });
+
+    expect(() => runFencedProjectDestroy(input)).toThrow(/lock was lost/u);
+    expect(calls.some((call) => call[1] === "container" && call[2] === "rm")).toBe(false);
+    expect(composeDownCalls).toEqual([]);
+  });
+
+  test("destroy removes an earlier release's helper marker and legacy records", () => {
     const { input, stateDir } = harness();
-    markHelperRunPending(stateDir);
+    fs.writeFileSync(legacyHelperMarkerPath(stateDir), "{\"v\":1}\n");
+    fs.mkdirSync(path.join(legacyHelperRunsRoot(stateDir), "run-Torn01"), { recursive: true });
 
     expect(runFencedProjectDestroy(input)).toBe(0);
-    expect(fs.existsSync(helperMarkerPath(stateDir))).toBe(false);
-  });
-
-  test("a destroy that leaves project residue keeps the marker for the next up", () => {
-    const plain = harness({ residueIds: [HELPER_ID], residueRunning: false });
-    markHelperRunPending(plain.stateDir);
-    expect(runFencedProjectDestroy(plain.input)).toBe(1);
-    expect(fs.existsSync(helperMarkerPath(plain.stateDir))).toBe(true);
-
-    const forced = harness({ force: true, residueIds: [HELPER_ID] });
-    markHelperRunPending(forced.stateDir);
-    const capture = forced.input.io.capture as ReturnType<typeof vi.fn>;
-    const original = capture.getMockImplementation() as (command: string, args: string[]) => CaptureResult;
-    capture.mockImplementation((command: string, args: string[]) => (
-      args[0] === "container" && args[1] === "rm" && args.at(-1) === HELPER_ID
-        ? { status: 1, stdout: "", stderr: "daemon busy" }
-        : original(command, args)
-    ));
-    expect(runFencedProjectDestroy(forced.input)).toBe(1);
-    expect(fs.existsSync(helperMarkerPath(forced.stateDir))).toBe(true);
+    expect(fs.existsSync(legacyHelperMarkerPath(stateDir))).toBe(false);
+    expect(fs.existsSync(legacyHelperRunsRoot(stateDir))).toBe(false);
   });
 
   test("a symlinked legacy helper-runs root is unlinked, never followed", () => {

@@ -13,8 +13,10 @@
 #   tests/runtime/reclaim-sandbox-runtimes.sh --apply  remove what it listed
 #
 # A Compose project counts as a sandbox runtime only when one of its containers
-# mounts a `runfree-runtime-sandbox-project.*` temp directory. Real projects
-# never carry that signature, so this cannot remove a real project's runtime.
+# mounts a `runfree-runtime-sandbox-project.*` or `runfree-runtime-sandbox-owned.*`
+# temp directory (the live fixture's generated project and owner roots). Real
+# projects never carry that signature, so this cannot remove a real project's
+# runtime.
 # Per-session containers are reclaimed by the same signature, under their own
 # label, because they are not Compose resources.
 set -u
@@ -33,8 +35,9 @@ if ! command -v docker >/dev/null 2>&1; then
 fi
 
 # Every container of the project is inspected, not just the first one listed.
-# A runtime's services do not all carry the signature: the proxy mounts neither
-# generated root. `docker ps -aq` returns newest first, so whether the one
+# A runtime's services do not all carry the same signature: the proxy mounts
+# the owner root's state (its CA and effective policy), never the project root,
+# so once a leaked runtime's sessions are gone only the owner root names it. `docker ps -aq` returns newest first, so whether the one
 # sampled container happened to be the agent was luck, and when it was not, a
 # leaked runtime was reported as "no sandbox runtimes found" while the live
 # tranche kept refusing to start because of it.
@@ -44,7 +47,7 @@ is_sandbox_project() {
   local found=1
   for cid in $(docker ps -aq --filter "label=com.docker.compose.project=$project"); do
     if docker inspect -f '{{json .Mounts}}' "$cid" 2>/dev/null \
-      | grep -q 'runfree-runtime-sandbox-project'; then
+      | grep -Eq 'runfree-runtime-sandbox-(project|owned)\.'; then
       found=0
       break
     fi

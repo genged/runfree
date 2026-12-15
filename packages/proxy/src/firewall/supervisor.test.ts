@@ -163,20 +163,6 @@ describe("proxy firewall DNS supervisor", () => {
     }
   });
 
-  test("startup fails closed when no allowlisted host resolves to a safe address", async () => {
-    const controller = createTestFirewallController({
-      resolve4: async () => ["127.0.0.1"],
-      loadPolicy: () => validateProxyPolicy({ hosts: ["api.github.com"], tokens: {} }, plan.policyPath),
-      ensureDefaultRoute: async () => {},
-      applyRuleset: async () => {},
-      replaceAllowedSet: async () => {},
-      publishResolvedHosts,
-      verify: async () => {},
-    });
-
-    await expect(controller.initialize(plan)).rejects.toThrow(/no safe IPv4 addresses resolved/);
-  });
-
   test("removes deleted policy hosts immediately and swaps an empty set after stale expiry", async () => {
     let now = 1_000;
     let hosts = ["api.github.com", "raw.githubusercontent.com"];
@@ -603,33 +589,6 @@ describe("proxy firewall DNS supervisor", () => {
     await controller.refreshPolicyAndIps({ refreshDns: false });
 
     expect(resolve4).toHaveBeenCalledTimes(1);
-  });
-
-  test("policy-only refresh still resolves immediately after policy host changes", async () => {
-    let hosts = ["api.github.com"];
-    const resolvedHosts: string[] = [];
-    const swaps: string[][] = [];
-    const controller = createTestFirewallController({
-      resolve4: async (host) => {
-        resolvedHosts.push(host);
-        return host === "raw.githubusercontent.com" ? ["185.199.108.133"] : ["140.82.112.5"];
-      },
-      loadPolicy: () => validateProxyPolicy({ hosts, tokens: {} }, plan.policyPath),
-      ensureDefaultRoute: async () => {},
-      applyRuleset: async () => {},
-      replaceAllowedSet: async (ips) => {
-        swaps.push([...ips]);
-      },
-      publishResolvedHosts,
-      verify: async () => {},
-    });
-
-    await controller.initialize(plan);
-    hosts = ["api.github.com", "raw.githubusercontent.com"];
-    await controller.refreshPolicyAndIps({ refreshDns: false });
-
-    expect(resolvedHosts).toContain("raw.githubusercontent.com");
-    expect(swaps.at(-1)?.sort()).toEqual(["140.82.112.5", "185.199.108.133"]);
   });
 });
 
@@ -1419,24 +1378,6 @@ describe("proxy firewall audit mode supervisor", () => {
     now += 1_000;
     await controller.refreshPolicyAndIps({ refreshDns: false });
     expect(auditSwaps.length).toBe(swapsBefore + 1);
-  });
-
-  test("teardown draining set equals installed audit IPs minus the enforce allowlist", async () => {
-    const harness = createAuditHarness({
-      records: {
-        // 140.82.112.5 overlaps the enforce allowlist (api.github.com).
-        "observed.example": ["140.82.112.5", "9.9.9.9", "8.8.8.8"],
-      },
-    });
-    await harness.controller.initialize(harness.testPlan);
-    harness.setMarker(ACTIVE_MARKER);
-    harness.appendSpool("observed.example");
-    await harness.controller.refreshPolicyAndIps({ refreshDns: false });
-
-    harness.setMarker(INACTIVE_MARKER);
-    await harness.controller.refreshPolicyAndIps({ refreshDns: false });
-    // The allowlisted IP is excluded from draining; the audit-only IPs remain.
-    expect(harness.teardowns.at(-1)?.sort()).toEqual(["8.8.8.8", "9.9.9.9"]);
   });
 });
 

@@ -10,7 +10,12 @@ import {
   composeAgentStateMounts,
 } from "../agents.ts";
 import type { ProjectInfo } from "../config.ts";
-import { readActiveControlSelection, readEffectiveControlProvenance } from "../control/effective.ts";
+import {
+  effectiveControlProvenanceOfVerified,
+  readActiveEffectiveControl,
+  readSessionTemplatePayloadsOfVerified,
+  type EffectiveControlProvenanceSnapshot,
+} from "../control/effective.ts";
 import { inboxContainerDir } from "../inbox.ts";
 import {
   completeAgentEnvironment,
@@ -38,6 +43,7 @@ import {
   claudeMcpConfigMount,
   mcpProjectMaskMounts,
 } from "./mcp.ts";
+import type { SelectedEffectivePolicy } from "./env.ts";
 import type { RuntimePlan } from "./plan.ts";
 import {
   SESSION_CONTAINER_CAPABILITY_DROPS,
@@ -757,30 +763,52 @@ function selectedAgentEnvironmentSource(selectedPath: string): string {
 // re-resolves the active selection: a later selection change must not desync
 // the host services a session template renders from the agent env it reads.
 function selectedNetworkPolicyHostServices(selectedPath: string): HostServicesJson {
-  const raw: unknown = JSON.parse(fs.readFileSync(selectedPath, "utf8"));
-  return validateNetworkPolicy(raw, selectedPath).hostServices;
+  return networkPolicyHostServices(fs.readFileSync(selectedPath, "utf8"), selectedPath);
 }
 
-// The selected generation's approved services declare which agent env names
-// are parameters (values pass through) rather than credentials (placeholders).
+function networkPolicyHostServices(source: string, displayPath: string): HostServicesJson {
+  const raw: unknown = JSON.parse(source);
+  return validateNetworkPolicy(raw, displayPath).hostServices;
+}
+
+// The generation's approved services declare which agent env names are
+// parameters (values pass through) rather than credentials (placeholders).
 // Recomputed from the verified approved subjects, like the provenance snapshot.
-function selectedDeclaredParameterEnvNames(project: ProjectInfo): string[] {
-  const active = readActiveControlSelection(project);
-  if (!active) return [];
-  const provenance = readEffectiveControlProvenance(project, active.controlGeneration);
+function declaredParameterEnvNames(provenance: EffectiveControlProvenanceSnapshot): string[] {
   return Array.from(new Set(
     Object.values(provenance.selectedServices)
       .flatMap((entry) => (entry.resolved.parameters ?? []).map((parameter) => parameter.envVar)),
   )).sort();
 }
 
+function selectedDeclaredParameterEnvNames(project: ProjectInfo): string[] {
+  const active = readActiveEffectiveControl(project);
+  if (!active) return [];
+  return declaredParameterEnvNames(effectiveControlProvenanceOfVerified(project, active));
+}
+
+/**
+ * `effectivePolicy` is the selection the plan's Compose environment was built
+ * from, when the caller still holds that read: the parameter names then come
+ * from the generation whose agent environment and network policy this
+ * template reads. A read that names other files than the environment does is
+ * refused, and so is a file whose bytes no longer match that generation's
+ * manifest: the template renders only bytes it checked itself. Without it,
+ * the selection is read and verified here, after the files are read.
+ */
 export function sessionContainerTemplateForRuntimePlan(
   plan: SessionContainerTemplateRuntimePlan,
+  effectivePolicy?: SelectedEffectivePolicy,
 ): SessionContainerTemplate {
   const selectedAgentEnvironmentPath = plan.execution.composeEnv.RUNFREE_AGENT_ENV_FILE;
   if (!selectedAgentEnvironmentPath) throw new Error("selected session-container agent environment is missing");
   const selectedNetworkPolicyPath = plan.execution.composeEnv.RUNFREE_NETWORK_POLICY_FILE;
   if (!selectedNetworkPolicyPath) throw new Error("selected session-container network policy is missing");
+  if (effectivePolicy && (effectivePolicy.agentEnvPath !== selectedAgentEnvironmentPath
+    || effectivePolicy.networkPolicyPath !== selectedNetworkPolicyPath)) {
+    throw new Error("internal error: session-container template policy generation differs from its runtime environment");
+  }
+  const payloads = effectivePolicy ? readSessionTemplatePayloadsOfVerified(effectivePolicy) : undefined;
   return createSessionContainerTemplate({
     projectRoot: plan.projectRoot,
     project: plan.project,
@@ -788,11 +816,15 @@ export function sessionContainerTemplateForRuntimePlan(
     gitLayout: plan.gitLayout,
     dependencyOverlays: plan.dependencyOverlays,
     runtimeEnvironment: plan.execution.composeEnv,
-    hostServices: selectedNetworkPolicyHostServices(selectedNetworkPolicyPath),
+    hostServices: payloads
+      ? networkPolicyHostServices(payloads.networkPolicy, selectedNetworkPolicyPath)
+      : selectedNetworkPolicyHostServices(selectedNetworkPolicyPath),
     selectedAgentEnvironment: {
-      source: selectedAgentEnvironmentSource(selectedAgentEnvironmentPath),
+      source: payloads?.agentEnv ?? selectedAgentEnvironmentSource(selectedAgentEnvironmentPath),
       displayPath: selectedAgentEnvironmentPath,
-      declaredParameterEnvNames: selectedDeclaredParameterEnvNames(plan.project),
+      declaredParameterEnvNames: effectivePolicy
+        ? declaredParameterEnvNames(effectiveControlProvenanceOfVerified(plan.project, effectivePolicy))
+        : selectedDeclaredParameterEnvNames(plan.project),
     },
   });
 }

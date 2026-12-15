@@ -25,6 +25,7 @@ import { BUILTIN_AGENT_DESCRIPTORS, builtinAgent } from "../agents.ts";
 import { runHeadlessAgentRuntime, type HeadlessRuntimeHooks, type HeadlessRuntimeResult } from "../runtime.ts";
 import { deferSignalExit } from "../signal-exit.ts";
 import { createHeadlessRuntimeIO, enterHeadlessTerminalMode } from "../terminal-mode.ts";
+import { forbidCredentialInteraction } from "../admin/credential-interaction.ts";
 import { flushWarnings, runfreeError, warn } from "../warnings.ts";
 import {
   createHeadlessOutputParser,
@@ -80,6 +81,29 @@ export const HEADLESS_RUN_EXIT = Object.freeze({
   deniedWrites: 68,
 });
 
+/**
+ * How long an agent that closed its turn (its final stdout event) gets to
+ * exit before Runfree stops its container through the stop routine. Any
+ * output after that event restarts the wait.
+ */
+export const HEADLESS_FINAL_EVENT_GRACE_MS = 30_000;
+/** Test-only shortening of the final-event grace, so a live case need not wait out 30 s. */
+export const HEADLESS_FINAL_EVENT_GRACE_OVERRIDE_ENV = "RUNFREE_TEST_HEADLESS_FINAL_EVENT_GRACE_MS";
+const HEADLESS_FINAL_EVENT_GRACE_MIN_OVERRIDE_MS = 1_000;
+
+/**
+ * The final-event grace for this process. The override is read from the host
+ * CLI's own environment, which neither the agent container nor project files
+ * can set. It may only shorten the grace: digits only, clamped to
+ * [1 s, `HEADLESS_FINAL_EVENT_GRACE_MS`]; anything else keeps the default.
+ * The grace bounds liveness and cost, not authority: it only decides how soon
+ * Runfree stops an agent that already printed its final result.
+ */
+export function headlessFinalEventGraceMs(env: NodeJS.ProcessEnv): number {
+  const override = env[HEADLESS_FINAL_EVENT_GRACE_OVERRIDE_ENV];
+  if (override === undefined || !/^[0-9]{1,9}$/u.test(override)) return HEADLESS_FINAL_EVENT_GRACE_MS;
+  return Math.min(HEADLESS_FINAL_EVENT_GRACE_MS, Math.max(HEADLESS_FINAL_EVENT_GRACE_MIN_OVERRIDE_MS, Number(override)));
+}
 /** How long the captured streams, the parser, and the record writes get to finish after the launch. */
 export const HEADLESS_DRAIN_BOUND_MS = 10_000;
 /** The denial count reads the proxy log from a little before the run, for clock skew; the session filter keeps it exact. */
@@ -120,6 +144,8 @@ export type HeadlessRunDeps = Readonly<{
   acquireLock: (input: AcquireHeadlessRunLockInput) => HeadlessRunLock;
   signals: HeadlessRunSignalSource;
   setTimer: (ms: number, fire: () => void) => () => void;
+  /** `headlessFinalEventGraceMs`: the 30 s default unless a test shortens it. */
+  finalEventGraceMs: number;
   now: () => Date;
   stdout: (line: string) => void;
   /**
@@ -130,6 +156,13 @@ export type HeadlessRunDeps = Readonly<{
    * none.
    */
   recordSessionInLock?: boolean;
+  /**
+   * The never-ask preflight: nonzero when
+   * a credential source may ask a person, or a connection login cannot be
+   * read or checked with 1Password. It reads no credential value; it prints
+   * its own refusal.
+   */
+  credentialPreflight: (context: RuntimeContext, io: RuntimeIO) => Promise<number>;
 }>;
 
 const DEFAULT_DEPS: HeadlessRunDeps = Object.freeze({
@@ -145,8 +178,10 @@ const DEFAULT_DEPS: HeadlessRunDeps = Object.freeze({
     const timer = setTimeout(fire, ms);
     return () => clearTimeout(timer);
   },
+  finalEventGraceMs: headlessFinalEventGraceMs(process.env),
   now: () => new Date(),
   stdout: (line: string) => console.log(line),
+  credentialPreflight: (context: RuntimeContext, io: RuntimeIO) => io.admin({ kind: "unattended-credential-check" }, context),
 });
 
 /** Built-in agents with a headless mode: the only `run` targets. */
@@ -276,17 +311,28 @@ export async function runHeadlessAgent(
   }
 
   const releaseTerminalMode = enterHeadlessTerminalMode();
+  // The whole run, and every credential read in it, never asks a person.
+  const releaseCredentialRule = forbidCredentialInteraction();
   const releaseSignalExit = deferSignalExit();
   const cancel = new AbortController();
   const escalate = new AbortController();
   let aborted: AbortReason | undefined;
+  // Runfree itself started the stop routine for an agent that closed its
+  // turn but did not exit. That is the run's end, not an abort: a later
+  // signal only shortens the stop, and a later deadline changes nothing.
+  let stoppedAfterFinalEvent = false;
   const abort = (reason: AbortReason): void => {
-    if (aborted === undefined) {
+    if (aborted === undefined && !stoppedAfterFinalEvent) {
       aborted = reason;
       cancel.abort(reason);
     } else if (reason === "signal") {
       escalate.abort("signal");
     }
+  };
+  const stopAfterFinalEvent = (): void => {
+    if (aborted !== undefined || stoppedAfterFinalEvent) return;
+    stoppedAfterFinalEvent = true;
+    cancel.abort("final-event");
   };
   const onSignal = (): void => abort("signal");
   deps.signals.on("SIGINT", onSignal);
@@ -297,7 +343,9 @@ export async function runHeadlessAgent(
   // read of the abort reason first honors an elapsed deadline.
   const deadlineMs = options.timeoutMs !== undefined ? deps.now().getTime() + options.timeoutMs : undefined;
   const abortReason = (): AbortReason | undefined => {
-    if (aborted === undefined && deadlineMs !== undefined && deps.now().getTime() >= deadlineMs) abort("timeout");
+    if (aborted === undefined && !stoppedAfterFinalEvent && deadlineMs !== undefined && deps.now().getTime() >= deadlineMs) {
+      abort("timeout");
+    }
     return aborted;
   };
   try {
@@ -311,12 +359,15 @@ export async function runHeadlessAgent(
       outputFormat: headless.outputFormat,
       cancellation: { signal: cancel.signal, escalate: escalate.signal },
       aborted: abortReason,
+      stopAfterFinalEvent,
+      stoppedAfterFinalEvent: () => stoppedAfterFinalEvent,
     });
   } finally {
     cancelTimer();
     deps.signals.off("SIGINT", onSignal);
     deps.signals.off("SIGTERM", onSignal);
     releaseSignalExit();
+    releaseCredentialRule();
     releaseTerminalMode();
   }
 }
@@ -331,6 +382,9 @@ type RunInput = Readonly<{
   outputFormat: Parameters<typeof createHeadlessOutputParser>[0];
   cancellation: SessionHeadlessLaunchInput["cancellation"];
   aborted: () => AbortReason | undefined;
+  /** Starts the stop routine for an agent that closed its turn but did not exit. */
+  stopAfterFinalEvent: () => void;
+  stoppedAfterFinalEvent: () => boolean;
 }>;
 
 async function runUnderLock(input: RunInput): Promise<number> {
@@ -375,11 +429,30 @@ async function runUnderLock(input: RunInput): Promise<number> {
 
   const parser = createHeadlessOutputParser(input.outputFormat);
   let record: HeadlessRunRecord | undefined;
+  // The grace after the agent's final event: armed while the last line it
+  // printed closes its turn, cleared by any later output and when the run
+  // settles. It ends only a run that is still attached.
+  let settled = false;
+  let cancelGrace: (() => void) | undefined;
+  const watchTurnEnd = (): void => {
+    if (settled) return;
+    const ended = parser.turnEnded();
+    if (ended && cancelGrace === undefined) {
+      cancelGrace = deps.setTimer(deps.finalEventGraceMs, () => {
+        cancelGrace = undefined;
+        if (!settled && parser.turnEnded()) input.stopAfterFinalEvent();
+      });
+    } else if (!ended && cancelGrace !== undefined) {
+      cancelGrace();
+      cancelGrace = undefined;
+    }
+  };
   const capture = deps.createSpawner({
     // The parser sees every byte even if a record write fails; the failure
     // then makes the capture undrained, so the run is unverified.
     stdout: (chunk) => {
       parser.push(chunk);
+      watchTurnEnd();
       record?.appendTranscript(chunk);
     },
     stderr: (chunk) => record?.appendStderr(chunk),
@@ -399,12 +472,25 @@ async function runUnderLock(input: RunInput): Promise<number> {
   try {
     record = createRunRecord(stateDir, runId, { projectRoot: context.projectRoot });
     record.startStderrTee();
-    const promptContainerPath = writeInboxPrompt(inboxDir, runId, input.prompt);
-    promptWritten = true;
     if (input.aborted() !== undefined) {
       refused = true;
+    } else if ((await deps.credentialPreflight(context, io)) !== 0) {
+      // A source that may ask: refused before the prompt copy, Docker, and
+      // any credential read. The lock and the record are the run's own.
+      refused = true;
     } else {
+      let promptContainerPath: string | undefined;
       const result = await deps.runtime(context, io, agentName, { verbose: options.verbose === true }, {
+        afterControlSelection: async () => {
+          // The start may have selected a newer effective policy generation
+          // than the one checked above: check its bindings too, before the
+          // prompt copy and Docker.
+          const preflight = await deps.credentialPreflight(context, io);
+          if (preflight !== 0) return preflight;
+          promptContainerPath = writeInboxPrompt(inboxDir, runId, input.prompt);
+          promptWritten = true;
+          return 0;
+        },
         beforeLaunch: (activeContext) => {
           unchecked = deps.uncheckedAuthority(activeContext, agentName);
           // A startup signal skips the launch; the abort decides the code.
@@ -424,6 +510,7 @@ async function runUnderLock(input: RunInput): Promise<number> {
           return undefined;
         },
         launch: async (launch) => {
+          if (promptContainerPath === undefined) throw new Error("internal error: the run's prompt was not copied before the launch");
           active = { context: launch.activeContext, proxyId: launch.proxyId };
           launchStarted = true;
           return await deps.launch({
@@ -463,6 +550,10 @@ async function runUnderLock(input: RunInput): Promise<number> {
     // Nothing ran yet: a failure before the container exists is a refusal.
     if (session.containerId === undefined) refused = true;
   }
+  settled = true;
+  cancelGrace?.();
+  cancelGrace = undefined;
+  const stoppedAfterFinalEvent = input.stoppedAfterFinalEvent();
 
   // A thrown aggregate is a teardown that did not complete
   // (`SessionTeardownIncompleteError`, or a cleanup failure beside the
@@ -476,7 +567,7 @@ async function runUnderLock(input: RunInput): Promise<number> {
   const parsed = parser.result();
   const streamsDrained = drained && record !== undefined && !record.transcriptTruncated();
   const agent = launchResult
-    ? decideHeadlessOutcome({ agentStatus: launchResult.status, streamsDrained, parser: parsed })
+    ? decideHeadlessOutcome({ agentStatus: launchResult.status, streamsDrained, parser: parsed, stoppedAfterFinalEvent })
     : undefined;
   const denials = session.sessionId === undefined
     ? 0
@@ -523,6 +614,7 @@ async function runUnderLock(input: RunInput): Promise<number> {
     transcriptTruncated: record?.transcriptTruncated() ?? false,
     stderrTruncated: record?.stderrTruncated() ?? false,
     malformedLines: parsed.malformedLines,
+    stoppedAfterFinalEvent,
   };
   if (record) {
     try {
@@ -576,6 +668,7 @@ function writeSkippedRecord(
       transcriptTruncated: false,
       stderrTruncated: false,
       malformedLines: 0,
+      stoppedAfterFinalEvent: false,
     };
     record.finalize(run, {});
     for (const line of summaryLines({ run, recordDir: record.dir })) input.deps.stdout(line);

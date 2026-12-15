@@ -33,7 +33,10 @@ import {
   tmp,
   waitUntil,
   type RunningProxy,
+  installProxyServerTestFixture,
 } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 const OWN_UID = String(process.getuid?.() ?? 0);
 const DIGEST = `sha256:${"c".repeat(64)}`;
@@ -245,22 +248,14 @@ describe("proxy server startup refusal without source-ip identity config", () =>
   // identity mode, and the request proxy must exit non-ready — before its
   // listener binds — when the identity or registry configuration is absent or
   // wrong. There is no fallback mode to fail open into.
+  //
+  // These rows prove the server process calls the check before it listens;
+  // the full table of refused values runs in-process through the same
+  // `assertSourceIpSessionIdentityConfig` (entrypoint.test.ts "refuses startup
+  // with no state or firewall side effect when %s", firewall/env.test.ts
+  // "refuses the source %o before any plan exists").
   test.each([
     ["identity mode absent", {}, /RUNFREE_SESSION_IDENTITY_MODE must be "source-ip-v1"/],
-    [
-      "identity mode is the retired runtime-wide mode",
-      { RUNFREE_SESSION_IDENTITY_MODE: "runtime-v1", RUNFREE_PROJECT_ID: PROJECT_ID },
-      /RUNFREE_SESSION_IDENTITY_MODE must be "source-ip-v1"/,
-    ],
-    [
-      "registry dir configured empty",
-      {
-        RUNFREE_SESSION_IDENTITY_MODE: "source-ip-v1",
-        RUNFREE_SESSION_REGISTRY_DIR: "  ",
-        RUNFREE_PROJECT_ID: PROJECT_ID,
-      },
-      /session registry directory/,
-    ],
     [
       "project id absent",
       { RUNFREE_SESSION_IDENTITY_MODE: "source-ip-v1", RUNFREE_PROJECT_ID: "" },
@@ -274,16 +269,6 @@ describe("proxy server startup refusal without source-ip identity config", () =>
         RUNFREE_SESSION_REGISTRY_DIR: "/run/runfree-sessions",
       },
       /RUNFREE_SESSION_ADMISSION_SOURCE must be "files", got <absent>/,
-    ],
-    [
-      "the admission source names the retired transaction protocol",
-      {
-        RUNFREE_SESSION_IDENTITY_MODE: "source-ip-v1",
-        RUNFREE_PROJECT_ID: PROJECT_ID,
-        RUNFREE_SESSION_REGISTRY_DIR: "/run/runfree-sessions",
-        RUNFREE_SESSION_ADMISSION_SOURCE: "generations",
-      },
-      /RUNFREE_SESSION_ADMISSION_SOURCE must be "files"/,
     ],
   ])("exits before listening when %s", async (_label, extraEnv, message) => {
     let failure: Error | undefined;
@@ -464,41 +449,6 @@ describe("proxy server source-IP session identity", () => {
     })]);
     await waitUntil(() => tlsSocket.destroyed, "revoked session tunnel closure");
     expect(upstream.acceptedConnections()).toBe(0);
-  }, 20_000);
-
-  test("an established tunnel survives two valid nonce-only rollovers", async () => {
-    const testState = state();
-    writeSessionFiles(testState, [sessionFile(KEY_A)]);
-    const upstream = await startHttpsUpstream();
-    const proxy = await startProxy({
-      extraEnv: {
-        ...sourceIdentityEnv(testState),
-        NODE_EXTRA_CA_CERTS: upstream.certPath,
-      },
-      policy: { hosts: ["127.0.0.1"], tokens: {}, writeApproval: "allow" },
-    });
-    const tunnel = await openConnectTunnel({ authority: "127.0.0.1:443", proxyPort: proxy.port });
-    expect(tunnel.head.statusCode).toBe(200);
-    const tlsSocket = await tlsHandshakeOverTunnel(tunnel.socket);
-
-    for (const nonce of ["5".repeat(32), "6".repeat(32)]) {
-      writeSessionFiles(testState, [sessionFile(KEY_A, { nonce })]);
-      const refreshResponse = await httpsViaProxy({
-        proxyPort: proxy.port,
-        targetPort: upstream.port,
-        path: `/refresh-${nonce[0]}`,
-      });
-      expect(refreshResponse.statusCode).toBe(200);
-      expect(tlsSocket.destroyed).toBe(false);
-    }
-
-    const response = await httpsRequestOverTunnel(tlsSocket, {
-      host: "127.0.0.1",
-      path: "/after-two-renewals",
-      targetPort: upstream.port,
-    });
-    expect(response.statusCode).toBe(200);
-    expect(upstream.requests.at(-1)?.url).toBe("/after-two-renewals");
   }, 20_000);
 
   test("a session approval grant survives a valid nonce-only rollover", async () => {

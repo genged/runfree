@@ -27,7 +27,7 @@ that the Enforced line names.
 | [Common rules](#common-rules) | `R-1` to `R-3` |
 | [Network](#network) | `NET-1` to `NET-10` |
 | [Policy](#policy) | `POL-1` to `POL-8` |
-| [Credentials](#credentials) | `CRED-1` to `CRED-6` |
+| [Credentials](#credentials) | `CRED-1` to `CRED-8` |
 | [Git Over HTTPS](#git-over-https) | `GIT-1` to `GIT-10` |
 | [Older Readers](#older-readers) | `OLD-1` to `OLD-4` |
 | [Sessions](#sessions) | `SESS-1` to `SESS-14` |
@@ -35,7 +35,7 @@ that the Enforced line names.
 | [MCP](#mcp) | `MCP-1` to `MCP-11` |
 | [Agent Container](#agent-container) | `AGENT-1` to `AGENT-5` |
 | [Host Files](#host-files) | `FILE-1` to `FILE-5` |
-| [Lifecycle](#lifecycle) | `LIFE-1` to `LIFE-12` |
+| [Lifecycle](#lifecycle) | `LIFE-1` to `LIFE-13` |
 | [Residual Risks](#residual-risks) | Known risks, by topic |
 
 ## Common rules
@@ -400,8 +400,8 @@ fake value that the agent sees in place of a real token.
 
 ```text
  HOST                                    PROXY
- source (env, 1Password, command,  -->   proxy-only tmpfs
- JWT, service account, OAuth seed)             |
+ source (env, 1Password, connection, -->  proxy-only tmpfs
+ command, JWT, service account, OAuth seed)    |
                                                v
  AGENT: placeholder or handle  --request-->  allowed?  no  -> deny, no token read
                                                yes -> add the credential -> upstream
@@ -426,6 +426,9 @@ the host reads.
 
 - The host writes a credential only into a prepared runtime that it
   validated.
+- The host validates against the effective runtime that startup recorded,
+  and only that one. Without it, or when the check fails, the host writes
+  nothing and the refusal names its cause.
 - A prepared value must be admitted within 120 s, then used within a further
   120 s.
 - The host reads no source while it holds the lifecycle lock.
@@ -435,8 +438,8 @@ the host reads.
 Why: a value must not land in a proxy or a policy that changed after the host
 read the value.
 
-Enforced: [admin-core.ts](../packages/cli/src/admin/admin-core.ts) `admitPreparedRuntimeTokenSources`  
-Tests: [admin-token-policy.test.ts](../scripts/admin-token-policy.test.ts), [proxy-token-write.test.ts](../packages/cli/src/admin/proxy-token-write.test.ts).
+Enforced: [admin-core.ts](../packages/cli/src/admin/admin-core.ts) `admitPreparedRuntimeTokenSources`, [component-state.ts](../packages/cli/src/runtime/component-state.ts) `resolveActiveRuntime`  
+Tests: [admin-token-policy.test.ts](../scripts/admin-token-policy.test.ts), [proxy-token-write.test.ts](../packages/cli/src/admin/proxy-token-write.test.ts), [runtime.test.ts](../packages/cli/src/runtime.test.ts) (active runtime parity).
 
 ### CRED-4. The proxy keeps a token only while its source still gives it.
 
@@ -458,7 +461,7 @@ Why: a token revoked at its source must stop working. A short outage must
 not remove a good token.
 
 Enforced: [admin-core.ts](../packages/cli/src/admin/admin-core.ts) `keepLastGoodReceipt`, `classifyOnePasswordFailure`  
-Tests: [admin-token-policy.test.ts](../scripts/admin-token-policy.test.ts), [credential-cancellation.test.ts](../packages/cli/src/admin/credential-cancellation.test.ts).
+Tests: [admin-token-policy.test.ts](../scripts/admin-token-policy.test.ts), [admin-credential-watcher-cancellation.test.ts](../scripts/admin-credential-watcher-cancellation.test.ts), [credential-cancellation.test.ts](../packages/cli/src/admin/credential-cancellation.test.ts).
 
 ### CRED-5. Only the proxy gets the proxy CA private key.
 
@@ -484,6 +487,87 @@ Tests: [runtime-topology.live.test.ts](../tests/runtime/live/runtime-topology.li
 
 Enforced: [google-service-account.ts](../packages/cli/src/admin/google-service-account.ts) `parseGoogleServiceAccountKeyJson`, `signGoogleServiceAccountJwt`  
 Tests: [google-service-account.test.ts](../packages/cli/src/admin/google-service-account.test.ts), [admin-token-policy.test.ts](../scripts/admin-token-policy.test.ts).
+
+### CRED-7. A headless run never starts a credential provider that may ask.
+
+- In a run, a source read may start only an env source or a read through a
+  1Password connection source. A 1Password desktop-app read, a signing-key
+  read through the app, and a command source are refused.
+- The rule comes from the binding and the source registry only. A host
+  environment variable such as `OP_SERVICE_ACCOUNT_TOKEN` does not change
+  it, and neither does a cached signing key.
+- The run checks every binding the policy uses after its lock and record,
+  and before the prompt copy, Docker, and any source read. It checks again
+  on the effective policy generation the launch selects, before the prompt
+  copy and Docker. A refusal names the binding and the fix, and the run
+  exits 65.
+- In each of those checks, the run reads the login of each connection
+  source its bindings use, once, and checks it with 1Password with one
+  service-account `op whoami`. That `op` child gets the connection
+  environment of `CRED-8`, so it cannot use the desktop app. A locked login
+  Keychain exits 65 before `security` starts (`CRED-8`), with the fix to
+  unlock it. Another login that cannot be read, or a login that 1Password
+  refuses, exits 65 with `runfree credential source login <name>`. A check
+  that cannot finish (no answer, a network failure) also exits 65, with no
+  fix.
+- After the run starts, a Keychain or source failure is a short failure: the
+  proxy keeps the value it holds, so a screen lock does not stop the run.
+- The same check runs before each provider starts, in every read of the
+  run: startup, the warm-launch fallback, the run's credential watcher, and
+  signing-key reads.
+- A refusal is a short failure. It never removes a value that the proxy
+  holds for an interactive session in the same project.
+
+Why: an unattended run must not wait on a dialog that no person will answer,
+or show one on a locked screen.
+
+Enforced: [credential-interaction.ts](../packages/cli/src/admin/credential-interaction.ts) `unattendedReadVerdict`, [admin-core.ts](../packages/cli/src/admin/admin-core.ts) `assertProviderMayRun`  
+Tests: [credential-interaction.test.ts](../packages/cli/src/admin/credential-interaction.test.ts), [admin-token-policy.test.ts](../scripts/admin-token-policy.test.ts), [headless-run.test.ts](../packages/cli/src/runtime/headless-run.test.ts).
+
+### CRED-8. A connection login stays in the macOS login Keychain and reaches only op.
+
+- The service account token is never in argv, a log, a message, a run
+  record, the source registry, the agent, or the proxy. The registry holds
+  only the Keychain item name.
+- Setup takes the token from a hidden prompt or stdin, and writes it to the
+  Keychain on the stdin of `/usr/bin/security`.
+- The `op` child gets an allowlisted environment with the token and three
+  fixed settings: biometric unlock, desktop-app settings, and the cache are
+  off. It gets no other `OP_*` variable. Its stderr is cleaned of the exact
+  token before Runfree reads or shows it.
+- Setup and rotation check the new token with 1Password before it is
+  written. A rejected token leaves the old login in place.
+- A write deletes any item with the login's name, then adds the new item
+  with the same trust in `/usr/bin/security`. It never updates an item in
+  place (`-U`): an update that sets the trusted apps makes macOS ask the user
+  to change the item's access permissions. A refused delete changes nothing.
+  When a rotation's add or read-back fails after the delete, the source has
+  no login, and the message says so with the fix
+  (`runfree credential source login <name>`); the registry and the bindings
+  are not changed.
+- The setup commands (`credential source 1password`, `login`, `check`, and
+  `remove`) wait for every `security` call to exit and never stop it, also
+  without a terminal. Credential syncs and runs never ask, and their
+  Keychain reads keep a timeout.
+- Before each `security` read, write, or delete of a login, a status check
+  (`SecKeychainGetStatus` through `/usr/bin/osascript`, which never asks to
+  unlock) looks at the default keychain. When it reports locked, `security`
+  does not start: a read fails as a transient locked-Keychain failure, and a
+  write or delete refuses with no change. When the check cannot tell,
+  `security` runs. Limit: the Keychain can lock between the check and the
+  call, and an unknown state still runs `security`; in both cases a call can
+  wait on the unlock dialog. A sync or run read is then stopped at its
+  timeout; a setup command waits, and waits until the user stops it when no
+  person sees the dialog.
+
+Why: a service account token reads every vault it was granted, with no
+person in the loop. A `security` call on a locked Keychain shows an unlock
+dialog while the screen is unlocked, and an update of an item's trusted apps
+shows an access dialog. Stopping a call that waits on either dialog can
+leave macOS asking for the Keychain password in a loop.
+
+Enforced: [keychain-login.ts](../packages/cli/src/admin/keychain-login.ts) `keychainWriteRequest`, `keychainReadStep`, `keychainLockStateFromExit`, [admin-core.ts](../packages/cli/src/admin/admin-core.ts) `writeConnectionLogin`, `connectionSetupSecurityExit`, `connectionKeychainLockCheck`, [onepassword-connection.ts](../packages/cli/src/admin/onepassword-connection.ts) `connectionOpEnv`, `redactLogin`  
+Tests: [keychain-login.test.ts](../packages/cli/src/admin/keychain-login.test.ts), [onepassword-connection.test.ts](../packages/cli/src/admin/onepassword-connection.test.ts), [credential-source-reader.test.ts](../packages/cli/src/admin/credential-source-reader.test.ts), [admin-token-policy.test.ts](../scripts/admin-token-policy.test.ts).
 
 ## Git Over HTTPS
 
@@ -765,8 +849,13 @@ Tests: [session-files.test.ts](../packages/proxy/src/session-files.test.ts)
 Reconcile acts only on a record whose owner process is dead. If the owner's
 state is unknown, it keeps the record.
 
-Enforced: [session-reconcile.ts](../packages/cli/src/runtime/session-reconcile.ts) `reconcileSessions`  
-Tests: [session-reconcile.test.ts](../packages/cli/src/runtime/session-reconcile.test.ts)
+If the owner is surely alive and its container has stopped, admission keeps
+the record and its address and leaves the container to the owner. A stopped
+container has no network endpoint. Any other difference between the record
+and the container still refuses the launch.
+
+Enforced: [session-reconcile.ts](../packages/cli/src/runtime/session-reconcile.ts) `reconcileSessions`, [session-container-reconciliation.ts](../packages/cli/src/runtime/session-container-reconciliation.ts) `classifySessionContainerReconciliation`  
+Tests: [session-reconcile.test.ts](../packages/cli/src/runtime/session-reconcile.test.ts), [session-container-reconciliation.test.ts](../packages/cli/src/runtime/session-container-reconciliation.test.ts), [session-internal-network-baseline.test.ts](../packages/cli/src/runtime/session-internal-network-baseline.test.ts)
 
 ### SESS-8. Teardown deletes the session file first and the record last.
 
@@ -1078,6 +1167,9 @@ Tests: [mcp-oauth-projection.test.ts](../packages/cli/src/runtime/mcp-oauth-proj
 - The proxy refuses a grant-shaped request to any target in the table above,
   with `oauth-endpoint-not-mediated`.
 - The check covers path variants, such as `/oauth/token/`.
+- The check reads a body as a form too, unless it has one Content-Type and
+  that type is `application/json` or ends in `+json`. A parameter such as
+  `; x=json` or a second Content-Type header does not make a body JSON.
 - The check makes no approval prompt.
 - If the OAuth policy is invalid, record-only hosts keep this rule. Every
   other allowlisted host refuses a readable grant shape.
@@ -1085,7 +1177,7 @@ Tests: [mcp-oauth-projection.test.ts](../packages/cli/src/runtime/mcp-oauth-proj
 Why: a token that leaves outside mediation comes back as a real token.
 
 Enforced: [oauth-mediation.ts](../packages/proxy/src/oauth-mediation.ts) `unmediatedRequestRefusalFor`, `webSocketUpgradeRefusal`; [oauth-grant-shape.ts](../packages/proxy/src/oauth-grant-shape.ts) `classifyGrantShape`  
-Tests: [oauth-grant-shape.test.ts](../packages/proxy/src/oauth-grant-shape.test.ts), [server-oauth-unmediated.test.ts](../packages/proxy/src/server-oauth-unmediated.test.ts).
+Tests: [oauth-grant-shape.test.ts](../packages/proxy/src/oauth-grant-shape.test.ts), [oauth-mediation-cross-host.test.ts](../packages/proxy/src/oauth-mediation-cross-host.test.ts), [server-oauth-unmediated.test.ts](../packages/proxy/src/server-oauth-unmediated.test.ts).
 
 ### MCP-10. A revoke clears the proxy's OAuth state for the server.
 
@@ -1227,8 +1319,9 @@ These are the only exceptions:
 
 ### FILE-3. Host code treats agent-writable state as hostile input.
 
-- Agent-writable state is Codex config, the Claude session registry, Codex
-  rollout and session-index files, and Claude's `~/.claude.json`.
+- Agent-writable state is Codex config, the Claude session registry, Claude
+  conversation files, Codex rollout and session-index files, and Claude's
+  `~/.claude.json`.
 - `~/.claude.json` lives alone in a Runfree-owned folder. Before each launch,
   Runfree moves aside a link, a hard link, a special file, an oversized file,
   or any other name in that folder, and starts a fresh empty file in its place.
@@ -1243,8 +1336,8 @@ These are the only exceptions:
 
 Why: the agent can write any content, names, and links into this state.
 
-Enforced: [codex-rollouts.ts](../packages/cli/src/runtime/codex-rollouts.ts) `scanCodexThreads`, [resume-selection.ts](../packages/cli/src/runtime/resume-selection.ts) `sanitizeAgentText`, [claude-json.ts](../packages/cli/src/claude-json.ts) `ensureClaudeJson`, `updateClaudeJson`  
-Tests: [codex-rollouts.test.ts](../packages/cli/src/runtime/codex-rollouts.test.ts), [resume-selection.test.ts](../packages/cli/src/runtime/resume-selection.test.ts), [claude-json.test.ts](../packages/cli/src/claude-json.test.ts)
+Enforced: [codex-rollouts.ts](../packages/cli/src/runtime/codex-rollouts.ts) `scanCodexThreads`, [claude-transcripts.ts](../packages/cli/src/runtime/claude-transcripts.ts) `indexClaudeTranscripts`, [resume-selection.ts](../packages/cli/src/runtime/resume-selection.ts) `sanitizeAgentText`, [claude-json.ts](../packages/cli/src/claude-json.ts) `ensureClaudeJson`, `updateClaudeJson`  
+Tests: [codex-rollouts.test.ts](../packages/cli/src/runtime/codex-rollouts.test.ts), [recovery.test.ts](../packages/cli/src/runtime/recovery.test.ts), [resume-selection.test.ts](../packages/cli/src/runtime/resume-selection.test.ts), [claude-json.test.ts](../packages/cli/src/claude-json.test.ts)
 
 ### FILE-4. Runfree reads terminal identifiers only from the host launcher's own environment.
 
@@ -1295,6 +1388,10 @@ After a timeout, an empty listing does not prove that nothing exists
   durable, so an interrupted run continues where it stopped.
 - `destroy --force` skips the strict helper-ownership check. It still
   removes only the exact IDs that it found.
+- One exception: under the lifecycle lock, the ephemeral-helper sweep removes
+  containers that carry both this project's ID and the helper role
+  ([`LIFE-12`](#life-12-short-lived-helpers-have-time-limits)). Helpers run
+  only while the lock is held, so a lock holder that sees one sees residue.
 
 Why: Runfree never removes what another project or user owns.
 
@@ -1352,7 +1449,7 @@ Tests: [session-renewal-queue.test.ts](../packages/cli/src/runtime/session-renew
 If the proxy does not report the session active within 60 s, the session
 exits with code 111. Normal teardown removes it.
 
-Enforced: [session-entry.sh](../packages/agent-runtime/agent/session-entry.sh)  
+Enforced: [session-entry.sh](../packages/agent-runtime/agent/session-entry.sh), [session-ready-probe.cts](../packages/agent-runtime/src/session-ready-probe.cts) `waitUntilActive`  
 Tests: [session-entry.test.ts](../scripts/session-entry.test.ts)
 
 ### LIFE-9. The short teardown after a normal exit needs exact proof.
@@ -1396,8 +1493,27 @@ Enforced: [control-plane-rebind-recovery.ts](../packages/cli/src/runtime/control
 
 See [Ephemeral Helpers](architecture.md#ephemeral-helpers).
 
-Enforced: [ephemeral-helper.ts](../packages/cli/src/runtime/ephemeral-helper.ts) `runEphemeralHelper`  
-Tests: [ephemeral-helper.test.ts](../packages/cli/src/runtime/ephemeral-helper.test.ts)
+Enforced: [ephemeral-helper.ts](../packages/cli/src/runtime/ephemeral-helper.ts) `runEphemeralHelper`, [ephemeral-helper-residue.ts](../packages/cli/src/runtime/ephemeral-helper-residue.ts) `reclaimHelperResidue`, `sweepProjectHelpers`  
+Tests: [ephemeral-helper.test.ts](../packages/cli/src/runtime/ephemeral-helper.test.ts), [ephemeral-helper-residue.test.ts](../packages/cli/src/runtime/ephemeral-helper-residue.test.ts), [destroy.test.ts](../packages/cli/src/runtime/destroy.test.ts)
+
+### LIFE-13. A start forgets a runtime selection only when Docker proves its networks are gone.
+
+- The proof: no lifecycle record exists, no proxy of this project runs, and
+  Docker lists neither selected network. A pending proxy replacement must
+  still be at `prepared`, with no candidate recorded, and must name the same
+  proxy and networks.
+- Only a clean, empty Docker listing proves absence. A failed, timed-out, or
+  noisy call keeps everything, and so does a network that still exists.
+- Then the start removes the stopped containers with `compose down`,
+  discards the pending replacement, forgets the selection, and starts fresh.
+- Otherwise the start continues unchanged and the proxy replacement decides.
+  `runfree destroy` reclaims what it refuses.
+
+Why: a replacement keeps the old networks for the sessions on them. With the
+networks deleted and no session, it can only refuse on every start.
+
+Enforced: [dead-topology-reclaim.ts](../packages/cli/src/runtime/dead-topology-reclaim.ts) `reclaimDeadControlPlaneTopology`  
+Tests: [dead-topology-reclaim.test.ts](../packages/cli/src/runtime/dead-topology-reclaim.test.ts), [dead-topology-reclaim.live.test.ts](../tests/runtime/live/dead-topology-reclaim.live.test.ts)
 
 ## Residual Risks
 
@@ -1426,6 +1542,7 @@ credential is a security decision.
 | --- | --- | --- |
 | `runfree forward` and VNC show agent content on your host. | Hostile content hits your browser or viewer. | Use a maintained viewer and the random password. |
 | Any agent process can use an enabled operational service. | Agent code reaches the service's hosts within its request rules, not just through the named agent CLI. | Confirm them at launch. They carry no proxy credential; see `runfree service explain <id>`. |
+| An agent's own subscription login lives in per-project agent state (the `FILE-2` exception), which every agent and shell session in that project can read. | A copied login token works outside the sandbox with that login's full reach. Some reach past the model: the Antigravity CLI's Google login carries the `cloud-platform` scope. | Read `runfree service explain <id>` for the login's reach. Revoke the login when you stop using it. |
 
 ### MCP risks
 
@@ -1462,8 +1579,8 @@ credential is a security decision.
 
 | Risk | Worst case | You can |
 | --- | --- | --- |
-| Two state roots on one project path share one runtime. | Either root's reconcile removes the other's sessions. | Give development runs a scratch `--workspace`. |
-| A dead CLI's `docker run` can start a helper later. Lock holders sweep again for 180 s, but the client has no timeout. | It runs outside any lock; the firewall drops it. | Run `runfree destroy --force`. |
+| Two state roots on one project path share one runtime. | Either root's reconcile removes the other's sessions, and either root's helper sweep (at startup or `destroy`) can end the other's running helper, which fails that start. | Give development runs a scratch `--workspace`. |
+| A dead CLI's `docker run` can start a helper between lock spans; the client has no timeout. | It runs outside any lock until the next lock holder's sweep; the firewall drops it. | Run `runfree up` or `runfree destroy`. |
 | A helper sweep can fail a legacy-builder build in progress. | A build fails. | Use BuildKit, the default. |
 
 ### Supply chain risks

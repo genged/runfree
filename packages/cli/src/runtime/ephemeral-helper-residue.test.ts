@@ -6,11 +6,8 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import {
   EphemeralHelperUnconfirmedError,
-  helperMarkerPath,
+  legacyHelperMarkerPath,
   legacyHelperRunsRoot,
-  markHelperRunPending,
-  PENDING_CREATE_GRACE_MS,
-  readHelperMarker,
   reclaimHelperResidue,
   removeHelperState,
   settleHelperRun,
@@ -25,7 +22,6 @@ const HELPER_ID = "a".repeat(64);
 const SECOND_HELPER_ID = "b".repeat(64);
 const SESSION_ID = "c".repeat(64);
 const FOREIGN_HELPER_ID = "d".repeat(64);
-const NOW_MS = Date.parse("2026-09-24T12:00:00.000Z");
 
 let stateDir: string;
 
@@ -102,9 +98,7 @@ function fakeDocker(initial: Container[] = []) {
   };
 }
 
-const NO_WAIT = { sleep: () => {}, pollDeadlineMs: 0, wallClockMs: () => NOW_MS } as const;
-// Past the late-create window of a marker written at NOW_MS.
-const AFTER_WINDOW = { ...NO_WAIT, wallClockMs: () => NOW_MS + PENDING_CREATE_GRACE_MS + 1 } as const;
+const NO_WAIT = { sleep: () => {}, pollDeadlineMs: 0 } as const;
 
 describe("sweepProjectHelpers", () => {
   test("removes exactly this project's helpers, never a session or another project's helper", () => {
@@ -190,134 +184,98 @@ describe("sweepProjectHelpers", () => {
 });
 
 describe("reclaimHelperResidue", () => {
-  test("no marker and no legacy directory costs no Docker call and no lock assertion", () => {
-    const docker = fakeDocker([helper(HELPER_ID)]);
+  test("with no host record at all, a never-started helper is still found and removed", () => {
+    // The incident shape: a `created` helper whose run left nothing on the
+    // host. Gating the sweep on a host record left it in place forever.
+    const docker = fakeDocker([helper(HELPER_ID), session(SESSION_ID), helper(FOREIGN_HELPER_ID, OTHER_PROJECT_ID)]);
+    expect(reclaimHelperResidue(docker.fence(), PROJECT_ID, NO_WAIT)).toEqual({ swept: 1 });
+    expect([...docker.containers.keys()].sort()).toEqual([SESSION_ID, FOREIGN_HELPER_ID].sort());
+  });
+
+  test("nothing left costs one filtered listing and no removal", () => {
+    const docker = fakeDocker([session(SESSION_ID)]);
     expect(reclaimHelperResidue(docker.fence(), PROJECT_ID, NO_WAIT)).toEqual({ swept: 0 });
-    expect(docker.calls).toEqual([]);
+    expect(docker.dockerCalls().map((call) => call.args[0])).toEqual(["ps"]);
   });
 
-  test("a marker left by a dead run sweeps and is cleared once its late-create window has passed", () => {
-    markHelperRunPending(stateDir, NO_WAIT);
-    const docker = fakeDocker([helper(HELPER_ID)]);
-    expect(reclaimHelperResidue(docker.fence(), PROJECT_ID, AFTER_WINDOW)).toEqual({ swept: 1 });
+  test("a helper created after an empty sweep is removed by the next lock holder", () => {
+    const docker = fakeDocker();
+    expect(reclaimHelperResidue(docker.fence(), PROJECT_ID, NO_WAIT)).toEqual({ swept: 0 });
+    docker.containers.set(HELPER_ID, helper(HELPER_ID));
+    expect(reclaimHelperResidue(docker.fence(), PROJECT_ID, NO_WAIT)).toEqual({ swept: 1 });
     expect(docker.containers.size).toBe(0);
-    expect(readHelperMarker(stateDir)).toBeUndefined();
   });
 
-  test("a marker left by a dead run is kept for the window after its spawn: the dead client may have been mid-create", () => {
-    markHelperRunPending(stateDir, NO_WAIT);
-    const early = fakeDocker();
-    expect(reclaimHelperResidue(early.fence(), PROJECT_ID, { ...NO_WAIT, wallClockMs: () => NOW_MS + 60_000 })).toEqual({ swept: 0 });
-    expect(readHelperMarker(stateDir)).toBeDefined();
-    // The late container lands; the next lock holder's sweep removes it.
-    const late = fakeDocker([helper(HELPER_ID)]);
-    expect(reclaimHelperResidue(late.fence(), PROJECT_ID, AFTER_WINDOW)).toEqual({ swept: 1 });
-    expect(readHelperMarker(stateDir)).toBeUndefined();
+  test("a lost lock refuses before any Docker call", () => {
+    const docker = fakeDocker([helper(HELPER_ID)]);
+    docker.loseLockAt(1);
+    expect(() => reclaimHelperResidue(docker.fence(), PROJECT_ID, NO_WAIT)).toThrow(/lock was lost/u);
+    expect(docker.dockerCalls()).toEqual([]);
+    expect(docker.containers.size).toBe(1);
   });
 
-  test("a new run carries a left-behind window forward instead of resetting it", () => {
-    markHelperRunPending(stateDir, NO_WAIT);
-    markHelperRunPending(stateDir, { ...NO_WAIT, wallClockMs: () => NOW_MS + 60_000 });
-    settleHelperRun(fakeDocker().fence(), PROJECT_ID, { clean: true, clientKilled: false }, { ...NO_WAIT, wallClockMs: () => NOW_MS + 61_000 });
-    expect(readHelperMarker(stateDir)?.lateCreateUntil).toBe(new Date(NOW_MS + PENDING_CREATE_GRACE_MS).toISOString());
-  });
-
-  test("an unconfirmed sweep keeps the marker for the next lock holder", () => {
-    markHelperRunPending(stateDir, NO_WAIT);
+  test("an unavailable listing refuses, and the next lock holder reclaims", () => {
     const docker = fakeDocker([helper(HELPER_ID)]);
     docker.hooks.ps = () => ({ status: 1, stdout: "", stderr: "daemon down" });
-    expect(() => reclaimHelperResidue(docker.fence(), PROJECT_ID, AFTER_WINDOW)).toThrow(EphemeralHelperUnconfirmedError);
-    expect(readHelperMarker(stateDir)).toBeDefined();
+    expect(() => reclaimHelperResidue(docker.fence(), PROJECT_ID, NO_WAIT)).toThrow(EphemeralHelperUnconfirmedError);
+    expect(docker.containers.size).toBe(1);
+    docker.hooks.ps = undefined;
+    expect(reclaimHelperResidue(docker.fence(), PROJECT_ID, NO_WAIT)).toEqual({ swept: 1 });
+    expect(docker.containers.size).toBe(0);
   });
 
   test.each([
+    ["a well-formed earlier-release marker", "{\"v\":1,\"writtenAt\":\"2026-01-01T00:00:00.000Z\"}\n"],
     ["malformed JSON", "{not json"],
-    ["an unknown version", "{\"v\":2}\n"],
-  ])("a marker with %s still sweeps, then is cleared", (_name, content) => {
-    fs.writeFileSync(helperMarkerPath(stateDir), content);
+  ])("%s is deleted and grants nothing", (_name, content) => {
+    fs.writeFileSync(legacyHelperMarkerPath(stateDir), content);
     const docker = fakeDocker([helper(HELPER_ID)]);
     expect(reclaimHelperResidue(docker.fence(), PROJECT_ID, NO_WAIT)).toEqual({ swept: 1 });
-    expect(fs.existsSync(helperMarkerPath(stateDir))).toBe(false);
+    expect(fs.existsSync(legacyHelperMarkerPath(stateDir))).toBe(false);
   });
 
-  test("a legacy helper-runs directory sweeps and is removed", () => {
+  test("a legacy helper-runs directory is removed", () => {
     fs.mkdirSync(path.join(legacyHelperRunsRoot(stateDir), "run-AbC123"), { recursive: true });
     const docker = fakeDocker([helper(HELPER_ID)]);
     expect(reclaimHelperResidue(docker.fence(), PROJECT_ID, NO_WAIT)).toEqual({ swept: 1 });
     expect(fs.existsSync(legacyHelperRunsRoot(stateDir))).toBe(false);
   });
 
-  test("a symlinked legacy root is unlinked, never followed", () => {
+  test.each([
+    ["legacy helper-runs root", legacyHelperRunsRoot],
+    ["legacy marker", legacyHelperMarkerPath],
+  ])("a symlinked %s is unlinked, never followed", (_name, target) => {
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-helper-outside-"));
     try {
       fs.writeFileSync(path.join(outside, "keep"), "x");
-      fs.symlinkSync(outside, legacyHelperRunsRoot(stateDir));
+      fs.symlinkSync(outside, target(stateDir));
       reclaimHelperResidue(fakeDocker().fence(), PROJECT_ID, NO_WAIT);
       expect(fs.existsSync(path.join(outside, "keep"))).toBe(true);
-      expect(() => fs.lstatSync(legacyHelperRunsRoot(stateDir))).toThrow();
+      expect(() => fs.lstatSync(target(stateDir))).toThrow();
     } finally {
       fs.rmSync(outside, { recursive: true, force: true });
     }
   });
 });
 
-describe("late create window", () => {
-  test("a killed client opens the window: the marker survives an empty sweep", () => {
-    markHelperRunPending(stateDir, NO_WAIT);
-    const docker = fakeDocker();
-    settleHelperRun(docker.fence(), PROJECT_ID, { clean: false, clientKilled: true }, NO_WAIT);
-    expect(readHelperMarker(stateDir)?.lateCreateUntil).toBe(new Date(NOW_MS + PENDING_CREATE_GRACE_MS).toISOString());
-  });
-
-  test("inside the window a later lock holder sweeps again and keeps the marker", () => {
-    markHelperRunPending(stateDir, NO_WAIT);
-    settleHelperRun(fakeDocker().fence(), PROJECT_ID, { clean: false, clientKilled: true }, NO_WAIT);
-    const late = fakeDocker([helper(HELPER_ID)]);
-    expect(reclaimHelperResidue(late.fence(), PROJECT_ID, { ...NO_WAIT, wallClockMs: () => NOW_MS + 60_000 })).toEqual({ swept: 1 });
-    expect(late.containers.size).toBe(0);
-    expect(readHelperMarker(stateDir)?.lateCreateUntil).toBeDefined();
-  });
-
-  test("after the window an empty sweep clears the marker", () => {
-    markHelperRunPending(stateDir, NO_WAIT);
-    settleHelperRun(fakeDocker().fence(), PROJECT_ID, { clean: false, clientKilled: true }, NO_WAIT);
-    reclaimHelperResidue(fakeDocker().fence(), PROJECT_ID, AFTER_WINDOW);
-    expect(readHelperMarker(stateDir)).toBeUndefined();
-  });
-
-  test("a clean run inside an open window keeps the window", () => {
-    markHelperRunPending(stateDir, NO_WAIT);
-    settleHelperRun(fakeDocker().fence(), PROJECT_ID, { clean: false, clientKilled: true }, NO_WAIT);
-    markHelperRunPending(stateDir, NO_WAIT);
-    const docker = fakeDocker();
-    settleHelperRun(docker.fence(), PROJECT_ID, { clean: true, clientKilled: false }, NO_WAIT);
-    expect(docker.dockerCalls()).toEqual([]);
-    expect(readHelperMarker(stateDir)?.lateCreateUntil).toBeDefined();
-  });
-});
-
 describe("settleHelperRun", () => {
-  test("a clean exit makes no Docker call and clears the marker", () => {
-    markHelperRunPending(stateDir, NO_WAIT);
+  test("a clean exit makes no Docker call", () => {
     const docker = fakeDocker([helper(HELPER_ID)]);
-    settleHelperRun(docker.fence(), PROJECT_ID, { clean: true, clientKilled: false }, NO_WAIT);
+    settleHelperRun(docker.fence(), PROJECT_ID, { clean: true }, NO_WAIT);
     expect(docker.dockerCalls()).toEqual([]);
-    expect(readHelperMarker(stateDir)).toBeUndefined();
   });
 
-  test("an unclean exit whose client exited on its own sweeps and clears", () => {
-    markHelperRunPending(stateDir, NO_WAIT);
+  test("an unclean exit sweeps and confirms", () => {
     const docker = fakeDocker([helper(HELPER_ID)]);
-    settleHelperRun(docker.fence(), PROJECT_ID, { clean: false, clientKilled: false }, NO_WAIT);
+    settleHelperRun(docker.fence(), PROJECT_ID, { clean: false }, NO_WAIT);
     expect(docker.containers.size).toBe(0);
-    expect(readHelperMarker(stateDir)).toBeUndefined();
   });
 });
 
-test("removeHelperState clears the marker and the legacy directory", () => {
-  markHelperRunPending(stateDir, NO_WAIT);
+test("removeHelperState clears the legacy marker and the legacy directory", () => {
+  fs.writeFileSync(legacyHelperMarkerPath(stateDir), "{}");
   fs.mkdirSync(legacyHelperRunsRoot(stateDir));
   removeHelperState(stateDir);
-  expect(fs.existsSync(helperMarkerPath(stateDir))).toBe(false);
+  expect(fs.existsSync(legacyHelperMarkerPath(stateDir))).toBe(false);
   expect(fs.existsSync(legacyHelperRunsRoot(stateDir))).toBe(false);
 });

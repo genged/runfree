@@ -144,13 +144,18 @@ describe("captureAsync refuses invalid options before spawning", () => {
     ["negative maxBuffer", { maxBuffer: -1 }],
     ["unknown kill signal", { killSignal: "SIGBOGUS" as NodeJS.Signals }],
   ];
-  for (const [name, options] of invalid) {
+  // Every refusal returns from one early check before `spawn`, so one row
+  // waits for a wrongly spawned child's marker and the others prove the
+  // refusal itself.
+  for (const [index, [name, options]] of invalid.entries()) {
     test(`${name} is status 125 and no child runs`, async () => {
       const marker = path.join(directory, "marker");
       const result = await captureAsync(node, markerScript(marker), options);
       expect(result).toMatchObject({ status: 125, stdout: "", stderr: "" });
-      // Give a wrongly spawned child time to write its marker.
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      if (index === 0) {
+        // Give a wrongly spawned child time to write its marker.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
       expect(fs.existsSync(marker)).toBe(false);
     });
   }

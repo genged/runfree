@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
 import { writeResolvedHostsFile } from "./resolved-hosts.ts";
-import { tmp, replaceJson, waitUntil, startProxy, createUpstreamCertificate, startHttpsUpstream, readUntil, parseHttpResponse, httpsViaProxy, httpViaProxyPlain, rawConnectViaProxy, openConnectTunnel, tlsHandshakeOverTunnel, httpsRequestOverTunnel, type ProxyResponse } from "./server.test-harness.ts";
+import { tmp, replaceJson, waitUntil, startProxy, createUpstreamCertificate, startHttpsUpstream, readUntil, parseHttpResponse, httpsViaProxy, httpViaProxyPlain, rawConnectViaProxy, openConnectTunnel, tlsHandshakeOverTunnel, httpsRequestOverTunnel, type ProxyResponse, installProxyServerTestFixture } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 describe("proxy server entrypoint: denied tunnels", () => {
   test("serves an in-tunnel synthetic 403 from the static blocked.invalid certificate with no upstream side effects", async () => {

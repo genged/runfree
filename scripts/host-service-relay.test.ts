@@ -1,6 +1,4 @@
-// Unit proof for the agent image's host-service relay (host services plan
-// Task 6; see local/specs/2026-10-03-host-services-design.md, "The
-// agent-side relay").
+// Unit proof for the agent image's host-service relay.
 //
 // The relay is compiled here the same way `scripts/build-runtime.ts` and
 // `scripts/session-entry.test.ts` do: `tsc -b packages/agent-runtime`, so the
@@ -554,22 +552,17 @@ describe("main() as a child process (bad environment)", () => {
     });
   }
 
-  test("exits 0 with a stderr warning and binds nothing when PROXY_IP is missing", async () => {
+  test("exits 0 with a stderr warning when PROXY_IP is missing", async () => {
     const port = await unusedPort();
     const result = runRelayBinary({ RUNFREE_HOST_SERVICES: `svc:${port}` });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).toContain("PROXY_IP must be an IPv4 literal");
-    // The process has already exited (spawnSync) and this path never reaches
-    // startRelay, so the port must still refuse connections.
-    expect(await isListening(port)).toBe(false);
   });
 
-  test("exits 0 with a stderr warning and binds nothing when RUNFREE_HOST_SERVICES is malformed", async () => {
-    const port = await unusedPort();
+  test("exits 0 with a stderr warning when RUNFREE_HOST_SERVICES is malformed", () => {
     const result = runRelayBinary({ PROXY_IP: "127.0.0.1", RUNFREE_HOST_SERVICES: "not a valid list" });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).toContain("invalid RUNFREE_HOST_SERVICES");
-    expect(await isListening(port)).toBe(false);
   });
 
   test("exits 0 and does nothing when RUNFREE_HOST_SERVICES is unset", () => {

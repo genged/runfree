@@ -5,7 +5,7 @@
 // with timings on, then grep its `timing: <phase> <detail>` lines" — the
 // latency tranche itself, plus the warm-empty-skip fallback cases in the
 // negative and crash tranches (session-admission-negative.live.test.ts,
-// session-admission-crash.live.test.ts). Three independent copies of the
+// session-admission-crash.live-suite.ts). Three independent copies of the
 // same parser and spawn options is exactly the kind of duplication that lets
 // one of them silently drift (a dropped `timeout`, a different `maxBuffer`),
 // so this is the one place that can drift.
@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { expect } from "vitest";
 
-import { cliEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand } from "../../support/prebuilt-entry.ts";
 import { composeProjectName, docker } from "./docker.ts";
 import { describeOutput, type CaptureResult, type LiveFixture } from "./fixture.ts";
 
@@ -49,7 +49,7 @@ export function milliseconds(output: string, phase: string): number | undefined 
 
 /** A real launch with `RUNFREE_TIMINGS=1`, so its stdout/stderr carries the startup phase lines. */
 export function runfreeTimed(target: LiveFixture, args: readonly string[]): CaptureResult {
-  const result = childProcess.spawnSync(process.execPath, [...cliEntryArgv(), "--workspace", target.projectRoot, ...args], {
+  const result = childProcess.spawnSync(cliCommand().command, [...cliCommand().args, "--workspace", target.projectRoot, ...args], {
     cwd: REPO_ROOT,
     encoding: "utf8",
     env: { ...target.env, RUNFREE_TIMINGS: "1", RUNFREE_INVOCATION_CWD: REPO_ROOT, RUNFREE_PROJECT_ROOT: REPO_ROOT },

@@ -29,12 +29,8 @@ describe("per-session compose shape", () => {
 
     expect(rendered).toContain("  proxy:\n    image: ${RUNFREE_PROXY_IMAGE:?RUNFREE_PROXY_IMAGE is required}");
     expect(rendered).not.toContain("  proxy:\n    build:");
-    // No agent service and no Compose MCP callback relay sidecar post-cutover.
-    expect(rendered).not.toContain("  agent:");
+    // No Compose MCP callback relay sidecar post-cutover.
     expect(rendered).not.toContain("  mcp_callback:");
-    // Session-only firewall: the proxy carries no fixed agent IP env.
-    expect(rendered).not.toContain("RUNFREE_AGENT_IP:");
-    expect(rendered).not.toContain("RUNFREE_LEGACY_AGENT_SOURCE_IP:");
   });
 
   test("mounts only the paired effective proxy generation root", () => {

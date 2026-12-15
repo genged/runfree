@@ -30,7 +30,11 @@ import {
   tmp,
   waitUntil,
   writeJson,
+  SHORT_WRITE_APPROVAL_HOLD_ENV,
+  installProxyServerTestFixture,
 } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 const OWN_UID = String(process.getuid?.() ?? 0);
 const GIT_HOST = "github.com";
@@ -147,6 +151,8 @@ const OAUTH_SERVER = {
 
 async function startGitProxy(options: {
   approvals?: ApprovalDirs;
+  // For the test that waits the hold out (SHORT_WRITE_APPROVAL_HOLD_ENV).
+  holdEnv?: NodeJS.ProcessEnv;
   oauth?: boolean;
   rule: Record<string, unknown>;
   writeApproval?: "allow" | "ask" | "deny";
@@ -175,6 +181,7 @@ async function startGitProxy(options: {
           RUNFREE_APPROVALS_DECISIONS_DIR: options.approvals.decisionsDir,
           RUNFREE_APPROVALS_DECISION_OWNER_UID: OWN_UID,
           RUNFREE_WRITE_APPROVAL_HOLD_SECONDS: "5",
+          ...options.holdEnv,
         }
         : {}),
     },
@@ -306,7 +313,11 @@ describe("proxy server git over HTTPS: refusal ordering (T11)", () => {
 
   test("a push held for approval reads nothing and connects nowhere while pending, nor after it times out", async () => {
     const dirs = approvalDirs();
-    const { proxy, upstream } = await startGitProxy({ rule: { gitPush: "write", writeAction: "ask" }, approvals: dirs });
+    const { proxy, upstream } = await startGitProxy({
+      rule: { gitPush: "write", writeAction: "ask" },
+      approvals: dirs,
+      holdEnv: SHORT_WRITE_APPROVAL_HOLD_ENV,
+    });
     const mark = checkpoint(proxy, upstream);
 
     const responsePromise = viaProxy(proxy, upstream, { method: "POST", path: RECEIVE_PACK, body: "0000" });

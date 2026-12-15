@@ -50,6 +50,7 @@ import { fsyncDirectory } from "../safe-fs.ts";
 import { sha256Digest as sha256, assertAllowedKeys as exactKeys, isDigest } from "../strict-primitives.ts";
 import { ControlsNotApprovedError } from "./refusals.ts";
 import { CliError } from "../errors.ts";
+import { remedy } from "../remedies.ts";
 
 const EFFECTIVE_CONTROL_SCHEMA_VERSION = 1 as const;
 const PLACEHOLDER_VALUE = "runfree-placeholder-overwritten-by-proxy";
@@ -419,10 +420,23 @@ function parseHostManifest(source: string): EffectiveHostManifest {
   };
 }
 
-export function verifyEffectivePolicyGeneration(
+type VerifiedEffectivePolicyGeneration = Omit<EffectivePolicyGeneration, "active" | "policy">;
+
+/**
+ * One verification pass over a generation, with the facts a caller would
+ * otherwise re-read from the same files: each manifest's digest and the
+ * validated network policy. Every file is read once: the bytes that pass a
+ * digest check are the bytes that are parsed and returned.
+ */
+function verifyEffectivePolicyGenerationFiles(
   project: ProjectInfo,
   controlGeneration: string,
-): Omit<EffectivePolicyGeneration, "active" | "policy"> {
+): {
+  generation: VerifiedEffectivePolicyGeneration;
+  hostManifestDigest: string;
+  proxyManifestDigest: string;
+  policy: PolicyJson;
+} {
   const name = generationName(controlGeneration);
   const hostDirectory = path.join(project.paths.controlEffectiveDir, "generations", name);
   const proxyDirectory = path.join(project.paths.controlProxyDir, "generations", name);
@@ -435,27 +449,71 @@ export function verifyEffectivePolicyGeneration(
   for (const [fileName, digest] of Object.entries(hostManifest.files)) {
     if (sha256(regularContents(hostDirectory, fileName)) !== digest) throw new Error(`host generation payload ${fileName} is corrupt`);
   }
+  const proxyPayloads = new Map<string, string>();
   for (const [fileName, digest] of Object.entries(proxyManifest.files)) {
-    if (sha256(regularContents(proxyDirectory, fileName)) !== digest) throw new Error(`proxy generation payload ${fileName} is corrupt`);
+    const contents = regularContents(proxyDirectory, fileName);
+    if (sha256(contents) !== digest) throw new Error(`proxy generation payload ${fileName} is corrupt`);
+    proxyPayloads.set(fileName, contents);
   }
-  const policy = validateNetworkPolicy(parseStrictJson(regularContents(proxyDirectory, "network-policy.json")));
+  // Parsed from the checked bytes above. Both required names are in every
+  // parsed proxy manifest, so a missing entry is an internal error.
+  const checkedProxyPayload = (fileName: string): string => {
+    const contents = proxyPayloads.get(fileName);
+    if (contents === undefined) throw new Error(`internal error: proxy generation payload ${fileName} was not checked`);
+    return contents;
+  };
+  const policy = validateNetworkPolicy(parseStrictJson(checkedProxyPayload("network-policy.json")));
   if (policy.generation !== hostManifest.policyGeneration) throw new Error("effective network policy generation does not match the manifests");
-  validateOAuthMediationPolicy(parseStrictJson(regularContents(proxyDirectory, "oauth-mediation-policy.json")));
+  validateOAuthMediationPolicy(parseStrictJson(checkedProxyPayload("oauth-mediation-policy.json")));
   if (proxyManifest.files["mcp-operation-policy.json"] !== undefined) {
-    validateMcpOperationPolicy(parseStrictJson(regularContents(proxyDirectory, "mcp-operation-policy.json")));
+    validateMcpOperationPolicy(parseStrictJson(checkedProxyPayload("mcp-operation-policy.json")));
   }
   return {
-    controlGeneration,
-    policyGeneration: policy.generation,
-    hostDirectory,
-    proxyDirectory,
-    hostManifest,
-    proxyManifest,
-    agentEnvPath: path.join(hostDirectory, "agent", "agent.env"),
-    runtimeControlPath: path.join(hostDirectory, "runtime", "control.json"),
-    networkPolicyPath: path.join(proxyDirectory, "network-policy.json"),
-    oauthPolicyPath: path.join(proxyDirectory, "oauth-mediation-policy.json"),
+    generation: {
+      controlGeneration,
+      policyGeneration: policy.generation,
+      hostDirectory,
+      proxyDirectory,
+      hostManifest,
+      proxyManifest,
+      agentEnvPath: path.join(hostDirectory, "agent", "agent.env"),
+      runtimeControlPath: path.join(hostDirectory, "runtime", "control.json"),
+      networkPolicyPath: path.join(proxyDirectory, "network-policy.json"),
+      oauthPolicyPath: path.join(proxyDirectory, "oauth-mediation-policy.json"),
+    },
+    hostManifestDigest: sha256(hostManifestContents),
+    proxyManifestDigest: sha256(proxyManifestContents),
+    policy: policy.raw,
   };
+}
+
+/**
+ * The two payloads a session template renders, read again as regular
+ * single-link files and checked against the manifests of the generation the
+ * caller verified. The template renders exactly these bytes, so a file that
+ * changed between that verification and this read is refused, not rendered.
+ */
+export function readSessionTemplatePayloadsOfVerified(
+  generation: Pick<EffectivePolicyGeneration, "hostDirectory" | "hostManifest" | "proxyDirectory" | "proxyManifest">,
+): { agentEnv: string; networkPolicy: string } {
+  const checked = (directory: string, fileName: string, digest: string): string => {
+    const contents = regularContents(directory, fileName);
+    if (sha256(contents) !== digest) {
+      throw new Error(`effective policy generation payload ${fileName} changed after it was verified; run \`${remedy.up()}\` again`);
+    }
+    return contents;
+  };
+  return {
+    agentEnv: checked(generation.hostDirectory, "agent/agent.env", generation.hostManifest.files["agent/agent.env"]),
+    networkPolicy: checked(generation.proxyDirectory, "network-policy.json", generation.proxyManifest.files["network-policy.json"]),
+  };
+}
+
+export function verifyEffectivePolicyGeneration(
+  project: ProjectInfo,
+  controlGeneration: string,
+): VerifiedEffectivePolicyGeneration {
+  return verifyEffectivePolicyGenerationFiles(project, controlGeneration).generation;
 }
 
 function provenanceSnapshot(compiled: ReturnType<typeof compileDesiredPolicies>): EffectiveControlProvenanceSnapshot {
@@ -470,7 +528,17 @@ export function readEffectiveControlProvenance(
   project: ProjectInfo,
   controlGeneration: string,
 ): EffectiveControlProvenanceSnapshot {
-  const generation = verifyEffectivePolicyGeneration(project, controlGeneration);
+  return effectiveControlProvenanceOfVerified(project, verifyEffectivePolicyGeneration(project, controlGeneration));
+}
+
+/**
+ * The provenance of a generation the caller already verified in this same
+ * read (`readActiveEffectiveControl`), so one verification serves both.
+ */
+export function effectiveControlProvenanceOfVerified(
+  project: ProjectInfo,
+  generation: Pick<EffectivePolicyGeneration, "hostManifest">,
+): EffectiveControlProvenanceSnapshot {
   const projectDigest = generation.hostManifest.selectedSubjects["network-project"];
   const localDigest = generation.hostManifest.selectedSubjects["network-local"];
   if (!projectDigest || !localDigest) throw new Error("effective policy generation has no selected network subjects");
@@ -488,7 +556,13 @@ export function readEffectiveNetworkPolicy(project: ProjectInfo, controlGenerati
   return validateNetworkPolicy(parseStrictJson(regularContents(generation.proxyDirectory, "network-policy.json"))).raw;
 }
 
-export function readActiveControlSelection(project: ProjectInfo): ActiveControlSelection | undefined {
+/**
+ * The active selection and its verified generation, from one read of the
+ * selection and one verification pass over the generation it names. Nothing
+ * is remembered between calls: every call reads `active.json` again, so a
+ * caller that needs to see a selection change calls again.
+ */
+function readVerifiedActiveSelection(project: ProjectInfo): EffectivePolicyGeneration | undefined {
   let source: string;
   try {
     source = regularContents(project.paths.controlProxyDir, "active.json");
@@ -501,23 +575,20 @@ export function readActiveControlSelection(project: ProjectInfo): ActiveControlS
   if (raw.schemaVersion !== 1 || !isDigest(raw.controlGeneration)
     || !isDigest(raw.hostManifestDigest) || !isDigest(raw.proxyManifestDigest)) throw new Error("active control selection is malformed");
   const active = raw as ActiveControlSelection;
-  const generation = verifyEffectivePolicyGeneration(project, active.controlGeneration);
-  if (sha256(regularContents(generation.hostDirectory, "manifest.json")) !== active.hostManifestDigest
-    || sha256(regularContents(generation.proxyDirectory, "manifest.json")) !== active.proxyManifestDigest) {
+  const verified = verifyEffectivePolicyGenerationFiles(project, active.controlGeneration);
+  if (verified.hostManifestDigest !== active.hostManifestDigest
+    || verified.proxyManifestDigest !== active.proxyManifestDigest) {
     throw new Error("active control selection manifest digest is corrupt");
   }
-  return active;
+  return { ...verified.generation, active, policy: verified.policy };
+}
+
+export function readActiveControlSelection(project: ProjectInfo): ActiveControlSelection | undefined {
+  return readVerifiedActiveSelection(project)?.active;
 }
 
 export function readActiveEffectiveControl(project: ProjectInfo): EffectivePolicyGeneration | undefined {
-  const active = readActiveControlSelection(project);
-  if (!active) return undefined;
-  const verified = verifyEffectivePolicyGeneration(project, active.controlGeneration);
-  return {
-    ...verified,
-    active,
-    policy: validateNetworkPolicy(parseStrictJson(regularContents(verified.proxyDirectory, "network-policy.json"))).raw,
-  };
+  return readVerifiedActiveSelection(project);
 }
 
 /**

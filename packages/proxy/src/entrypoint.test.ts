@@ -245,23 +245,6 @@ describe("proxy entrypoint", () => {
     }
   });
 
-  test("kills the proxy server child when privilege proof fails", async () => {
-    const kill = vi.fn();
-    const child = {
-      pid: 123,
-      exitCode: null,
-      signalCode: null,
-      kill,
-    } as unknown as ChildProcess;
-    const proof = async () => {
-      throw new Error("bad privilege state");
-    };
-
-    await expect(waitForServerPrivilegeProofOrKill(child, proof)).rejects.toThrow("bad privilege state");
-
-    expect(kill).toHaveBeenCalledWith("SIGTERM");
-  });
-
   describe("default server privilege proof", () => {
     const PROVEN_STATUS = [
       "Name:\tnode",

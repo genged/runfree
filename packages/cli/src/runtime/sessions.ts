@@ -128,6 +128,13 @@ export type RebuildOptions = {
    * leave it unset and keep failing fast.
    */
   controlLockWait?: boolean;
+  /**
+   * Runs right after the start selects its effective policy generation, and
+   * before any Docker work. A nonzero status ends the start with it. A
+   * headless run checks its credential bindings here again, against the
+   * generation it will run on.
+   */
+  afterControlSelection?: () => Promise<number>;
 };
 
 export type CreateSessionMetadataOptions = {
@@ -144,8 +151,7 @@ export type CreateSessionMetadataOptions = {
   /** Exact conversation a resume launch targets; lineage for re-crash evidence. */
   resumeConversationId?: string;
   /**
-   * Host-chosen conversation id minted for a fresh launch (spec `local/specs/
-   * 2026-10-04-same-terminal-session-resume-design.md` section 2). Written so
+   * Host-chosen conversation id minted for a fresh launch. Written so
    * a host crash during this session's first process still leaves evidence
    * keyed to the exact conversation this terminal started.
    */

@@ -19,9 +19,11 @@ import {
   type SessionContainerProjectIdentity,
   type SessionContainerRecordV2,
 } from "./session-containers.ts";
+import type { ContainerRole } from "./container-inventory.ts";
 import type { CaptureResult } from "./types.ts";
 import { createDockerClient } from "./docker-client.ts";
 import { remedy } from "../remedies.ts";
+import type { SessionRecordOwnerLiveness } from "./session-record-liveness.ts";
 import { isRecord } from "../strict-primitives.ts";
 
 export const SESSION_SOURCE_IP_FIRST_HOST = 20;
@@ -177,6 +179,18 @@ export type SessionReconciliationClassification =
       identity: VerifiedSessionContainerIdentity;
     }
   | {
+      /**
+       * A live session whose container stopped before its owner could take the
+       * lock to tear it down (the agent exited while another launch held the
+       * lock, or the owner is suspended). Its record still reserves the address;
+       * the container is left for its owner. Minted only when the caller passes
+       * owner liveness and the owner is provably alive.
+       */
+      kind: "stopped-live-owner";
+      record: SessionContainerRecordV2;
+      container: SessionContainerSnapshot;
+    }
+  | {
       kind: "mismatch";
       record: SessionContainerRecordV2;
       containers: SessionContainerSnapshot[];
@@ -207,6 +221,11 @@ type ContainerOnlySessionClassification = Extract<
   { kind: "container-only" }
 >;
 
+export type StoppedLiveOwnerSessionClassification = Extract<
+  SessionReconciliationClassification,
+  { kind: "stopped-live-owner" }
+>;
+
 type UnboundCreatedSessionClassification = Extract<
   SessionReconciliationClassification,
   { kind: "unbound-created" }
@@ -217,6 +236,7 @@ const containerOnlyClassificationBindings = new WeakMap<object, Readonly<{
   inventory: ExactDockerInventoryBinding;
 }>>();
 const unboundCreatedClassificationProjects = new WeakMap<object, Readonly<SessionContainerProjectIdentity>>();
+const stoppedLiveOwnerClassificationProjects = new WeakMap<object, Readonly<SessionContainerProjectIdentity>>();
 type ExactDockerInventoryBinding = Readonly<{
   project: Readonly<SessionContainerProjectIdentity>;
   containers: readonly SessionContainerSnapshot[];
@@ -518,6 +538,34 @@ const COMPOSE_LABEL_PREFIX = "com.docker.compose.";
 const COMPOSE_PROJECT_LABEL = "com.docker.compose.project";
 
 /**
+ * Which roles another reclaimer owns, so the session reconciler must not
+ * refuse over them. Exhaustive: a new role fails typecheck until it names its
+ * owner. Only roles Runfree creates outside Compose with their own cleanup are
+ * exempt; a Compose-owned role is exempt only while it carries Compose labels
+ * (checked after this), and an absent or unknown role still counts as a
+ * possible session.
+ */
+const ROLE_HAS_OWN_RECLAIMER: Readonly<Record<ContainerRole, boolean>> = {
+  "session-agent": false,
+  // Compose services: exempt through their Compose labels, not their role.
+  agent: false,
+  proxy: false,
+  "mcp-callback-relay": false,
+  "host-relay": false,
+  // Proved and removed by the ingress-forwarder utility validation.
+  "ingress-forwarder": true,
+  // Swept by label at every lifecycle-lock acquisition
+  // (`ephemeral-helper-residue.ts`); counted here, one never-started helper
+  // refused every session admission until `destroy --force`.
+  "ephemeral-helper": true,
+};
+
+function roleHasOwnReclaimer(role: string | undefined): boolean {
+  return role !== undefined && Object.hasOwn(ROLE_HAS_OWN_RECLAIMER, role)
+    && ROLE_HAS_OWN_RECLAIMER[role as ContainerRole];
+}
+
+/**
  * The one session-hint predicate: whether container metadata could belong to
  * one of this project's sessions. The reconciler's `managedSessionHint` and the
  * absence listing both decide through it, so "absent" can never mean less than
@@ -539,12 +587,9 @@ function sessionHintFromMetadata(
   const sessionSpecificHint = labels[SESSION_CONTAINER_LABELS.role] === "session-agent"
     || SESSION_SPECIFIC_LABELS.some((label) => Object.hasOwn(labels, label));
   if (projectScoped && sessionSpecificHint) return true;
-  // A runtime-owned ingress forwarder (per-session MCP callback, VNC, port
-  // forward) is managed and project-scoped but is never a session: it carries
-  // no session label, runs the ingress image rather than an agent image, and
-  // is proved by its own utility validation. Counted here, every live callback
-  // forwarder blocked session-agent image and materialization cleanup.
-  if (labels[SESSION_CONTAINER_LABELS.role] === "ingress-forwarder") return false;
+  // Exempt only what that reclaimer selects: it filters on this project's id.
+  if (labels[SESSION_CONTAINER_LABELS.projectId] === expected.projectId
+    && roleHasOwnReclaimer(labels[SESSION_CONTAINER_LABELS.role])) return false;
   if (hasComposeOwnershipLabel(labels)) return false;
   return projectScoped && (input.managedHint
     || labels[SESSION_CONTAINER_LABELS.managed] === "true"
@@ -1031,6 +1076,12 @@ export function allocateSessionSourceIp(input: {
   reservedIps: readonly string[];
   records: readonly SessionContainerRecordV2[];
   attachments: readonly SessionNetworkAttachment[];
+  /**
+   * Running-state records whose exact container the internal-network baseline
+   * proved stopped under a live owner. They need no endpoint; their address
+   * stays reserved like any record's.
+   */
+  stoppedSessionIds?: readonly string[];
   cap?: number;
 }): string {
   const prefix = subnet24Prefix(input.subnet);
@@ -1071,7 +1122,8 @@ export function allocateSessionSourceIp(input: {
       throw new Error(`session-container record source IP is outside the reserved pool: ${record.sourceIp}`);
     }
     const attachment = record.containerId ? attachmentsByContainer.get(record.containerId) : undefined;
-    const mustHaveLiveEndpoint = record.state === "provisioning-running" || record.state === "attached";
+    const mustHaveLiveEndpoint = (record.state === "provisioning-running" || record.state === "attached")
+      && !(attachment === undefined && input.stoppedSessionIds?.includes(record.sessionId));
     if (mustHaveLiveEndpoint && (!attachment || attachment.sourceIp !== record.sourceIp)) {
       throw new Error(`session-container ${record.sessionId} network attachment disagrees with its lifecycle record`);
     }
@@ -1190,24 +1242,33 @@ export function verifiedSessionContainerIdentity(
   };
 }
 
-function recordMatchesContainer(
+/** Every identity field the record binds equals the container's exact identity. */
+function recordIdentityMatchesContainer(
   record: SessionContainerRecordV2,
   container: SessionContainerSnapshot,
   expected: SessionContainerProjectIdentity,
 ): boolean {
   const identity = verifiedSessionContainerIdentity(container, expected);
   if (!identity || !record.containerId) return false;
-  if (record.containerId !== container.containerId
-    || record.containerName !== container.containerName
-    || record.selectedAgentImageId !== container.imageId
-    || record.sessionId !== identity.sessionId
-    || record.sessionIncarnation !== identity.sessionIncarnation
-    || record.selectedAgentImageInputDigest !== identity.selectedAgentImageInputDigest
-    || record.selectedAgentImageId !== identity.selectedAgentImageId
-    || record.sessionAgentMaterializationDigest !== identity.sessionAgentMaterializationDigest
-    || record.sessionAgentGenerationDigest !== identity.sessionAgentGenerationDigest
-    || record.sessionTemplateDigest !== identity.sessionTemplateDigest
-    || record.admissionContractEpoch !== identity.admissionContractEpoch) return false;
+  return record.containerId === container.containerId
+    && record.containerName === container.containerName
+    && record.selectedAgentImageId === container.imageId
+    && record.sessionId === identity.sessionId
+    && record.sessionIncarnation === identity.sessionIncarnation
+    && record.selectedAgentImageInputDigest === identity.selectedAgentImageInputDigest
+    && record.selectedAgentImageId === identity.selectedAgentImageId
+    && record.sessionAgentMaterializationDigest === identity.sessionAgentMaterializationDigest
+    && record.sessionAgentGenerationDigest === identity.sessionAgentGenerationDigest
+    && record.sessionTemplateDigest === identity.sessionTemplateDigest
+    && record.admissionContractEpoch === identity.admissionContractEpoch;
+}
+
+function recordMatchesContainer(
+  record: SessionContainerRecordV2,
+  container: SessionContainerSnapshot,
+  expected: SessionContainerProjectIdentity,
+): boolean {
+  if (!recordIdentityMatchesContainer(record, container, expected)) return false;
   if (record.state === "allocated") {
     return !container.running && (container.sourceIp === undefined || container.sourceIp === record.sourceIp);
   }
@@ -1216,6 +1277,26 @@ function recordMatchesContainer(
   }
   if (record.state === "revoking") return container.sourceIp === undefined || container.sourceIp === record.sourceIp;
   return false;
+}
+
+/**
+ * A running-state record whose exact container has stopped, owned by a process
+ * proved alive. A stopped container holds no endpoint and sends nothing, its
+ * restart policy is "no", and only its owner's teardown removes it.
+ */
+function stoppedRecordWithLiveOwner(
+  record: SessionContainerRecordV2,
+  container: SessionContainerSnapshot,
+  expected: SessionContainerProjectIdentity,
+  ownerLiveness: ((record: SessionContainerRecordV2) => SessionRecordOwnerLiveness) | undefined,
+): boolean {
+  return ownerLiveness !== undefined
+    && (record.state === "provisioning-running" || record.state === "attached")
+    && !container.running
+    && container.sourceIp === undefined
+    && container.malformedInventoryMetadata !== true
+    && recordIdentityMatchesContainer(record, container, expected)
+    && ownerLiveness(record) === "alive";
 }
 
 function unboundAllocatedRecordMatchesCreatedContainer(
@@ -1306,6 +1387,47 @@ function sealUnboundCreatedClassification(
   return classification;
 }
 
+function sealStoppedLiveOwnerClassification(
+  record: SessionContainerRecordV2,
+  container: SessionContainerSnapshot,
+  expectedProject: SessionContainerProjectIdentity,
+): StoppedLiveOwnerSessionClassification {
+  const classification = Object.freeze({
+    kind: "stopped-live-owner" as const,
+    record: Object.freeze({ ...record, launchArgs: Object.freeze([...record.launchArgs]) }),
+    container: Object.freeze({ ...container, labels: Object.freeze({ ...container.labels }) }),
+  });
+  const inventory = exactDockerInventorySnapshots.get(container);
+  if (inventory?.project.projectId === expectedProject.projectId
+    && inventory.project.composeProject === expectedProject.composeProject) {
+    stoppedLiveOwnerClassificationProjects.set(classification, Object.freeze({ ...expectedProject }));
+  }
+  return classification;
+}
+
+/**
+ * Proves that a stopped-live-owner result came from this process's exact
+ * Docker inventory and still binds its record to that stopped container. A
+ * structurally identical object is not authority to admit beside a record
+ * without its network endpoint.
+ */
+export function assertExactStoppedLiveOwnerClassification(
+  classification: SessionReconciliationClassification,
+  expectedProject: SessionContainerProjectIdentity,
+): asserts classification is StoppedLiveOwnerSessionClassification {
+  const project = stoppedLiveOwnerClassificationProjects.get(classification);
+  if (!project || classification.kind !== "stopped-live-owner") {
+    throw new Error("stopped session classification was not minted from exact reconciliation");
+  }
+  if (project.projectId !== expectedProject.projectId
+    || project.composeProject !== expectedProject.composeProject
+    || classification.container.running
+    || classification.container.sourceIp !== undefined
+    || !recordIdentityMatchesContainer(classification.record, classification.container, expectedProject)) {
+    throw new Error("stopped session classification belongs to another identity");
+  }
+}
+
 /**
  * Proves that a container-only result came from this process's exact Docker
  * reconciliation pass. A structurally identical object is not cleanup
@@ -1385,6 +1507,11 @@ export function classifySessionContainerReconciliation(input: {
   expectedProject: SessionContainerProjectIdentity;
   records: readonly SessionContainerRecordV2[];
   containers: readonly SessionContainerSnapshot[];
+  /**
+   * Only session admission passes this. Without it a stopped container under a
+   * running-state record stays a mismatch, whoever owns it.
+   */
+  ownerLiveness?: (record: SessionContainerRecordV2) => SessionRecordOwnerLiveness;
 }): SessionReconciliationClassification[] {
   for (const record of input.records) assertSessionContainerRecordProject(record, input.expectedProject);
   assertUniqueRecordClaims(input.records);
@@ -1412,6 +1539,9 @@ export function classifySessionContainerReconciliation(input: {
       result.push({ kind: "record-only", record });
     } else if (candidates.length === 1 && recordMatchesContainer(record, candidates[0], input.expectedProject)) {
       result.push({ kind: "matching", record, container: candidates[0] });
+    } else if (candidates.length === 1
+      && stoppedRecordWithLiveOwner(record, candidates[0], input.expectedProject, input.ownerLiveness)) {
+      result.push(sealStoppedLiveOwnerClassification(record, candidates[0], input.expectedProject));
     } else if (candidates.length === 1) {
       const identity = unboundAllocatedRecordMatchesCreatedContainer(
         record,

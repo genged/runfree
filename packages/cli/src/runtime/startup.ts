@@ -8,9 +8,11 @@ import { containExactOwnedProxy, observeExactProxy } from "./proxy-containment.t
 import { withRebindBudgetIO } from "./control-plane-rebind-budget.ts";
 import { RuntimeObservationError, type RuntimeFailureKind } from "./observation-failure.ts";
 import { inspectRebindCreation, rebindParticipantIsAbsent } from "./control-plane-rebind-docker.ts";
+import { reclaimDeadControlPlaneTopology, type DeadTopologyReclaimOutcome } from "./dead-topology-reclaim.ts";
 
 import { projectHash } from "../project-identity.ts";
 import { runfreeLog, warn } from "../warnings.ts";
+import { retireLegacyRuntimeFiles } from "./legacy-runtime-files.ts";
 import { waitForProxyFirewallReadiness } from "./proxy-firewall-readiness.ts";
 import { planValidatedIngressForwardersForRebuild } from "./ingress-forwarder-ownership.ts";
 import { reclaimStaleSessionMcpCallbackForwarders } from "./session-callback-ingress.ts";
@@ -149,6 +151,10 @@ import {
 import { readSessionHostStatus } from "./session-host-status.ts";
 import { sessionTeardownInFlight } from "./session-teardown-in-flight.ts";
 import { sessionRecordLiveUnderSessionFiles, sessionRecordOwnerLiveness } from "./session-record-liveness.ts";
+import {
+  classifySessionContainerReconciliation,
+  inspectSessionContainerInventory,
+} from "./session-container-reconciliation.ts";
 import { planRuntimeUpgradeV2 } from "./upgrade-plan-v2.ts";
 import {
   assertControlPlaneRebindReceiptForTokenSync,
@@ -1081,6 +1087,29 @@ export function ephemeralHelperImage(plan: ActiveRuntimePlan): string {
 }
 
 /** The fence every helper needs; undefined (helpers refuse) without the lock or containment IO. */
+/**
+ * The start of the lock span a proxy rebind re-enters after releasing the lock
+ * for credential resolution. It is a new lock span: another holder may have
+ * left helper residue while the lock was released, and the reproof runs
+ * helpers, so the sweep comes first. An unconfirmed sweep refuses before the
+ * reproof; the journaled rebind is resumed, and the residue reclaimed, by the
+ * next `up`.
+ */
+export async function resumeRebindLockSpan(input: Readonly<{
+  fence: EphemeralHelperFence;
+  projectId: string;
+  transactionUnchanged: () => boolean;
+  reprove: () => Promise<void>;
+}>): Promise<void> {
+  input.fence.lifecycleLock.assertHeld();
+  reclaimHelperResidue(input.fence, input.projectId);
+  input.fence.lifecycleLock.assertHeld();
+  if (!input.transactionUnchanged()) {
+    throw new Error("proxy replacement changed during credential resolution; recapture it through runtime recover");
+  }
+  await input.reprove();
+}
+
 function ephemeralHelperFence(
   plan: ActiveRuntimePlan,
   options: { lifecycleLock?: ProjectLifecycleLock; containmentIO?: RuntimeIO },
@@ -1090,20 +1119,21 @@ function ephemeralHelperFence(
 }
 
 /**
- * Image cleanup, skipped on a launch whose cleanup inputs did not change since
- * the last completed pass (sub-second launch plan Task 4).
+ * Image cleanup, skipped when its inputs did not change since the last
+ * completed pass (sub-second launch plan Task 4).
  *
  * Cleanup only deletes, so skipping it can only retain garbage; it never
- * changes what a session may do. `runfree up` and `rebuild` (not launches)
- * always run it. The stamp is written only after a pass that reached its end,
- * from the inputs as they are after that pass (the pass itself removes stale
- * materializations), so the next launch compares against what it will see.
+ * changes what a session may do. A launch and `runfree up` both skip on an
+ * exact stamp match. `stop`, `destroy`, and `rebuild` delete the stamp first
+ * (`forgetWarmLaunchRecords`), so the start that follows them always runs the
+ * pass. The stamp is written only after a pass that reached its end, from the
+ * inputs as they are after that pass (the pass itself removes stale
+ * materializations), so the next start compares against what it will see.
  */
 function runImageCleanupUnlessUnchanged(input: Readonly<{
   context: RuntimeContext;
   docker: RuntimeDocker;
   io: RuntimeIO;
-  launch: boolean;
   timings: RuntimeTimings;
   candidates: RuntimeCleanupCandidates;
 }>): void {
@@ -1116,12 +1146,10 @@ function runImageCleanupUnlessUnchanged(input: Readonly<{
       return undefined;
     }
   };
-  if (input.launch) {
-    const current = inputsDigest();
-    if (current !== undefined && imageCleanupStampMatches(stateDir, projectId, current)) {
-      input.timings.report("image-cleanup", "skipped inputs-unchanged");
-      return;
-    }
+  const current = inputsDigest();
+  if (current !== undefined && imageCleanupStampMatches(stateDir, projectId, current)) {
+    input.timings.report("image-cleanup", "skipped inputs-unchanged");
+    return;
   }
   const status = input.timings.time("image-cleanup", () => cleanupRunfreeImages(input.context, input.docker, input.io, input.candidates));
   if (status !== "completed") return;
@@ -1130,7 +1158,7 @@ function runImageCleanupUnlessUnchanged(input: Readonly<{
   try {
     writeImageCleanupStamp(stateDir, projectId, after);
   } catch {
-    // Advisory: a stamp this host cannot write only means the next launch
+    // Advisory: a stamp this host cannot write only means the next start
     // runs the pass again.
   }
 }
@@ -1418,6 +1446,10 @@ export async function startRuntime(
         : 1;
       return result(status, false, context);
     }
+    if (rebuildOptions.afterControlSelection) {
+      const status = await rebuildOptions.afterControlSelection();
+      if (status !== 0) return result(status, false, context);
+    }
     const dockerSubnets = context.network
       ? []
       : (() => {
@@ -1566,7 +1598,22 @@ export async function startRuntime(
     }
     const pendingPreparedRebind = readControlPlaneRebindTransaction(preparedPlan.paths.stateDir,
       { projectId: preparedPlan.projectId, composeProject: preparedPlan.composeProjectName });
-    if (pendingPreparedRebind) activePlan = materializeRetainedRebindRuntimePlan(activePlan, pendingPreparedRebind.candidateMaterialization, adapters.docker);
+    // Kept for a start that discards the parked journal under the lock below.
+    const freshActivePlan = activePlan;
+    // A missing or changed candidate image is the reclaim's to outlive: the
+    // same Docker reset that deleted the networks deletes the image. The
+    // refusal is raised under the lock unless the reclaim retired the journal.
+    // Only a start that planned a proxy replacement runs the reclaim; any
+    // other start refuses here, before it reads credentials or takes the lock.
+    let retainedPlanFailure: unknown;
+    if (pendingPreparedRebind) {
+      try {
+        activePlan = materializeRetainedRebindRuntimePlan(activePlan, pendingPreparedRebind.candidateMaterialization, adapters.docker);
+      } catch (error) {
+        if (removeExisting || upgradePlan.action !== "proxy-restart") throw error;
+        retainedPlanFailure = error;
+      }
+    }
     // Launch plan D4: a warm launch re-reads only the sources whose held value
     // is not provably current (receipt, live store generation, held file,
     // warm age bound); `up`, a cold start, and a proxy change read them all.
@@ -1605,10 +1652,9 @@ export async function startRuntime(
     };
 
     heldLifecycleLock.assertHeld();
-    // Design D-D: a helper marker present when the lock is newly acquired
-    // means a helper may have outlived its run. Sweep this project's helpers
-    // before anything can run a new helper or admit a session. No marker costs
-    // two lstat calls and no Docker call.
+    // Every lock span sweeps this project's helpers at acquisition, before
+    // anything can run a new helper or admit a session: under the lock, any
+    // helper Docker shows is residue. One filtered listing when none is left.
     try {
       reclaimHelperResidue({
         lifecycleLock: heldLifecycleLock,
@@ -1669,6 +1715,60 @@ export async function startRuntime(
       if (reclaim.kind === "reclaimed") {
         runfreeLog(`finished the interrupted teardown of session ${reclaim.sessionIds.join(", ")}`);
       }
+    }
+    if (!removeExisting) {
+      // A selection whose proxy is not running and whose networks Docker
+      // proves deleted can only make the plan below choose a proxy
+      // replacement that refuses. With no lifecycle record to protect, it is
+      // retired here, with its parked `prepared` journal, and this start
+      // continues as a fresh one (`dead-topology-reclaim.ts`). Only a start
+      // whose unlocked plan chose a proxy replacement asks, so a healthy
+      // start pays no Docker call for it.
+      let deadTopology: DeadTopologyReclaimOutcome = { kind: "none" };
+      let deadTopologyTornDown = false;
+      if (upgradePlan.action === "proxy-restart") try {
+        deadTopology = timings.time("startup:reclaim-dead-topology", () => reclaimDeadControlPlaneTopology(
+          preparedPlan.paths.stateDir,
+          { projectId: preparedPlan.projectId, composeProject: preparedPlan.composeProjectName },
+          {
+            docker: createDockerClient(io, { ...dockerClientEnvOptions(preparedContext), timeout: 10_000, maxBuffer: 64 * 1024 }),
+            teardown: () => {
+              deadTopologyTornDown = true;
+              return createRuntimeAdapters(existingContext, io).docker.composeDown(preparedPlan.composeProjectName);
+            },
+            assertAuthority: () => heldLifecycleLock.assertHeld(),
+          },
+        ));
+      } catch (error) {
+        // A lost lock ends the start. Unreadable state is the strict plan's to
+        // refuse, with its own remedy.
+        heldLifecycleLock.assertHeld();
+        const reason = error instanceof Error ? error.message : String(error);
+        if (deadTopologyTornDown) {
+          // Past the teardown the state is half retired; the next start's
+          // proof accepts it again, so stop here instead of planning on it.
+          warn(`the runtime did not start: the stopped runtime was removed but its state could not be retired (${reason})`);
+          warn(`retry with: ${remedy.up()}`);
+          return result(1, false, existingContext);
+        }
+        deadTopology = { kind: "kept", reason };
+      }
+      if (deadTopology.kind === "teardown-failed") {
+        warn(`the runtime did not start: its Docker networks are gone and the stopped containers that used them could not be removed (docker compose exited ${deadTopology.status})`);
+        warn(`recreate this project's runtime with: ${remedy.rebuild()}`);
+        return result(1, false, existingContext);
+      }
+      if (deadTopology.kind === "kept") reportRuntimeVerbose(verbose, `control-plane selection kept: ${deadTopology.reason}`);
+      if (deadTopology.kind === "reclaimed") {
+        runfreeLog(deadTopology.discardedJournal
+          ? "the Docker networks of the stopped runtime no longer exist; discarded its pending proxy replacement and starting fresh"
+          : "the Docker networks of the stopped runtime no longer exist; starting fresh");
+        activePlan = freshActivePlan;
+      } else if (retainedPlanFailure !== undefined) {
+        throw retainedPlanFailure;
+      }
+    } else if (retainedPlanFailure !== undefined) {
+      throw retainedPlanFailure;
     }
     if (!removeExisting) {
       // Re-planned under the lock and before the desired session agent is
@@ -1809,7 +1909,6 @@ export async function startRuntime(
         context: activeContext,
         docker: adapters.docker,
         io,
-        launch: rebuildOptions.launch === true,
         timings,
         candidates: {
           controlPlaneMaterializationDigest: activePlan.activeRuntime.controlPlaneMaterializationDigest,
@@ -1866,6 +1965,7 @@ export async function startRuntime(
       try {
         heldLifecycleLock.assertHeld();
         selectedPlan = selectEffectiveRuntimePlan(activePlan);
+        retireLegacyRuntimeFiles(activePlan.paths.stateDir, { assertLockHeld: () => heldLifecycleLock.assertHeld() });
         heldLifecycleLock.assertHeld();
         if (!warm) timings.time("control-plane-selection", () => {
           const alreadySelected = readEffectiveControlPlaneV2(activePlan.paths.stateDir);
@@ -2269,6 +2369,7 @@ export async function startRuntime(
               // reads the fresh candidate proof as stale. Re-running this on
               // crash recovery re-selects the same digest.
               const selectedPlan = selectEffectiveRuntimePlan(activePlan);
+              retireLegacyRuntimeFiles(activePlan.paths.stateDir, { assertLockHeld: () => heldLifecycleLock.assertHeld() });
               heldLifecycleLock.assertHeld();
               // Token sync is the sensitive side effect: the only proof allowed
               // to authorize it is the one this process just minted against the
@@ -2305,11 +2406,18 @@ export async function startRuntime(
                     );
                   }
                   lockSpanStarted = performance.now();
-                  heldLifecycleLock.assertHeld();
-                  const current = readControlPlaneRebindTransaction(activePlan.paths.stateDir,
-                    { projectId: activePlan.projectId, composeProject: project });
-                  if (!isDeepStrictEqual(current, expected)) throw new Error("proxy replacement changed during credential resolution; recapture it through runtime recover");
-                  await reproveCandidate(candidateSelection as ControlPlaneEffectiveSelectionV2);
+                  await resumeRebindLockSpan({
+                    fence: {
+                      lifecycleLock: heldLifecycleLock,
+                      containmentIO,
+                      stateDir: activePlan.paths.stateDir,
+                      dockerEnv: dockerClientEnvOptions(activeContext).env,
+                    },
+                    projectId: activePlan.projectId,
+                    transactionUnchanged: () => isDeepStrictEqual(readControlPlaneRebindTransaction(activePlan.paths.stateDir,
+                      { projectId: activePlan.projectId, composeProject: project }), expected),
+                    reprove: () => reproveCandidate(candidateSelection as ControlPlaneEffectiveSelectionV2),
+                  });
                   if (!outcome.ok) throw outcome.error;
                   return outcome.value;
                 },
@@ -2650,6 +2758,17 @@ export async function restoreSameProxySessionAdmission(input: {
     stateDir: plan.paths.stateDir, expectedProject, effectiveControlPlane: effective.selection,
     records, candidate: retained.manifest,
   });
+  const stoppedUnderLiveOwner = (record: SessionContainerRecordV2): boolean => classifySessionContainerReconciliation({
+    expectedProject,
+    records,
+    containers: inspectSessionContainerInventory(
+      (executable, args, options) => io.capture(executable, [...args], options ?? {}),
+      expectedProject,
+      dockerClientEnvOptions(context),
+    ),
+    ownerLiveness: (candidate) => sessionRecordOwnerLiveness(candidate, context.env),
+  }).some((classification) => classification.kind === "stopped-live-owner"
+    && classification.record.sessionId === record.sessionId);
   for (const record of records) {
     if (record.state !== "attached" && record.state !== "provisioning-running" || !restorableAuthority(record)) continue;
     lifecycleLock.assertHeld();
@@ -2660,7 +2779,23 @@ export async function restoreSameProxySessionAdmission(input: {
     });
     const inspected = createDockerClient(io, dockerClientEnvOptions(context)).inspect([record.containerId as string], { type: "container" });
     if (inspected.status !== 0) throw new Error(`session ${record.sessionId} cannot be inspected; restart admission remains incomplete`);
-    validateSessionContainerInspect(inspected.stdout, proofPlan, { kind: "active-running" });
+    try {
+      validateSessionContainerInspect(inspected.stdout, proofPlan, { kind: "active-running" });
+    } catch (refusal) {
+      // A live session whose agent exited while this launch held the lock has
+      // a stopped container until its owner gets the lock to tear it down.
+      // There is nothing running to restore; its record keeps its address.
+      // Only on this refusal, only for an owner proved alive, and only on an
+      // exact inventory that binds the record to that stopped container.
+      lifecycleLock.assertHeld();
+      let stopped = false;
+      try {
+        stopped = stoppedUnderLiveOwner(record);
+      } catch {
+        // An inventory that cannot be read or judged explains nothing.
+      }
+      if (!stopped) throw refusal;
+    }
   }
   // There is no snapshot to republish and no consumer pointer to advance: the
   // eligibility was published above and the per-session heartbeats refill the

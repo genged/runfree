@@ -11,6 +11,7 @@ import { approveNetworkCandidate, readApprovedNetworkPolicy, readControlApproval
 import { captureDesiredPolicyCandidate } from "./candidates.ts";
 import { LOCAL_POLICY_EXCLUDE_PATTERN } from "./git-exclude.ts";
 import { mutateDesiredHostService } from "./host-service-mutation.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 const writes = vi.hoisted(() => ({ replaced: [] as string[], events: [] as string[] }));
 
@@ -70,9 +71,12 @@ describe("typed host-service mutations", () => {
     };
     const project = projectInfo(root, env);
     context = { projectRoot: root, project, runtimeRoot: path.join(root, "runtime"), env };
-    const candidate = captureDesiredPolicyCandidate(root, project.paths.controlCandidatesDir);
-    approveNetworkCandidate(root, project, candidate, "network-project", "interactive", new Date("2026-10-04T00:00:00.000Z"));
-    approveNetworkCandidate(root, project, candidate, "network-local", "interactive", new Date("2026-10-04T00:00:00.000Z"));
+    // Fixture state: the approved bases a mutation starts from.
+    withoutFsync(() => {
+      const candidate = captureDesiredPolicyCandidate(root, project.paths.controlCandidatesDir);
+      approveNetworkCandidate(root, project, candidate, "network-project", "interactive", new Date("2026-10-04T00:00:00.000Z"));
+      approveNetworkCandidate(root, project, candidate, "network-local", "interactive", new Date("2026-10-04T00:00:00.000Z"));
+    });
   });
 
   afterEach(() => {

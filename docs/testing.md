@@ -15,6 +15,7 @@ Runfree separates tests by the boundary they prove.
 | Live runtime extended | `make test-runtime-extended` | The rest of the live suite | Crash recovery, rolling upgrades and proxy replacement, renewal under load, session-entry ordering, helper cleanup, audit mode |
 | Live git providers (gated, before a release) | `TEST_RUNTIME_GIT_PROVIDERS=github,gitlab` with `tests/runtime/live/git-https-provider.live.test.ts` | Source-backed CLI, real Docker, and a real GitHub and GitLab private repository | SSH remotes reaching the provider over HTTPS, injected git credentials, a clean anonymous failure, approved and denied pushes, and Git LFS batch classification; skipped unless the gate is set |
 | Live runtime smoke | `make test-runtime-smoke` | One tranche of the layer above (`runtime-topology`) | Fixture drift against the CLI, topology, capability floor, egress containment, and the CONNECT guard; a per-commit subset, not a substitute |
+| Live runtime stress | `make test-runtime-stress` | The live scale cases at full size, run by hand | Launches beside 10 and 24 held peers and 24 sessions across a proxy replacement; the gate runs the same cases with a few peers and sessions. Not part of any other target |
 | Packaged CLI end to end | `make test-cli-e2e` | The compiled `dist/runfree` executable | Compilation, embedded assets, entrypoint, first-run workflows, safe refusals, and filesystem compatibility |
 | Packaged runtime end to end | `make test-cli-e2e-live` | The compiled executable plus real Docker | First startup, exact approvals, image build, managed session launch, reuse, and teardown |
 
@@ -31,6 +32,14 @@ other value leaves the live projects unregistered. The packaged live lane
 and `pnpm test` never select the live project. The live fixture and tranches spawn the
 Bun-prebuilt CLI and runner bundles from `tests/support/prebuilt-entry.ts`, and
 fall back to `tsx` when Bun is unavailable.
+
+`pnpm test` loads each product module once per worker, not once per test file.
+A test file that replaces a module with a fake (`vi.mock` or `vi.doMock`) still
+gets a module cache of its own. The suite finds those files by reading the
+sources, so a new one needs no list entry. `make test-unit-isolated` gives
+every file its own module cache, and the Test workflow runs the unit tests
+that way. It catches a file that passes only because an earlier file left
+something loaded.
 
 `make test-release` is the pre-tag gate for a release commit. It runs what the
 Test workflow runs on that commit: static checks, unit tests, template

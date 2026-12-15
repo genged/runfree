@@ -193,14 +193,6 @@ describe("proxy firewall session admission source", () => {
     };
   }
 
-  test("builds a plan only for the one admission source this proxy speaks", () => {
-    expect(() => buildFirewallPlan({
-      env: planEnv("files"),
-      allowedHosts: ["api.github.com"],
-      policyGeneration: POLICY_GENERATION,
-    })).not.toThrow();
-  });
-
   test.each([undefined, "", "generations", "Files", "snapshot", "files "])(
     "refuses the source %o before any plan exists",
     (source) => {

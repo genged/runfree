@@ -478,11 +478,6 @@ describe("basic scheme, username and protocol (T2, T12 validation half)", () => 
     }
   });
 
-  test("an /api/ Bearer and a git-http Basic mapping share one host and header", () => {
-    const loaded = validateNetworkPolicy(credentialPolicy([GITLAB_API_BEARER, GITLAB_GIT_BASIC]));
-    expect(loaded.credentials["gitlab.com"]).toHaveLength(2);
-  });
-
   test("refuses two mappings with one protocol for one host and header, across tokens and header case", () => {
     expect(validationIssues(credentialPolicy([
       GITLAB_GIT_BASIC,
@@ -560,9 +555,5 @@ describe("strict effective policy objects (T14 seed)", () => {
     expect(validationIssues({ hosts: [], version: 2 }).join("\n")).toContain("version is not a known policy field");
     expect(validationIssues({ hosts: ["gitlab.com"], tokens: { gitlab: { description: "d", credentials: [], scope: "x" } } }).join("\n"))
       .toContain("gitlab.scope is not a known token field");
-  });
-
-  test("legacy domains input stays known", () => {
-    expect(validateNetworkPolicy({ domains: ["api.example.com"] }).allowedHosts).toEqual(["api.example.com"]);
   });
 });

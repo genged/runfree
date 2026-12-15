@@ -54,7 +54,7 @@ import {
 import { docker, dockerOrThrow } from "./docker.ts";
 import { describeOutput, type LiveFixture, type LiveRuntimeBackend, requireLiveRuntimeBackend } from "./fixture.ts";
 import { parseProbeAnswer, type ProbeAnswer } from "./proxy-answer.ts";
-import { cliEntryArgv, sessionAdmissionCrashEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand, sessionAdmissionCrashEntryArgv } from "../../support/prebuilt-entry.ts";
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 export const PROVISION_TIMEOUT_MS = 30 * 60_000;
 export const TEST_TIMEOUT_MS = 15 * 60_000;
@@ -700,8 +700,8 @@ export type AsyncCliRun = Readonly<{
 /** The fixture's CLI, spawned without blocking so the test can sample while it runs. */
 export function startRunfree(fixture: LiveFixture, args: readonly string[], extraEnv: NodeJS.ProcessEnv = {}): AsyncCliRun {
   const child = childProcess.spawn(
-    process.execPath,
-    [...cliEntryArgv(), "--workspace", fixture.projectRoot, ...args],
+    cliCommand().command,
+    [...cliCommand().args, "--workspace", fixture.projectRoot, ...args],
     {
       cwd: REPO_ROOT,
       detached: true,

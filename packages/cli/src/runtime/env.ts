@@ -4,7 +4,7 @@ import { agentStateEnvironment } from "../agents.ts";
 import { resolveDefaultAgentCommand, type ProjectInfo } from "../config.ts";
 import { agentRuntimeImageTag, effectiveRuntimeDigest, proxyRuntimeImageTag } from "../agent-image.ts";
 import { RUNFREE_VERSION } from "../embedded-assets.generated.ts";
-import { readActiveControlSelection, verifyEffectivePolicyGeneration } from "../control/effective.ts";
+import { readActiveEffectiveControl, type EffectivePolicyGeneration } from "../control/effective.ts";
 import type { RuntimeGitLayoutPlan } from "./git-layout.ts";
 import { inboxContainerDir } from "../inbox.ts";
 import { mcpOAuthCallbackPort, mcpOAuthCallbackUrl } from "./mcp.ts";
@@ -19,7 +19,20 @@ export type RuntimeEnvironmentOptions = {
   agentImage?: string;
   proxyImage?: string;
   components?: RuntimeComponentState;
+  /**
+   * The selection the caller already read for this same environment
+   * (`selectedEffectivePolicy`). A plan builds several environments and a
+   * session template from one read, so they cannot name two generations.
+   * Omitted: the selection is read here.
+   */
+  effectivePolicy?: SelectedEffectivePolicy;
 };
+
+/** The selected effective policy generation, as one verified read returned it. */
+export type SelectedEffectivePolicy = Pick<
+  EffectivePolicyGeneration,
+  "agentEnvPath" | "controlGeneration" | "hostDirectory" | "hostManifest" | "networkPolicyPath" | "proxyDirectory" | "proxyManifest"
+>;
 
 const DOCKER_CLIENT_ENV_ALLOWLIST = [
   "PATH",
@@ -35,16 +48,16 @@ function mcpOperationPolicyPath(project: ProjectInfo): string {
   return project.paths.mcpOperationPolicyPath ?? path.join(project.paths.stateDir, "mcp-operation-policy.json");
 }
 
-// Both paths come from the same verifyEffectivePolicyGeneration result, so
+// Both paths come from one verified read of the selection, so
 // RUNFREE_AGENT_ENV_FILE and RUNFREE_NETWORK_POLICY_FILE always name the same
-// effective policy generation (A5). The session template reads this path
+// effective policy generation (A5). The session template reads these paths
 // instead of re-resolving the active selection, so a later selection change
 // cannot desync the network policy it renders from the agent env it reads.
-function selectedEffectivePolicyPaths(project: ProjectInfo): { agentEnvPath: string; networkPolicyPath: string } {
-  const active = readActiveControlSelection(project);
+// Nothing is kept between calls: each call reads the selection again.
+export function selectedEffectivePolicy(project: ProjectInfo): SelectedEffectivePolicy {
+  const active = readActiveEffectiveControl(project);
   if (!active) throw new Error("selected effective controls are required before runtime environment generation");
-  const generation = verifyEffectivePolicyGeneration(project, active.controlGeneration);
-  return { agentEnvPath: generation.agentEnvPath, networkPolicyPath: generation.networkPolicyPath };
+  return active;
 }
 
 export function dockerClientEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -86,7 +99,7 @@ function generatedRunfreeEnvironment(
     runtimeOverrides.RUNFREE_PROXY_EGRESS_IP = runtimeNetwork.proxyEgressIp;
   }
 
-  const effectivePolicyPaths = selectedEffectivePolicyPaths(project);
+  const effectivePolicyPaths = options.effectivePolicy ?? selectedEffectivePolicy(project);
   const runtimeDigest = options.runtimeDigest ?? effectiveRuntimeDigest(projectRoot, project.config);
   const identity = projectIdentity(projectRoot, project.config);
   const gitLayout = options.gitLayout;

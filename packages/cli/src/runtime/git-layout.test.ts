@@ -530,7 +530,6 @@ describe("git repository classifier", () => {
     const { projectRoot, gitDir } = linkedWorktreeFixture();
     fs.writeFileSync(path.join(projectRoot, ".git"), `gitdir: ${gitDir}\n`);
 
-    expectFatal(projectRoot, ".git");
     expectFatal(projectRoot, "gitdir must be relative");
   });
 

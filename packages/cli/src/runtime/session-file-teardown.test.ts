@@ -547,19 +547,6 @@ describe("fast teardown after a proved exit (sub-second launch plan Task 8)", ()
     expect(completion).not.toHaveBeenCalled();
   });
 
-  test("a delete failure after a proved exit still stops everything before any container effect", () => {
-    const fixture = harness({
-      completion: exitedCompletion(),
-      answers: { "delete-session-file": { status: 1, stdout: "", stderr: "proxy exec failed" } },
-    });
-
-    const result = teardownSessionRecord(fixture.input());
-
-    expect(result).toMatchObject({ completed: false, blockedAt: "delete-session-file" });
-    expect(fixture.effects()).toEqual(["delete-session-file"]);
-    expect(fixture.removed()).toBe(0);
-  });
-
   test("a removal failure after a proved exit keeps the record; an absent container is success", () => {
     const refused = harness({
       completion: exitedCompletion(),

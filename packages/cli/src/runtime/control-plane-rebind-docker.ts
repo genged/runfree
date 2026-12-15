@@ -20,13 +20,18 @@ export function inspectRebindCreation(input: {
       phase: transaction.phase, observation });
   };
   const client = createDockerClient(io, { env: plan.execution.dockerClientEnv, timeout: 1000, maxBuffer: 1024 * 1024 });
-  const verify = (result: CaptureResult): string => {
+  // Names the failed query and keeps Docker's own answer: "not found", a
+  // timeout (124) and a stderr warning need different repairs.
+  const verify = (query: "proxy container list" | "retained network inspect", result: CaptureResult): string => {
     assertAuthority();
-    if (result.status !== 0 || result.stderr.trim()) return fail("observation-unavailable", "proxy creation inventory is unavailable; no container was replaced");
+    if (result.status !== 0 || result.stderr.trim()) {
+      const stderr = result.stderr.trim().split("\n", 1)[0]?.replace(/[^\x20-\x7e]/gu, "?").slice(0, 240);
+      return fail("observation-unavailable", `proxy creation inventory is unavailable: ${query} exited ${result.status}${stderr ? `: ${stderr}` : " with no stderr"}; no container was replaced`);
+    }
     return result.stdout;
   };
   assertAuthority();
-  const ids = verify(client.listContainers({
+  const ids = verify("proxy container list", client.listContainers({
     all: true, quiet: true, noTrunc: true,
     filters: filterValues(corroboratedComposeServiceContainerFilters(plan.projectId, plan.composeProjectName, "proxy")),
   })).trim().split(/\s+/u).filter(Boolean);
@@ -43,7 +48,7 @@ export function inspectRebindCreation(input: {
   let networks: DockerNetworkInspect[];
   try {
     assertAuthority();
-    networks = JSON.parse(verify(client.inspect([transaction.oldControlPlane.networkIds.agentInternal,
+    networks = JSON.parse(verify("retained network inspect", client.inspect([transaction.oldControlPlane.networkIds.agentInternal,
       transaction.oldControlPlane.networkIds.proxyEgress], { type: "network" }))) as DockerNetworkInspect[];
   }
   catch (error) { if (error instanceof RuntimeObservationError) throw error; return fail("observation-unavailable", "retained network inspection is malformed"); }

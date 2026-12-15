@@ -2,11 +2,13 @@ import { describe, expect, test } from "vitest";
 
 import { RUNFREE_VERSION } from "../packages/cli/src/embedded-assets.generated.ts";
 import { projectHash } from "../packages/cli/src/project-identity.ts";
-import { tmp, runBinWrapperCli } from "./installable-cli.test-harness.ts";
+import { tmp, runBinWrapperCli, installCliTestFixture } from "./installable-cli.test-harness.ts";
+
+installCliTestFixture();
 
 // The one file that spawns the real `bin/runfree.js` wrapper (which re-spawns
-// the CLI through tsx). Every other installable-cli file spawns the prebuilt
-// CLI bundle for speed, so the wrapper's own wiring — argv passthrough,
+// the CLI's TypeScript on the declared Bun, or through tsx without it). Every
+// other installable-cli file spawns the compiled CLI for speed, so the wrapper's own wiring — argv passthrough,
 // RUNFREE_INVOCATION_CWD/RUNFREE_PROJECT_ROOT from the invocation directory,
 // and exit-status propagation — is proven here and only here.
 describe("installable runfree CLI: bin wrapper", () => {

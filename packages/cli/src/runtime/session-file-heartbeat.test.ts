@@ -646,7 +646,6 @@ describe("heartbeat backoff", () => {
     expect(nextHeartbeatDelayMs({ consecutiveFailures: 3, cadenceMs: SESSION_HEARTBEAT_CADENCE_MS, random: () => 1 }))
       .toBe(4_800);
 
-    let seen = 0;
     for (let index = 0; index <= 100; index += 1) {
       const delay = nextHeartbeatDelayMs({
         consecutiveFailures: 7,
@@ -655,9 +654,7 @@ describe("heartbeat backoff", () => {
       });
       expect(delay).toBeGreaterThanOrEqual(24_000);
       expect(delay).toBeLessThanOrEqual(36_000);
-      seen += 1;
     }
-    expect(seen).toBe(101);
 
     // Real randomness stays inside the same envelope.
     for (let index = 0; index < 200; index += 1) {

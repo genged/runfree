@@ -62,6 +62,7 @@ import { boundCallbackForwarder } from "./session-callback-ingress.test-harness.
 import { INGRESS_FORWARDER_TEST_IMAGE_ID } from "./ingress-forwarder.test-harness.ts";
 import type { ProjectLifecycleLock } from "./sessions.ts";
 import type { CaptureResult, DockerContainerInspect, RuntimeIO } from "./types.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 const PROXY_ID = "7".repeat(64);
 const PROXY_STARTED_AT = "2026-09-07T12:00:05.123456789Z";
@@ -186,7 +187,8 @@ function writeRecord(input: {
       leaseExpiresAt: "2026-09-07T12:05:00.000Z",
     }
     : base;
-  writeSessionContainerRecordV2(stateDir, SESSION_TEST_PROJECT, record);
+  // Fixture state: a record the reconcile under test reads.
+  withoutFsync(() => writeSessionContainerRecordV2(stateDir, SESSION_TEST_PROJECT, record));
   return record;
 }
 

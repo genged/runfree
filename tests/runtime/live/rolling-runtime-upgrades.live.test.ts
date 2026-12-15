@@ -5,7 +5,7 @@
 // not host planner output, proves coexistence, proxy stability, image retention,
 // cleanup after the final reference, and the absence of a Compose agent.
 
-import { cliEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand } from "../../support/prebuilt-entry.ts";
 import { startLivePhase } from "./timing.ts";
 import childProcess from "node:child_process";
 import fs from "node:fs";
@@ -94,8 +94,8 @@ async function startAttachedSession(
 ): Promise<RunningSession> {
   const finishPhase = startLivePhase("rolling: public launch through attachment");
   const child = childProcess.spawn(
-    process.execPath,
-    [...cliEntryArgv(), "--workspace", fixture.projectRoot, "claude"],
+    cliCommand().command,
+    [...cliCommand().args, "--workspace", fixture.projectRoot, "claude"],
     { cwd: REPO_ROOT, env: { ...fixture.env, RUNFREE_INVOCATION_CWD: REPO_ROOT, RUNFREE_PROJECT_ROOT: REPO_ROOT }, stdio: ["ignore", "pipe", "pipe"] },
   );
   let output = "";
@@ -341,7 +341,7 @@ describe("per-session rolling runtime upgrades", () => {
     ])).toBe(thirdBeforeRestart);
 
     // A compatible proxy replacement under live sessions is the session
-    // independence tranche's subject (`session-independence.live.test.ts`),
+    // independence tranche's subject (`session-independence.live-suite.ts`),
     // which proves it per session for eight at once; this tranche's subject is
     // the rolling materializations, so it ends here.
     await endSession(third);

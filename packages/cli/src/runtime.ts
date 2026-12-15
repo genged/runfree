@@ -15,7 +15,7 @@ import { effectiveRuntimeDigest } from "./agent-image.ts";
 import { builtinAgent } from "./agents.ts";
 import { createAdminState } from "./admin/context.ts";
 import { prepareRuntimeTokenSources, clearPreparedRuntimeTokenSources, admitPreparedRuntimeTokenSources } from "./admin/admin-core.ts";
-import { credentialSyncIntent, prepareEffectiveRuntimeIntent, runAdminAction } from "./admin/options.ts";
+import { credentialSyncIntent, prepareEffectiveRuntimeIntent, runAdminAction, unattendedCredentialCheckIntent } from "./admin/options.ts";
 import { planDesiredServiceEnable } from "./admin/service-policy.ts";
 import { activationReportLine } from "./control/activation-report.ts";
 import { compileDesiredPolicies } from "./control/compiler.ts";
@@ -27,6 +27,7 @@ import {
   captureQuiescedDesiredPolicyCandidate,
   requireUsableApprovalSelection,
 } from "./control/workflow.ts";
+import { commandExistsArgv } from "./command-exists.ts";
 import { die } from "./errors.ts";
 import { hostStdoutIsTty, hostStreamIsTty, hostTerminalInteractive } from "./terminal-mode.ts";
 import { hostServiceOwnerWarnings, probeHostPortOwner } from "./host-service-port-owner.ts";
@@ -130,8 +131,8 @@ function capture(command: string, args: string[], rawOptions: childProcess.Spawn
 }
 
 function commandExists(command: string, options: childProcess.SpawnSyncOptions = {}): boolean {
-  return childProcess.spawnSync("command", ["-v", command], {
-    shell: true,
+  const [shell, args] = commandExistsArgv(command);
+  return childProcess.spawnSync(shell, args, {
     stdio: "ignore",
     ...options,
   }).status === 0;
@@ -214,6 +215,8 @@ export function buildTokenAutoRefreshSpawnPlan(input: {
    * instead of waiting for the first one to fall due.
    */
   initialSourceTruth?: boolean;
+  /** A headless run's watcher: it reads only sources that never ask (`--unattended`). */
+  unattended?: boolean;
 }): TokenAutoRefreshSpawnPlan {
   const receipts = input.receipts ?? [];
   // Build the stdio array once and derive each channel's fd from its slot, so
@@ -244,9 +247,16 @@ export function buildTokenAutoRefreshSpawnPlan(input: {
       "--watch",
       "--quiet",
       input.initialSourceTruth ? "--initial-source-truth" : "--delay-first-sync",
+      ...(input.unattended ? ["--unattended"] : []),
     ],
     options: {
-      detached: process.platform !== "win32",
+      // An interactive session's watcher keeps the session's controlling
+      // terminal, so its 1Password app reads use the approval the launch got
+      // in that terminal. 1Password ties an approval to the terminal session;
+      // an `op` without one asks again on every read. A headless run's watcher
+      // reads only sources that never ask, so it needs no terminal; in a new
+      // session it does not get the terminal's SIGHUP, which the run survives.
+      detached: input.unattended === true && process.platform !== "win32",
       env,
       stdio,
     },
@@ -276,14 +286,15 @@ function closeTokenAutoRefreshLifetimePipe(child: childProcess.ChildProcess, pla
   try {
     child.stdio[plan.lifetimeFd]?.destroy();
   } catch {
-    // The watcher's PID probe remains as the secondary liveness signal.
+    // The SIGTERM below still stops the watcher, and its parent check sees
+    // the session's exit.
   }
 }
 
-// The watcher only: it ends the providers it started (each leads its own
-// process group) and joins them before it exits. A signal to its whole group
-// would also kill an in-flight Docker client, turning a completed proxy write
-// into an unknown outcome.
+// The watcher only: it ends the providers it started and joins them before it
+// exits. The watcher shares the session's process group, and a signal to an
+// in-flight Docker client would turn a completed proxy write into an unknown
+// outcome.
 function stopTokenAutoRefreshChild(child: childProcess.ChildProcess): void {
   if (child.exitCode !== null || child.signalCode !== null) return;
   child.kill("SIGTERM");
@@ -300,7 +311,7 @@ function writeTokenResolutionReceipts(child: childProcess.ChildProcess, plan: To
 function startTokenAutoRefreshProcess(
   context: RuntimeContext,
   receipts: TokenResolutionReceipt[] = [],
-  options: Readonly<{ initialSourceTruth?: boolean }> = {},
+  options: Readonly<{ initialSourceTruth?: boolean; unattended?: boolean }> = {},
 ): TokenAutoRefreshHandle {
   const stderrFd = openTokenAutoRefreshLog(context);
   const plan = buildTokenAutoRefreshSpawnPlan({
@@ -310,6 +321,7 @@ function startTokenAutoRefreshProcess(
     receipts,
     stderrFd,
     initialSourceTruth: options.initialSourceTruth === true,
+    unattended: options.unattended === true,
   });
   let child: childProcess.ChildProcess;
   try {
@@ -731,6 +743,11 @@ export type HeadlessRuntimeLaunchInput = Readonly<{
 
 export type HeadlessRuntimeHooks<T> = Readonly<{
   /**
+   * Right after the start selects its effective policy generation, before
+   * any Docker work. Returns a nonzero status to refuse the start.
+   */
+  afterControlSelection(): Promise<number>;
+  /**
    * After the runtime is ready and before the launch. Returns a status to
    * refuse the launch, or undefined to go on.
    */
@@ -794,6 +811,7 @@ export async function runHeadlessAgentRuntime<T>(
     verbose: options.verbose,
     launch: true,
     launchHandoff: true,
+    afterControlSelection: hooks.afterControlSelection,
   });
   if (runtime.kind === "failed") return { kind: "refused", status: runtime.status };
   try {
@@ -876,6 +894,9 @@ async function dispatchRuntimeAdmin(intent: RuntimeAdminIntent, context: Runtime
     }
     case "prepare-token-sources":
       prepareRuntimeTokenSources(intent.mode ? { mode: intent.mode } : {});
+      return;
+    case "unattended-credential-check":
+      unattendedCredentialCheckIntent();
       return;
     case "token-sync":
       await credentialSyncIntent({

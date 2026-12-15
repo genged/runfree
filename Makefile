@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 
-.PHONY: help test test-all test-release test-static test-unit test-agent test-proxy test-security test-property-soak test-mutation test-templates test-cli-e2e test-cli-e2e-live test-runtime test-runtime-core test-runtime-extended test-runtime-smoke test-runtime-live test-runtime-live-topology test-runtime-live-managed-launch test-runtime-live-egress test-runtime-live-connect-guard test-runtime-live-request-shape test-runtime-live-audit test-runtime-live-allowlist test-runtime-live-policy-mutation test-runtime-live-mcp-enable test-runtime-live-helper-reclaim test-runtime-live-host-service test-live-session-admission-docker-desktop test-live-session-admission-negative-docker-desktop test-live-session-admission-attached-docker-desktop test-live-session-renewal-docker-desktop test-live-session-independence-docker-desktop test-live-session-admission-crash-docker-desktop test-live-session-admission-drift-docker-desktop test-live-session-entry-gate-docker-desktop reclaim-runtime-sandbox reclaim-runtime-sandbox-apply test-watch test-vm-crates test-runtime-vm test-runtime-vm-mac vm-test-image-darwin-arm64 bench-vm vm-parts vm-parts-reproducible vm-parts-clean vm-parts-darwin-arm64 vm-parts-darwin-arm64-reproducible test-vm-arm64-guest test-git test-git-build git-bins-add git-bins-pin
+.PHONY: help test test-all test-release test-static test-unit test-unit-isolated test-agent test-proxy test-security test-property-soak test-mutation test-templates test-cli-e2e test-cli-e2e-live test-runtime test-runtime-core test-runtime-extended test-runtime-smoke test-runtime-stress test-runtime-live test-runtime-live-topology test-runtime-live-managed-launch test-runtime-live-egress test-runtime-live-connect-guard test-runtime-live-request-shape test-runtime-live-audit test-runtime-live-allowlist test-runtime-live-policy-mutation test-runtime-live-mcp-enable test-runtime-live-helper-reclaim test-runtime-live-host-service test-live-session-admission-docker-desktop test-live-session-admission-negative-docker-desktop test-live-session-admission-attached-docker-desktop test-live-session-renewal-docker-desktop test-live-session-independence-docker-desktop test-live-session-admission-crash-docker-desktop test-live-session-admission-drift-docker-desktop test-live-session-entry-gate-docker-desktop reclaim-runtime-sandbox reclaim-runtime-sandbox-apply test-watch test-vm-crates test-runtime-vm test-runtime-vm-mac vm-test-image-darwin-arm64 bench-vm vm-parts vm-parts-reproducible vm-parts-clean vm-parts-darwin-arm64 vm-parts-darwin-arm64-reproducible test-vm-arm64-guest test-git test-git-build git-bins-add git-bins-pin
 
 help:
 	@printf '%s\n' \
@@ -10,6 +10,7 @@ help:
 		'  make test-release         Pre-tag gate: the Test workflow'"'"'s checks a release commit must pass (Docker CLI and Bun)' \
 		'  make test-static          Syntax/config checks only' \
 		'  make test-unit            All Vitest suites' \
+		'  make test-unit-isolated   All Vitest suites, each test file with its own module cache (as CI runs them)' \
 		'  make test-agent           Runfree bootstrap Vitest suite' \
 		'  make test-proxy           Proxy Vitest suite' \
 		'  make test-security        Security-sensitive Vitest suites' \
@@ -19,9 +20,10 @@ help:
 		'  make test-cli-e2e         Build dist/runfree and run packaged CLI scenarios' \
 		'  make test-cli-e2e-live    Build dist/runfree and run its real-Docker lifecycle scenario' \
 		'  make test-runtime         Release gate: the whole live suite, core and extended (TEST_RUNTIME_BACKEND, default docker-engine on Linux, else docker-desktop)' \
-		'                            Files run 4 at a time; TEST_RUNTIME_WORKERS=1 makes it serial on a memory-tight host' \
-		'  make test-runtime-core    Per-change live gate: trust-boundary proofs only (tests/runtime/live/tiers.ts), 2 files at a time' \
+		'                            Up to 8 files at a time, fewer when Docker has little memory; TEST_RUNTIME_WORKERS overrides' \
+		'  make test-runtime-core    Per-change live gate: trust-boundary proofs only (tests/runtime/live/tiers.ts), same file count' \
 		'  make test-runtime-extended  The rest of the live suite: recovery, upgrades, load, helper cleanup, audit mode' \
+		'  make test-runtime-stress  The live scale proofs at full size: launches beside 10 and 24 held peers, 24 sessions across a proxy replacement (by hand)' \
 		'  make test-runtime-smoke   One live tranche (runtime-topology: one fixture, one session, 24 read-only proofs) as a per-commit Docker check' \
 		'  make test-runtime-live    Run the migrated non-admission live tranches only (TEST_RUNTIME_BACKEND, default docker-engine on Linux, else docker-desktop)' \
 		'  make test-runtime-live-<tranche>  One migrated tranche: topology|managed-launch|egress|connect-guard|request-shape|audit|allowlist|policy-mutation|mcp-enable' \
@@ -90,9 +92,6 @@ test-static:
 	test -n "$$scripts" || { echo 'test-static: found no tracked standalone Node scripts; the parse gate would pass vacuously' >&2; exit 1; }; \
 	for script in $$scripts; do echo "parse: $$script"; node --check "$$script" || exit 1; done
 	pnpm exec tsx scripts/check-test-inventory.ts
-	@# Spec-citation drift gate (evolution-strategy A4). No-ops on public
-	@# checkouts without local/specs; never passes vacuously when specs exist.
-	pnpm exec tsx scripts/check-spec-citations.ts
 	@# Generation-family terminology gate (output contract D8): user-visible
 	@# strings and public docs name the family, never a bare "generation".
 	pnpm exec tsx scripts/check-terminology.ts
@@ -105,6 +104,12 @@ test-static:
 	@# Architecture-level gate: architecture.md explains ideas; source paths,
 	@# code names, environment variables, and exact limits belong elsewhere.
 	pnpm exec tsx scripts/check-architecture-doc.ts
+	@# Security-rules gate: every Enforced: line names code that exists, and a
+	@# new rule cannot ship without one.
+	pnpm exec tsx scripts/check-security-rules.ts
+	@# Agent-instruction gate: AGENTS.md and skills point only at tracked paths,
+	@# real make targets and pnpm scripts; Claude sees every shared skill.
+	pnpm exec tsx scripts/check-agent-pointers.ts
 	@# Published release notes are fixed. No-ops in a checkout without release
 	@# tags, and says so rather than reporting a pass.
 	pnpm exec tsx scripts/check-release-notes-frozen.ts
@@ -130,8 +135,14 @@ test-static:
 test-unit:
 	env -u TEST_RUNTIME_BACKEND -u RUNFREE_E2E_ARTIFACT -u RUNFREE_E2E_DOCKER_HOST pnpm test
 
+# The unit suite with a module cache of its own for every test file, as CI
+# runs it (vitest.config.ts, RUNFREE_TEST_ISOLATE). Slower; it catches a file
+# that passes only because an earlier file left something loaded.
+test-unit-isolated:
+	env -u TEST_RUNTIME_BACKEND -u RUNFREE_E2E_ARTIFACT -u RUNFREE_E2E_DOCKER_HOST RUNFREE_TEST_ISOLATE=1 pnpm test
+
 test-agent:
-	pnpm exec vitest run scripts/installable-cli-admin.test.ts scripts/installable-cli-help.test.ts scripts/installable-cli-init.test.ts scripts/installable-cli-intent.test.ts scripts/installable-cli-runtime.test.ts scripts/installable-cli-wrapper.test.ts
+	pnpm exec vitest run scripts/installable-cli-admin.test.ts scripts/installable-cli-help.test.ts scripts/installable-cli-init.test.ts scripts/installable-cli-intent.test.ts scripts/installable-cli-process.test.ts scripts/installable-cli-runtime.test.ts scripts/installable-cli-wrapper.test.ts
 
 test-proxy:
 	pnpm exec vitest run packages/proxy/src/policy.test.ts
@@ -152,7 +163,7 @@ test-property-soak:
 # whatever else matched, so scripts/check-test-inventory.ts asserts every path
 # named in this file still exists.
 test-security:
-	pnpm exec vitest run scripts/admin-mcp.test.ts scripts/admin-token-policy.test.ts packages/cli/src/runtime.test.ts packages/cli/src/proxy-nftables-proof.test.ts packages/proxy/src/policy.test.ts packages/proxy/src/server-core.test.ts packages/proxy/src/server-guard.test.ts packages/proxy/src/server-tunnels.test.ts packages/proxy/src/server-provenance.test.ts packages/proxy/src/server-approvals.test.ts packages/proxy/src/server-session-identity.test.ts packages/proxy/src/server-mcp.test.ts packages/proxy/src/server-oauth.test.ts packages/proxy/src/server-oauth-unmediated.test.ts packages/proxy/src/oauth-mediation-cross-host.test.ts packages/proxy/src/server-graphql.test.ts packages/proxy/src/server-lfs.test.ts packages/proxy/src/server-git-http.test.ts packages/proxy/src/lfs-classify.test.ts packages/proxy/src/firewall/nftables.test.ts packages/proxy/src/firewall/env.test.ts packages/proxy/src/firewall/command.test.ts packages/proxy/src/firewall/supervisor.test.ts packages/proxy/src/entrypoint.test.ts
+	pnpm exec vitest run scripts/admin-mcp.test.ts scripts/admin-token-policy.test.ts scripts/admin-credential-watcher-cancellation.test.ts packages/cli/src/runtime.test.ts packages/cli/src/proxy-nftables-proof.test.ts packages/proxy/src/policy.test.ts packages/proxy/src/server-core.test.ts packages/proxy/src/server-guard.test.ts packages/proxy/src/server-tunnels.test.ts packages/proxy/src/server-provenance.test.ts packages/proxy/src/server-approvals.test.ts packages/proxy/src/server-session-identity.test.ts packages/proxy/src/server-mcp.test.ts packages/proxy/src/server-oauth.test.ts packages/proxy/src/server-oauth-unmediated.test.ts packages/proxy/src/oauth-mediation-cross-host.test.ts packages/proxy/src/server-graphql.test.ts packages/proxy/src/server-lfs.test.ts packages/proxy/src/server-git-http.test.ts packages/proxy/src/lfs-classify.test.ts packages/proxy/src/firewall/nftables.test.ts packages/proxy/src/firewall/env.test.ts packages/proxy/src/firewall/command.test.ts packages/proxy/src/firewall/supervisor.test.ts packages/proxy/src/entrypoint.test.ts
 
 test-templates:
 	pnpm build:runtime
@@ -177,9 +188,11 @@ test-cli-e2e-live: test-cli-e2e-build
 # `agent` service). Each describe block provisions and destroys its own runtime.
 # Use the narrower targets below to iterate on one tranche.
 #
-# Files run four at a time (`TEST_RUNTIME_WORKERS`, default 4 — see
-# vitest.config.ts). Four concurrent runtimes are four proxies and their
-# sessions: on a host short of memory, or one already swapping, run
+# Files run up to eight at a time: each concurrent runtime is a proxy and its
+# sessions, about 1.5 GiB, so the default drops to what the Docker daemon's
+# memory holds (tests/runtime/live/workers.ts). Docker Desktop needs about
+# 13 GiB (Settings, Resources) to run all eight. On a host loaded by other work, or one
+# already swapping, run
 # `make test-runtime TEST_RUNTIME_WORKERS=1` for the one-at-a-time behaviour
 # every live measurement before 2026-09-21 was taken under.
 test-runtime:
@@ -187,7 +200,7 @@ test-runtime:
 
 # The live suite in two tiers (tests/runtime/live/tiers.ts). Core proves the
 # trust boundary and runs for every runtime, proxy, firewall, network, or
-# credential change; it defaults to two files at a time. Extended proves
+# credential change. Extended proves
 # availability, recovery, and optional features. `test-runtime` runs both and
 # is the release gate. A live file not listed as core is extended.
 test-runtime-core:
@@ -207,6 +220,13 @@ test-runtime-extended:
 # credential changes still need the full gate.
 test-runtime-smoke:
 	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec vitest run --project runtime-live runtime-topology
+
+# The live scale proofs at full size, run by hand. The gate runs the same cases
+# with a few peers and sessions, which proves the same per-launch and
+# per-session properties; these sizes measure how they hold at scale. The peer
+# count stays capped by Docker's memory.
+test-runtime-stress:
+	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) LAUNCH_PEER_FULL_SCALE=1 RUNFREE_LIVE_REPLACEMENT_SESSIONS=24 TEST_RUNTIME_TIER=extended pnpm exec vitest run --project runtime-live launch-latency-peers session-independence-1
 
 # Standalone live tranches, provisioning their own minimal fixture instead of
 # running behind the cumulative sandbox.

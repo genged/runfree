@@ -193,14 +193,8 @@ describe("control-plane topology projection v2", () => {
   // (Docker Desktop shows the new bytes cut to the old size). Proxy policy
   // must arrive through the effective generation directory instead.
   test("binds only directories into the proxy, never a host-replaced policy file", () => {
+    // The exact bind list is pinned by the first test's `mounts` equality.
     const projection = controlPlaneTopologyProjectionV2(plan());
-    const binds = projection.proxy.mounts.filter((mount) => mount.type === "bind");
-    expect(binds.map((mount) => mount.source).sort()).toEqual([
-      "/host/state/control/effective/proxy",
-      "/host/state/proxy-ca/private",
-      "/host/state/proxy-ca/public",
-    ]);
-    expect(binds.some((mount) => mount.target.endsWith(".json"))).toBe(false);
     expect(projection.proxy.environment).not.toHaveProperty("RUNFREE_MCP_OPERATION_POLICY_PATH");
 
     const compose = fs.readFileSync(new URL("../../../agent-runtime/agent/compose.yaml", import.meta.url), "utf8");

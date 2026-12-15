@@ -13,7 +13,10 @@ import {
   tlsHandshakeOverTunnel,
   tmp,
   type ProxyResponse,
+  installProxyServerTestFixture,
 } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 async function absoluteRequest(tlsSocket: tls.TLSSocket, input: {
   host: string;

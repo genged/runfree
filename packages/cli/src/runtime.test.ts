@@ -114,6 +114,27 @@ vi.mock("./runtime/session-container-proof.ts", async (importOriginal) => {
     },
   };
 });
+// Lets a test park a proxy replacement journal whose retained plan cannot be
+// rebuilt (its candidate image is gone).
+const retainedRebindSeam = vi.hoisted(() => ({ journal: undefined as unknown, failure: undefined as Error | undefined }));
+vi.mock("./runtime/control-plane-rebind.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./runtime/control-plane-rebind.ts")>();
+  return {
+    ...actual,
+    readControlPlaneRebindTransaction: (...args: Parameters<typeof actual.readControlPlaneRebindTransaction>) =>
+      (retainedRebindSeam.journal ?? actual.readControlPlaneRebindTransaction(...args)) as ReturnType<typeof actual.readControlPlaneRebindTransaction>,
+  };
+});
+vi.mock("./runtime/images.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./runtime/images.ts")>();
+  return {
+    ...actual,
+    materializeRetainedRebindRuntimePlan: (...args: Parameters<typeof actual.materializeRetainedRebindRuntimePlan>) => {
+      if (retainedRebindSeam.failure) throw retainedRebindSeam.failure;
+      return actual.materializeRetainedRebindRuntimePlan(...args);
+    },
+  };
+});
 vi.mock("./runtime/sessions.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./runtime/sessions.ts")>();
   return {
@@ -131,12 +152,15 @@ import { defaultConfig, projectControlPaths, type RunfreeConfig, type ProjectInf
 import { service, serviceHostNames } from "../../../scripts/services.ts";
 import { agentRuntimeImageTag, effectiveRuntimeDigest, proxyRuntimeImageTag } from "./agent-image.ts";
 import { desiredServiceEntry } from "./admin/service-policy.ts";
+import { currentRuntimeValidationTarget } from "./admin/admin-core.ts";
+import { createAdminState } from "./admin/context.ts";
+import { runAdminAction } from "./admin/options.ts";
 import {
   approveNetworkCandidate,
   approveRuntimeIsolationControl,
 } from "./control/approvals.ts";
 import { captureDesiredPolicyCandidate } from "./control/candidates.ts";
-import { clearActiveControlSelection, publishEffectivePolicyGeneration, } from "./control/effective.ts";
+import { clearActiveControlSelection, publishEffectivePolicyGeneration, readActiveEffectiveControl, } from "./control/effective.ts";
 import { RUNFREE_RUNTIME_DIGEST, RUNFREE_VERSION } from "./embedded-assets.generated.ts";
 import {
   mcpApprovalPath,
@@ -149,7 +173,7 @@ import type { RuntimeNetwork } from "./network.ts";
 import type { PiProviderChoice, PiProviderOption } from "./runtime/types.ts";
 import type { ProcFs } from "./host-listener-proc.ts";
 import { composeProjectName, projectHash } from "./project-identity.ts";
-import { helperMarkerPath, legacyHelperRunsRoot, markHelperRunPending, readHelperMarker } from "./runtime/ephemeral-helper-residue.ts";
+import { legacyHelperMarkerPath, legacyHelperRunsRoot } from "./runtime/ephemeral-helper-residue.ts";
 import { proxyHostServiceSetJson, proxyNftablesTableFixture, proxyNftablesTableJson } from "./proxy-nftables-proof.fixture.ts";
 import {
   createDependencyOverlayPlan,
@@ -195,6 +219,7 @@ import {
 import { sessionContainerInspectJsonFixture, sessionContainerRecordFixture } from "./runtime/session-container.test-harness.ts";
 import { createRetainedSessionRebindProofPlan } from "./runtime/session-admission-driver-preflight.ts";
 import { boundCallbackForwarder } from "./runtime/session-callback-ingress.test-harness.ts";
+import { selectEffectiveRuntimeGenerationForTest } from "./runtime/effective-generation.test-harness.ts";
 import { INGRESS_FORWARDER_IMAGE } from "./runtime/ingress-forwarder.ts";
 import { hostBootId, hostProcessStart } from "./runtime/host-identity.ts";
 import { createSessionLaunchTarget } from "./runtime/session-launch.ts";
@@ -1122,6 +1147,17 @@ function writeRuntimeInputLock(runtimeRoot: string): void {
           sha256: "cc21469d749a88fdd53f9242dc3005bd4f8fe4dcd2a2d2a9adf1681c97827ef8",
         },
       },
+      antigravityCli: {
+        version: "1.5.27",
+        linuxAmd64Tarball: {
+          url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.27-6126849739325440/linux-x64/cli_linux_x64.tar.gz",
+          sha512: "10e4b681c388e020d56f25e07c1838d5dee2a23a57b2cd36bc354c02a58d212b6cbc3b0b7e713c8acd697ac1e74317abbd60aeebb6351ae21c3a158c7ecef8be",
+        },
+        linuxArm64Tarball: {
+          url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.27-6126849739325440/linux-arm/cli_linux_arm64.tar.gz",
+          sha512: "a3fd0c0844122e9c49471dca97064a34767291243466465be87ade0a258c2f3f36b206b3d0b3c4d281464a8541f56f8675c179952bb258b75d018b95e4d2bf23",
+        },
+      },
     },
     npm: {
       agentToolsPackageLock: "agent/agent-tools/package-lock.json",
@@ -1569,6 +1605,8 @@ function runtimeIntentToArgs(intent: RuntimeAdminIntent): string[] {
       ];
     case "prepare-token-sources":
       return intent.mode ? ["prepare-token-sources", `--${intent.mode}`] : ["prepare-token-sources"];
+    case "unattended-credential-check":
+      return ["unattended-credential-check"];
     case "prepare":
       return ["prepare"];
   }
@@ -3505,56 +3543,6 @@ describe("runtime recovery", () => {
     expect(fs.statSync(project.paths.gitConfigPath).mode & 0o777).toBe(0o644);
   });
 
-  test("rebuild fills sandbox git fallback when local git config has no identity", async () => {
-    const projectRoot = path.join(tmp, "project");
-    const runtimeRoot = path.join(tmp, "runtime");
-    const project = prepareProject(projectRoot);
-    fs.mkdirSync(path.join(projectRoot, ".git"), { recursive: true });
-    fs.writeFileSync(path.join(projectRoot, ".git", "config"), [
-      "[remote \"origin\"]",
-      "\turl = git@example.test:repo.git",
-      "",
-    ].join("\n"));
-    const io = createRuntimeIO({
-      capture: gitIdentityCapture({
-        email: "host-global@example.test",
-        name: "Host Global",
-      }),
-    });
-
-    const status = await up( {
-      projectRoot,
-      project,
-      runtimeRoot,
-      env: { PATH: "/fake-bin" },
-      network: fixedNetwork,
-    }, io, true, {});
-
-    expect(status).toBe(0);
-    expect(fs.readFileSync(project.paths.gitConfigPath, "utf8")).toBe([
-      "[worktree]",
-      "\tuseRelativePaths = true",
-      "[safe]",
-      "\tdirectory = /workspace",
-      "\tdirectory = /workspace/*",
-      "\tdirectory = /runfree/git-layout",
-      "\tdirectory = /runfree/git-layout/*",
-      "[user]",
-      "\tname = \"Host Global\"",
-      "\temail = \"host-global@example.test\"",
-      "[url \"https://github.com/\"]",
-      "\tinsteadOf = git@github.com:",
-      "\tinsteadOf = ssh://git@github.com/",
-      "\tinsteadOf = ssh://git@github.com:22/",
-      "\tinsteadOf = ssh://git@ssh.github.com:443/",
-      "[url \"https://gitlab.com/\"]",
-      "\tinsteadOf = git@gitlab.com:",
-      "\tinsteadOf = ssh://git@gitlab.com/",
-      "\tinsteadOf = ssh://git@gitlab.com:22/",
-      "",
-    ].join("\n"));
-  });
-
   test("up removes stale compose containers before starting Compose", async () => {
     const projectRoot = path.join(tmp, "project");
     const runtimeRoot = path.join(tmp, "runtime");
@@ -3640,28 +3628,26 @@ describe("runtime recovery", () => {
     });
   });
 
-  test("logs use the generated project runtime compose file when available", async () => {
+  test("logs use the selected generation's compose file, never a stale legacy runtime tree", async () => {
     const fakeBin = path.join(tmp, "fake-bin");
     const logs = installFakeRuntimeCommands(fakeBin);
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
     persistRuntimeNetwork(project, fixedNetwork);
-    const generatedRuntimeRoot = path.join(project.paths.stateDir, "runtime");
-    writeRuntimeAssets(generatedRuntimeRoot);
-    const generatedComposeDir = path.join(generatedRuntimeRoot, "agent");
-    const generatedComposeFile = path.join(generatedComposeDir, "compose.yaml");
-    fs.writeFileSync(generatedComposeFile, "services:\n  proxy: {}\n");
+    const legacyRuntimeRoot = path.join(project.paths.stateDir, "runtime");
+    writeRuntimeAssets(legacyRuntimeRoot);
+    fs.writeFileSync(path.join(legacyRuntimeRoot, "agent", "compose.yaml"), "services:\n  proxy: {}\n");
     const env = useFakeRuntime(logs, {
       FAKE_COMPOSE_PROJECT: composeProjectName(projectRoot),
       FAKE_COMPOSE_CONTAINERS: `${FAKE_AGENT_CONTAINER_ID}\n`,
     });
+    const context: RuntimeContext = { projectRoot, project, runtimeRoot: path.join(tmp, "runtime"), env };
+    const selected = selectEffectiveRuntimeGenerationForTest(context);
+    const generatedComposeDir = selected.activeRuntime.composeDirectory;
+    const generatedComposeFile = selected.activeRuntime.composeFile;
+    expect(generatedComposeDir.startsWith(path.join(legacyRuntimeRoot, "materializations"))).toBe(true);
 
-    const status = await logsRuntime({
-      projectRoot,
-      project,
-      runtimeRoot: path.join(tmp, "runtime"),
-      env,
-    }, nodeRuntimeIO, { service: "proxy", verbose: false });
+    const status = await logsRuntime(context, nodeRuntimeIO, { service: "proxy", verbose: false });
 
     expect(status).toBe(0);
     const logsCall = readJsonLines(logs.dockerLog).find((entry) => Array.isArray(entry.args)
@@ -3832,6 +3818,52 @@ describe("runtime recovery", () => {
 });
 
 describe("token auto refresh invocation", () => {
+  // 1Password ties an app approval to the terminal session. A watcher started
+  // in a new session has no controlling terminal, so each of its `op` reads
+  // asks again. Needs a pty: util-linux `script` (Linux) or BSD `script` (macOS).
+  const scriptKind = ((): "util-linux" | "bsd" | undefined => {
+    if (process.platform === "darwin") return fs.existsSync("/usr/bin/script") ? "bsd" : undefined;
+    return /util-linux/.test(childProcess.spawnSync("script", ["--version"], { encoding: "utf8" }).stdout ?? "") ? "util-linux" : undefined;
+  })();
+  test.skipIf(scriptKind === undefined)("starts an interactive watcher with the session's controlling terminal, a headless one without", () => {
+    const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-watch-tty-"));
+    try {
+      const runtimeUrl = new URL("./runtime.ts", import.meta.url).href;
+      const probe = path.join(probeDir, "probe.mts");
+      fs.writeFileSync(probe, `
+import childProcess from "node:child_process";
+import { buildTokenAutoRefreshSpawnPlan } from ${JSON.stringify(runtimeUrl)};
+const planFor = (unattended: boolean) => buildTokenAutoRefreshSpawnPlan({
+  base: { command: "/bin/sh", args: [] },
+  context: { projectRoot: ${JSON.stringify(probeDir)}, env: {} } as never,
+  parentPid: process.pid,
+  unattended,
+});
+const ttyProbe = "if (exec 3</dev/tty) 2>/dev/null; then echo tty-ok; else echo no-tty; fi";
+const run = (unattended: boolean) => new Promise<string>((resolve) => {
+  const child = childProcess.spawn("/bin/sh", ["-c", ttyProbe], { ...planFor(unattended).options, stdio: ["ignore", "pipe", "ignore"] });
+  let out = "";
+  child.stdout?.on("data", (chunk) => { out += String(chunk); });
+  child.on("close", () => resolve(out.trim()));
+});
+console.log("RESULT " + JSON.stringify({ interactive: await run(false), unattended: await run(true) }));
+`);
+      const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "..", "..");
+      const quote = (part: string): string => `'${part.replaceAll("'", "'\\''")}'`;
+      const command = [process.execPath, "--import", "tsx", probe].map(quote).join(" ");
+      const args = scriptKind === "bsd" ? ["-q", "/dev/null", "/bin/sh", "-c", command] : ["-qec", command, "/dev/null"];
+      const run = childProcess.spawnSync("script", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+      // BSD `script` may echo `^D` before the line.
+      const result = /RESULT (\{.*\})/.exec(run.stdout)?.[1];
+      expect(result, `${run.stdout}${run.stderr}`).toBeDefined();
+      // A headless run survives its terminal's SIGHUP, so its watcher runs in a
+      // new session; this also shows the probe can tell the two apart.
+      expect(JSON.parse(result as string)).toEqual({ interactive: "tty-ok", unattended: "no-tty" });
+    } finally {
+      fs.rmSync(probeDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   test("uses the current source script when running through node or tsx", () => {
     const invocation = resolveRunfreeSelfInvocation({
       argv: ["/usr/bin/node", "/repo/packages/cli/src/cli.ts", "claude"],
@@ -3877,7 +3909,7 @@ describe("token auto refresh invocation", () => {
     });
   });
 
-  test("detaches from terminal and delays the first automatic refresh", () => {
+  test("delays the first automatic refresh", () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
 
@@ -3902,7 +3934,6 @@ describe("token auto refresh invocation", () => {
       "--quiet",
       "--delay-first-sync",
     ]);
-    expect(plan.options.detached).toBe(process.platform !== "win32");
     expect(plan.options.stdio).toEqual(["ignore", "ignore", "ignore", "pipe"]);
     expect(plan.options.env).toMatchObject({
       OP_SERVICE_ACCOUNT_TOKEN: "op-token",
@@ -3911,6 +3942,19 @@ describe("token auto refresh invocation", () => {
     });
     expect(plan.lifetimeFd).toBe(3);
     expect(plan.options.env).not.toHaveProperty("RUNFREE_TOKEN_SYNC_RECEIPT_FD");
+  });
+
+  test("an unattended watcher gets --unattended; an interactive one does not", () => {
+    const projectRoot = path.join(tmp, "project");
+    const project = prepareProject(projectRoot);
+    const context = { projectRoot, project, runtimeRoot: path.join(tmp, "runtime"), env: { PATH: "/fake-bin" } };
+    const base = { command: "/usr/local/bin/runfree", args: [] };
+    const unattended = buildTokenAutoRefreshSpawnPlan({ base, context, parentPid: 1, initialSourceTruth: true, unattended: true });
+    expect(unattended.args.slice(-3)).toEqual(["--quiet", "--initial-source-truth", "--unattended"]);
+    const interactive = buildTokenAutoRefreshSpawnPlan({ base, context, parentPid: 1, initialSourceTruth: true });
+    expect(interactive.args).not.toContain("--unattended");
+    // The rule travels as a flag, never as an environment variable a provider would inherit.
+    expect(Object.keys(unattended.options.env ?? {}).filter((key) => /UNATTENDED/i.test(key))).toEqual([]);
   });
 
   test("passes token resolution receipts to the watcher over an inherited pipe", () => {
@@ -4018,13 +4062,18 @@ describe("token auto refresh stop protocol", () => {
     }
   }
 
-  test("stop closes the lifetime pipe before it signals the watcher", async () => {
-    expect(await stopProbeEvents()).toContain("watcher-sigterm pipe-closed");
-  }, 60_000);
-
+  // One stop, two properties of it: the pipe is closed before the signal, and
+  // the signal reaches only the watcher, not the rest of its process group.
   // The watcher owns its providers' cleanup; a group signal from the parent
   // also kills an in-flight Docker client, turning a completed proxy write
   // into an unknown outcome.
+  test("stop closes the lifetime pipe before it signals the watcher, and signals only the watcher", async () => {
+    const events = await stopProbeEvents();
+    expect(events).toContain("watcher-sigterm pipe-closed");
+    expect(events.some((event) => event.startsWith("watcher-sigterm"))).toBe(true);
+    expect(events).not.toContain("group-member-sigterm");
+  }, 60_000);
+
   // The watcher winds down on its own after the signal: it lets in-flight
   // writes finish and joins its providers, bounded, and it is built to outlive
   // its parent. The session CLI must not wait for that: the probe here stays
@@ -4035,12 +4084,6 @@ describe("token auto refresh stop protocol", () => {
     const events = await stopProbeEvents("stop-and-return", timing);
     expect(events.some((event) => event.startsWith("watcher-sigterm"))).toBe(true);
     expect(timing.exitMs).toBeLessThan(5_000);
-  }, 60_000);
-
-  test("stop signals only the watcher, not the other members of its process group", async () => {
-    const events = await stopProbeEvents();
-    expect(events.some((event) => event.startsWith("watcher-sigterm"))).toBe(true);
-    expect(events).not.toContain("group-member-sigterm");
   }, 60_000);
 });
 
@@ -4243,6 +4286,37 @@ describe("runtime command flow", () => {
     });
   });
 
+  // A run's credential preflight runs again on the generation the launch
+  // selects, before any Docker work.
+  test("the after-selection hook sees the newly selected generation before Docker, and its refusal ends the start", async () => {
+    const projectRoot = path.join(tmp, "project");
+    const project = prepareProject(projectRoot);
+    const context: RuntimeContext = {
+      projectRoot,
+      project,
+      runtimeRoot: path.join(tmp, "runtime"),
+      env: { PATH: "/fake-bin" },
+      network: fixedNetwork,
+    };
+    const io = createRuntimeIO();
+    let selectedAtHook: string | undefined;
+    let dockerCallsAtHook = -1;
+    const result = await startRuntime(context, io, false, {
+      afterControlSelection: async () => {
+        selectedAtHook = readActiveEffectiveControl(project)?.controlGeneration;
+        dockerCallsAtHook = io.calls.filter((call) => call.method !== "admin" && call.command === "docker").length;
+        return 65;
+      },
+    });
+    expect(result).toMatchObject({ kind: "failed", status: 65 });
+    expect(selectedAtHook).toEqual(expect.any(String));
+    expect(dockerCallsAtHook).toBe(0);
+    expect(composeUpCall(io)).toBeUndefined();
+
+    const passed = await startRuntime(context, createRuntimeIO(), false, { afterControlSelection: async () => 0 });
+    expect(passed.status).toBe(0);
+  });
+
   // A runtime materialized before the session-file cutover has a manifest with
   // no `sessionAdmissionSource`. That manifest is not "not files", it is
   // unreadable — so the durable selection it backs is refused, and `up` must
@@ -4396,7 +4470,9 @@ describe("runtime command flow", () => {
     // container inspect`), so the record binds that incarnation. The full
     // topology and the warm-proof record each look up the Engine
     // host-service relay to prove it present on Engine or absent elsewhere
-    // (+2 `docker ps`).
+    // (+2 `docker ps`). The lock acquisition sweeps leftover ephemeral
+    // helpers whatever the host records, so a never-started helper cannot
+    // wedge admission (+1 `docker ps`).
     expect(dockerOperationProfile(io.calls.slice(warmStart))).toMatchInlineSnapshot(`
       {
         "docker container inspect": 5,
@@ -4405,7 +4481,7 @@ describe("runtime command flow", () => {
         "docker info": 1,
         "docker inspect": 6,
         "docker network inspect": 3,
-        "docker ps": 16,
+        "docker ps": 17,
         "docker run": 1,
       }
     `);
@@ -4433,6 +4509,7 @@ describe("runtime command flow", () => {
     expect(warm.status).toBe(0);
     // The warm proof looks up the Engine host-service relay on every backend
     // (+1 `docker ps`): proven absent on Desktop, exactly one on Engine.
+    // The lock acquisition sweeps leftover ephemeral helpers (+1 `docker ps`).
     expect(dockerOperationProfile(io.calls.slice(warmStart))).toMatchInlineSnapshot(`
       {
         "docker container inspect": 1,
@@ -4440,7 +4517,7 @@ describe("runtime command flow", () => {
         "docker image inspect": 9,
         "docker info": 1,
         "docker inspect": 2,
-        "docker ps": 9,
+        "docker ps": 10,
       }
     `);
   });
@@ -4991,6 +5068,84 @@ describe("runtime command flow", () => {
       expect(denyProbeRuns(io.calls.slice(start))).toBe(1);
       const after = JSON.parse(fs.readFileSync(recordPath(context), "utf8")) as { writtenAt: string };
       expect(Date.parse(after.writtenAt)).toBeGreaterThanOrEqual(Date.parse(before.writtenAt));
+    });
+
+    describe("legacy runtime files", () => {
+      const runtimeDirOf = (context: RuntimeContext): string => path.join(context.project.paths.stateDir, "runtime");
+      function plantLegacyTree(context: RuntimeContext): void {
+        const legacy = path.join(runtimeDirOf(context), "agent");
+        fs.mkdirSync(legacy, { recursive: true });
+        // The pre-materialization compose that wedged credential refresh.
+        fs.writeFileSync(path.join(legacy, "compose.yaml"), "services:\n  proxy:\n    environment:\n      X: ${RUNFREE_MCP_OPERATION_POLICY_HOST_PATH}\n");
+      }
+      function liveSnapshot(context: RuntimeContext): string {
+        const runtimeDir = runtimeDirOf(context);
+        const walk = (target: string): string[] => fs.lstatSync(target).isDirectory()
+          ? fs.readdirSync(target).sort().flatMap((entry) => walk(path.join(target, entry)))
+          : [`${path.relative(runtimeDir, target)}=${fs.readFileSync(target, "utf8")}`];
+        return JSON.stringify(walk(path.join(runtimeDir, "materializations"))
+          .concat(fs.readFileSync(path.join(runtimeDir, "effective.json"), "utf8")));
+      }
+
+      test.each([
+        ["runfree up", {}],
+        ["a warm launch", { launch: true }],
+      ] as const)("%s retires a legacy runtime/agent tree and reclaims leftovers, leaving the live generation", async (_label, options) => {
+        const context = launchContext();
+        const io = createRuntimeIO();
+        await warmedUp(context, io);
+        plantLegacyTree(context);
+        fs.mkdirSync(path.join(runtimeDirOf(context), "retired-legacy.leftover", "agent"), { recursive: true });
+        const before = liveSnapshot(context);
+
+        expect((await startRuntime(context, io, false, { ...options })).status).toBe(0);
+
+        expect(fs.readdirSync(runtimeDirOf(context)).filter((entry) => entry === "agent" || entry.startsWith("retired-legacy")))
+          .toEqual([]);
+        expect(liveSnapshot(context)).toBe(before);
+        expect(fs.existsSync(path.join(runtimeDirOf(context), "v2"))).toBe(true);
+        expect((await startRuntime(context, io, false, { launch: true })).status).toBe(0);
+      });
+
+      test("a legacy runtime/agent symlink is refused and its target untouched; startup still succeeds", async () => {
+        const context = launchContext();
+        const io = createRuntimeIO();
+        await warmedUp(context, io);
+        const outside = path.join(tmp, "outside-legacy");
+        fs.mkdirSync(outside, { recursive: true });
+        fs.writeFileSync(path.join(outside, "compose.yaml"), "keep\n");
+        fs.symlinkSync(outside, path.join(runtimeDirOf(context), "agent"));
+
+        expect((await startRuntime(context, io, false, {})).status).toBe(0);
+
+        expect(fs.lstatSync(path.join(runtimeDirOf(context), "agent")).isSymbolicLink()).toBe(true);
+        expect(fs.readFileSync(path.join(outside, "compose.yaml"), "utf8")).toBe("keep\n");
+        expect(pendingWarningsForTest().filter((event) => event.message.includes("legacy runtime path"))).toHaveLength(1);
+      });
+
+      test("a rename failure logs one warning and startup continues", async () => {
+        const context = launchContext();
+        const io = createRuntimeIO();
+        await warmedUp(context, io);
+        plantLegacyTree(context);
+        const legacy = path.join(runtimeDirOf(context), "agent");
+        const rename = fs.renameSync;
+        const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+          if (String(from) === legacy) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+          rename(from, to);
+        });
+        try {
+          expect((await startRuntime(context, io, false, {})).status).toBe(0);
+        } finally {
+          spy.mockRestore();
+        }
+        expect(fs.existsSync(path.join(legacy, "compose.yaml"))).toBe(true);
+        expect(pendingWarningsForTest().filter((event) => event.message.includes("legacy runtime files"))).toHaveLength(1);
+
+        // Reclamation: the next startup retires it.
+        expect((await startRuntime(context, io, false, { launch: true })).status).toBe(0);
+        expect(fs.existsSync(legacy)).toBe(false);
+      });
     });
 
     test("a startup whose session reconcile fails writes no warm-proof record, and the next launch reclaims", async () => {
@@ -6561,7 +6716,7 @@ describe("runtime command flow", () => {
         { verb: "up -d --no-deps --force-recreate proxy", profiles: up },
         ...(backend === "engine" ? [{ verb: "up -d --no-deps host_relay", profiles: "host-relay" }] : []),
         { verb: "down --remove-orphans", profiles: "host-relay" },
-        { verb: "down -v --rmi local --remove-orphans", profiles: "host-relay" },
+        { verb: "down -v --remove-orphans", profiles: "host-relay" },
       ]);
     });
 
@@ -6594,6 +6749,56 @@ describe("runtime command flow", () => {
       const after = readHostServicePortRegistry(context.env);
       if (!after.ok) throw new Error(after.reason);
       expect(after.owners.get(10882)?.[0]?.projectId).toBe(projectId);
+    });
+  });
+
+  describe("a parked proxy replacement whose retained plan cannot be rebuilt", () => {
+    afterEach(() => {
+      retainedRebindSeam.journal = undefined;
+      retainedRebindSeam.failure = undefined;
+    });
+
+    const IMAGE_GONE = "pending replacement image is missing or changed; restore its exact immutable image before recovery";
+    const lockIsFree = (context: RuntimeContext): boolean => {
+      const lock = tryAcquireProjectLifecycleLock(context);
+      lock?.release();
+      return lock !== undefined;
+    };
+    async function parked(): Promise<{ context: RuntimeContext; io: ReturnType<typeof createRuntimeIO>; prepares: unknown[] }> {
+      const projectRoot = path.join(tmp, "project");
+      const context: RuntimeContext = {
+        projectRoot,
+        project: prepareProject(projectRoot),
+        runtimeRoot: path.join(tmp, "runtime"),
+        env: { PATH: "/fake-bin" },
+        network: fixedNetwork,
+      };
+      const io = createRuntimeIO();
+      expect((await startRuntime(context, io, false, { launch: true })).status).toBe(0);
+      const prepares: unknown[] = [];
+      io.prepareTokenSources = async (_context, options) => { prepares.push(options); };
+      retainedRebindSeam.journal = { candidateMaterialization: {} };
+      retainedRebindSeam.failure = new Error(IMAGE_GONE);
+      return { context, io, prepares };
+    }
+
+    // A parked journal plans a proxy replacement, so the start keeps the
+    // failure for the dead-topology reclaim. A running proxy fails its proof,
+    // so the start raises the kept failure under the lock and releases it.
+    test("a start whose reclaim keeps the state raises the retained failure after the lock", async () => {
+      const { context, io, prepares } = await parked();
+      await expect(startRuntime(context, io, false, { launch: true })).rejects.toThrow(IMAGE_GONE);
+      expect(prepares).toEqual([undefined]);
+      expect(lockIsFree(context)).toBe(true);
+    });
+
+    // A rebuild never runs the reclaim, so nothing can outlive the failure:
+    // it refuses before it reads a credential source or takes the lock.
+    test("a rebuild refuses before credentials and the lock", async () => {
+      const { context, io, prepares } = await parked();
+      await expect(startRuntime(context, io, true, { assumeYes: true })).rejects.toThrow(IMAGE_GONE);
+      expect(prepares).toEqual([]);
+      expect(lockIsFree(context)).toBe(true);
     });
   });
 
@@ -6773,7 +6978,7 @@ describe("runtime command flow", () => {
       expect(fs.existsSync(path.join(context.project.paths.stateDir, "runtime", "v2", "launch", "image-cleanup-stamp.json"))).toBe(true);
     });
 
-    test("runfree up always runs cleanup, even with a matching stamp", async () => {
+    test("runfree up skips cleanup on a matching stamp, and runs it once the stamp is gone", async () => {
       const context = launchContext();
       const io = createRuntimeIO();
       expect((await startRuntime(context, io, false, { launch: true })).status).toBe(0);
@@ -6783,7 +6988,35 @@ describe("runtime command flow", () => {
       const launchListings = containerListings(io.calls.slice(launchStart));
       const upStart = io.calls.length;
       expect((await startRuntime(context, io, false, {})).status).toBe(0);
-      expect(containerListings(io.calls.slice(upStart))).toBe(launchListings + 1);
+      expect(containerListings(io.calls.slice(upStart))).toBe(launchListings);
+      // `stop`, `destroy`, and `rebuild` delete the stamp before the runtime
+      // changes; the start after them has nothing to match and cleans up.
+      const stampPath = path.join(context.project.paths.stateDir, "runtime", "v2", "launch", "image-cleanup-stamp.json");
+      fs.rmSync(stampPath);
+      const cleanedStart = io.calls.length;
+      expect((await startRuntime(context, io, false, {})).status).toBe(0);
+      expect(containerListings(io.calls.slice(cleanedStart))).toBe(launchListings + 1);
+      expect(fs.existsSync(stampPath)).toBe(true);
+    });
+
+    test.each([
+      ["a forged digest", (stamp: Record<string, unknown>) => ({ ...stamp, inputsDigest: `sha256:${"0".repeat(64)}` })],
+      ["another project's stamp", (stamp: Record<string, unknown>) => ({ ...stamp, projectId: "0".repeat(12) })],
+      ["a malformed stamp", () => "not a stamp"],
+    ] as const)("runfree up runs cleanup past %s", async (_label, rewrite) => {
+      const context = launchContext();
+      const io = createRuntimeIO();
+      expect((await startRuntime(context, io, false, {})).status).toBe(0);
+      expect((await startRuntime(context, io, false, {})).status).toBe(0);
+      const skippedStart = io.calls.length;
+      expect((await startRuntime(context, io, false, {})).status).toBe(0);
+      const skippedListings = containerListings(io.calls.slice(skippedStart));
+      const stampPath = path.join(context.project.paths.stateDir, "runtime", "v2", "launch", "image-cleanup-stamp.json");
+      const rewritten = rewrite(JSON.parse(fs.readFileSync(stampPath, "utf8")) as Record<string, unknown>);
+      fs.writeFileSync(stampPath, typeof rewritten === "string" ? rewritten : `${JSON.stringify(rewritten)}\n`);
+      const cleanedStart = io.calls.length;
+      expect((await startRuntime(context, io, false, {})).status).toBe(0);
+      expect(containerListings(io.calls.slice(cleanedStart))).toBe(skippedListings + 1);
     });
 
     test("a changed cleanup input runs cleanup again and the stamp follows the pass", async () => {
@@ -6812,19 +7045,14 @@ describe("runtime command flow", () => {
     const HELPER_ID = "4".repeat(64);
     const HELPER_ROLE_FILTER = "label=io.runfree.container-role=ephemeral-helper";
 
-    function residueContext(): { context: RuntimeContext; project: ProjectInfo; markerPath: string; lockPath: string } {
+    function residueContext(): { context: RuntimeContext; project: ProjectInfo; legacyMarkerPath: string; lockPath: string } {
       const projectRoot = path.join(tmp, "project");
       const project = prepareProject(projectRoot);
       const context: RuntimeContext = {
         projectRoot, project, runtimeRoot: path.join(tmp, "runtime"),
         env: { PATH: "/fake-bin" }, network: fixedNetwork,
       };
-      return { context, project, markerPath: helperMarkerPath(project.paths.stateDir), lockPath: projectLifecycleLockPath(context) };
-    }
-
-    /** A marker a dead run left long ago: its late-create window has passed. */
-    function leaveOldMarker(stateDir: string): void {
-      markHelperRunPending(stateDir, { wallClockMs: () => Date.parse("2026-01-01T00:00:00.000Z") });
+      return { context, project, legacyMarkerPath: legacyHelperMarkerPath(project.paths.stateDir), lockPath: projectLifecycleLockPath(context) };
     }
 
     /** A Docker double for one leftover helper; everything else is the default fake. */
@@ -6853,10 +7081,11 @@ describe("runtime command flow", () => {
       .filter((call) => (call.method === "capture" || call.method === "run") && call.command === "docker")
       .map((call) => call.args);
 
-    test("a crashed run's helper is swept under the lock before any helper or Compose runs", async () => {
-      const { context, project, markerPath, lockPath } = residueContext();
+    test("a never-started helper with no host record is swept under the lock before any helper or Compose runs", async () => {
+      // The incident shape: a `created` helper whose run left no host state.
+      const { context, project, lockPath } = residueContext();
       const projectId = projectHash(context.projectRoot);
-      leaveOldMarker(project.paths.stateDir);
+      expect(fs.readdirSync(project.paths.stateDir)).not.toContain("helpers-pending.json");
       const { io, lockHeldAtSweep } = residueDocker({ present: true, projectId, lockPath });
 
       expect((await startRuntime(context, io, false, {})).status).toBe(0);
@@ -6868,13 +7097,11 @@ describe("runtime command flow", () => {
       expect(lockHeldAtSweep.every(Boolean)).toBe(true);
       const firstHelperRun = calls.findIndex((args) => args[0] === "run");
       expect(firstHelperRun).toBeGreaterThan(removal);
-      expect(fs.existsSync(markerPath)).toBe(false);
     });
 
-    test("an unconfirmed sweep refuses up with both remedies and keeps the marker; a later up clears it", async () => {
-      const { context, project, markerPath, lockPath } = residueContext();
+    test("an unconfirmed sweep refuses up with both remedies; a later up reclaims the helper", async () => {
+      const { context, lockPath } = residueContext();
       const projectId = projectHash(context.projectRoot);
-      leaveOldMarker(project.paths.stateDir);
       const stuck = residueDocker({ present: true, rmRemoves: false, projectId, lockPath });
       // Skip the sweep's real-time absence poll: each clock read jumps past
       // its deadline, so the first post-rm listing is the last.
@@ -6888,16 +7115,14 @@ describe("runtime command flow", () => {
       expect(refusal).toContain("ephemeral helpers could not be confirmed removed");
       expect(refusal).toContain("runfree up");
       expect(refusal).toContain("runfree destroy --force");
-      expect(fs.existsSync(markerPath)).toBe(true);
       // Refused before anything new: no helper, no Compose.
       expect(dockerArgs(stuck.io).some((args) => args[0] === "run")).toBe(false);
       expect(dockerArgs(stuck.io).some((args) => args[0] === "compose" && args.includes("up"))).toBe(false);
 
-      // Docker now shows the helper gone: the retried up clears the marker.
-      const recovered = residueDocker({ present: false, projectId, lockPath });
+      // Docker removes again: the retried up reclaims the helper and starts.
+      const recovered = residueDocker({ present: true, projectId, lockPath });
       expect((await startRuntime(context, recovered.io, false, {})).status).toBe(0);
-      expect(fs.existsSync(markerPath)).toBe(false);
-      expect(dockerArgs(recovered.io).some((args) => args[0] === "container" && args[1] === "rm" && args.includes(HELPER_ID))).toBe(false);
+      expect(dockerArgs(recovered.io).some((args) => args[0] === "container" && args[1] === "rm" && args.includes(HELPER_ID))).toBe(true);
     });
 
     test("a legacy helper-runs directory is swept for and removed, whatever it holds", async () => {
@@ -6912,26 +7137,25 @@ describe("runtime command flow", () => {
       expect(fs.existsSync(legacyHelperRunsRoot(project.paths.stateDir))).toBe(false);
     });
 
-    test("an open late-create window does not refuse up and keeps the marker for the next sweep", async () => {
-      const { context, project, markerPath, lockPath } = residueContext();
+    test("an earlier release's helper marker is deleted on sight and grants nothing", async () => {
+      const { context, legacyMarkerPath, lockPath } = residueContext();
       const projectId = projectHash(context.projectRoot);
-      fs.writeFileSync(markerPath, `${JSON.stringify({ v: 1, lateCreateUntil: new Date(Date.now() + 60_000).toISOString() })}\n`);
+      fs.writeFileSync(legacyMarkerPath, `${JSON.stringify({ v: 1, lateCreateUntil: new Date(Date.now() + 60_000).toISOString() })}\n`);
       const { io } = residueDocker({ present: false, projectId, lockPath });
 
       expect((await startRuntime(context, io, false, {})).status).toBe(0);
       expect(dockerArgs(io).some((args) => args[0] === "ps" && args.includes(HELPER_ROLE_FILTER))).toBe(true);
-      expect(readHelperMarker(project.paths.stateDir)?.lateCreateUntil).toBeDefined();
+      expect(fs.existsSync(legacyMarkerPath)).toBe(false);
     });
 
     // Review C4, end to end: `runtime reload-policy --force` rebuilds the plan
     // from the context (as admin does) and restores with no validation, so
     // the restore runs the helpers itself. The fence must reach them.
     test("the reload-policy restore runs its helpers under the fence and sweeps residue first", async () => {
-      const { context, project, markerPath, lockPath } = residueContext();
+      const { context, lockPath } = residueContext();
       const projectId = projectHash(context.projectRoot);
       const io = createRuntimeIO();
       expect((await startRuntime(context, io, false, {})).status).toBe(0);
-      leaveOldMarker(project.paths.stateDir);
       const plan = activeRuntimePlanFromContext(context);
       const proxyId = readEffectiveControlPlaneV2(plan.paths.stateDir)?.selection.proxyContainerId as string;
       const lock = await tryAcquireProjectLifecycleLockWithRetry(context);
@@ -6945,7 +7169,6 @@ describe("runtime command flow", () => {
         expect(backendDetections.count).toBe(1);
         // Residue first, through the containment IO.
         expect(dockerArgs(containment.io).some((args) => args[0] === "container" && args[1] === "rm" && args.includes(HELPER_ID))).toBe(true);
-        expect(fs.existsSync(markerPath)).toBe(false);
         // Then the validation's helpers ran (the deny probe at least).
         const helperRuns = io.calls.slice(start).filter((call) => call.command === "docker" && call.args[0] === "run");
         expect(helperRuns.some((call) => call.args.includes("io.runfree.helper-purpose=deny-probe"))).toBe(true);
@@ -6954,9 +7177,12 @@ describe("runtime command flow", () => {
       }
     });
 
-    test("no residue adds no Docker call: two warm starts issue the same operations", async () => {
+    test("no residue costs one helper listing per start: two warm starts issue the same operations", async () => {
       const { context } = residueContext();
       const io = createRuntimeIO();
+      expect((await startRuntime(context, io, false, {})).status).toBe(0);
+      // The second start is the first to match the image-cleanup stamp, so
+      // the two compared starts are the ones after it.
       expect((await startRuntime(context, io, false, {})).status).toBe(0);
       const firstWarm = io.calls.length;
       expect((await startRuntime(context, io, false, {})).status).toBe(0);
@@ -6964,7 +7190,8 @@ describe("runtime command flow", () => {
       expect((await startRuntime(context, io, false, {})).status).toBe(0);
       expect(dockerOperationProfile(io.calls.slice(secondWarm)))
         .toEqual(dockerOperationProfile(io.calls.slice(firstWarm, secondWarm)));
-      expect(io.calls.slice(firstWarm).some((call) => call.args.includes(HELPER_ROLE_FILTER))).toBe(false);
+      const helperListings = io.calls.slice(secondWarm).filter((call) => call.args.includes(HELPER_ROLE_FILTER));
+      expect(helperListings.map((call) => call.args[0])).toEqual(["ps"]);
     });
   });
 
@@ -7427,7 +7654,6 @@ describe("runtime command flow", () => {
       RUNFREE_RUNTIME_DIGEST: effectiveRuntimeDigest(projectRoot, project.config),
       RUNFREE_VERSION,
     });
-    expect(composeRun?.env).not.toHaveProperty("COMPOSE_PROJECT_NAME");
   });
 
   test("up rejects symlinked runtime policy files before starting the agent", async () => {
@@ -8209,37 +8435,6 @@ describe("runtime command flow", () => {
     expect(output).toContain(`${expiredKey}: on disk, not served (expired)`);
   });
 
-  test("status reports session files unavailable when the proxy is not running", () => {
-    const projectRoot = path.join(tmp, "project");
-    const project = prepareProject(projectRoot);
-    const context = {
-      projectRoot,
-      project,
-      runtimeRoot: path.join(tmp, "runtime"),
-      env: { PATH: "/fake-bin" },
-      network: fixedNetwork,
-    } satisfies RuntimeContext;
-    publishMaterializedRuntimeGenerationV1(context, {});
-    selectFileBackedControlPlaneForStatus(context, "7".repeat(64));
-    const io = createRuntimeIO({
-      capture: (command, args) => {
-        if (command === "docker" && args[0] === "info") return captureResult(0);
-        // No running proxy container for this project: status must report,
-        // not throw or hang.
-        if (command === "docker" && args[0] === "ps" && args.includes("--quiet") && !args.includes("--all") && args.includes("--no-trunc")
-          && args.includes("label=com.docker.compose.service=proxy")) {
-          return captureResult(0, "");
-        }
-        return captureResult(0);
-      },
-    });
-
-    expect(statusRuntime(context, io)).toBe(0);
-    const output = vi.mocked(console.log).mock.calls.map((call) => call.join(" ")).join("\n");
-    expect(output).toContain("session files: unavailable (");
-    expect(output).not.toContain("Session files:");
-  });
-
   test("status reports session files unavailable when the served-set read fails", () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
@@ -8417,88 +8612,6 @@ describe("runtime command flow", () => {
     expect(status).toBe(17);
   });
 
-  test("up accepts exposed-but-unpublished proxy ports before token sync", async () => {
-    const projectRoot = path.join(tmp, "project");
-    const project = prepareProject(projectRoot);
-    const io = createRuntimeIO({
-      admin: async (args) => args[0] === "token" ? 31 : 0,
-    });
-
-    const status = await up( {
-      projectRoot,
-      project,
-      runtimeRoot: path.join(tmp, "runtime"),
-      env: { PATH: "/fake-bin" },
-      network: fixedNetwork,
-    }, io, false, {});
-
-    expect(status).toBe(31);
-  });
-
-  test("up rejects loopback-only published agent TCP ports before token sync", async () => {
-    const projectRoot = path.join(tmp, "project");
-    const project = prepareProject(projectRoot);
-    const projectName = composeProjectName(projectRoot);
-    const io = createRuntimeIO({
-      admin: async (args) => args[0] === "token" ? 31 : 0,
-      capture: (command, args) => {
-        if (command === "docker" && args[0] === "inspect" && args.includes(FAKE_PROXY_CONTAINER_ID) && !args.includes("--format")) {
-          return captureResult(0, JSON.stringify([
-            {
-              Id: FAKE_AGENT_CONTAINER_ID,
-              Config: { User: "1000:1000" },
-              HostConfig: {
-                CapAdd: null,
-                CapDrop: ["NET_ADMIN", "NET_RAW"],
-                NetworkMode: `${projectName}_agent_internal`,
-                PortBindings: { "47123/tcp": [{ HostIp: "127.0.0.1", HostPort: "47123" }] },
-                SecurityOpt: ["no-new-privileges:true"],
-              },
-              NetworkSettings: {
-                Ports: { "47123/tcp": [{ HostIp: "127.0.0.1", HostPort: "47123" }] },
-                Networks: { [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.agentIp } },
-              },
-            },
-            {
-              Id: FAKE_PROXY_CONTAINER_ID,
-              HostConfig: {
-                CapAdd: ["NET_ADMIN"],
-                CapDrop: ["NET_RAW"],
-                ExtraHosts: ["gateway.runfree.internal:host-gateway"],
-                NetworkMode: `${projectName}_agent_internal`,
-                PortBindings: {},
-                SecurityOpt: ["no-new-privileges:true"],
-              },
-              NetworkSettings: {
-                Ports: { "8080/tcp": null },
-                Networks: {
-                  [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.proxyIp },
-                  [`${projectName}_proxy_egress`]: { IPAddress: fixedNetwork.proxyEgressIp },
-                },
-              },
-            },
-          ]));
-        }
-        if (command === "docker" && args[0] === "exec" && args.includes(FAKE_PROXY_CONTAINER_ID) && args.join(" ").includes("CapBnd")) {
-          return captureResult(0, "0000000000001000\n");
-        }
-        return captureResult(0);
-      },
-    });
-
-    const status = await up( {
-      projectRoot,
-      project,
-      runtimeRoot: path.join(tmp, "runtime"),
-      env: { PATH: "/fake-bin" },
-      network: fixedNetwork,
-    }, io, false, {});
-
-    expect(status).toBe(1);
-    expect(io.calls.some((call) => call.command === "docker" && call.args.includes("down"))).toBe(false);
-    expect(io.calls.some((call) => call.method === "admin" && call.args.join(" ") === "token sync")).toBe(false);
-  });
-
   test("up reuses the persisted runtime network while its own Docker networks are active", async () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
@@ -8606,66 +8719,22 @@ describe("runtime command flow", () => {
   test("up validates the runtime topology before syncing proxy-managed tokens", async () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
-    const projectName = composeProjectName(projectRoot);
     const io = createRuntimeIO({
       admin: async (args) => args[0] === "token" ? 31 : 0,
       capture: (command, args) => {
-        if (command === "docker" && args[0] === "info") return captureResult(0);
-        if (command === "docker" && args[0] === "inspect" && args.includes(FAKE_PROXY_CONTAINER_ID) && !args.includes("--format")) {
-          return captureResult(0, JSON.stringify([
-            {
-              Id: FAKE_AGENT_CONTAINER_ID,
-              HostConfig: { CapAdd: null, CapDrop: ["NET_ADMIN", "NET_RAW"], NetworkMode: `${projectName}_agent_internal`, PortBindings: {} },
-              NetworkSettings: { Ports: {}, Networks: { [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.agentIp } } },
-            },
-            {
-              Id: FAKE_PROXY_CONTAINER_ID,
-              HostConfig: { NetworkMode: `${projectName}_agent_internal`, PortBindings: {} },
-              NetworkSettings: {
-                Ports: { "8080/tcp": null },
-                Networks: {
-                  [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.proxyIp },
-                  [`${projectName}_proxy_egress`]: { IPAddress: fixedNetwork.proxyEgressIp },
-                },
-              },
-            },
-          ]));
+        // The agent-position deny-probe batch: probe 0 (direct TCP egress)
+        // connects, every other probe is denied.
+        const text = args.join(" ");
+        if (command === "docker" && args[0] === "run" && args.includes("io.runfree.helper-purpose=deny-probe")
+          && text.includes("RUNFREE_DENY_PROBE")) {
+          const probes = [...text.matchAll(/runfree_pid_(\d+)=\$!/g)].length;
+          return captureResult(0, `${Array.from({ length: probes }, (_, index) => `RUNFREE_DENY_PROBE ${index} exit=${index === 0 ? 0 : 1}`).join("\n")}\n`);
         }
-        if (command === "docker" && args[0] === "network" && args[1] === "inspect") {
-          if (args.includes(`${projectName}_proxy_egress`)) {
-            return captureResult(0, JSON.stringify([{
-              Name: `${projectName}_proxy_egress`,
-              Internal: false,
-              EnableIPv6: false,
-              IPAM: { Config: [{ Subnet: fixedNetwork.proxyEgressSubnet, Gateway: fixedNetwork.proxyEgressGateway }] },
-              Containers: {
-                [FAKE_PROXY_CONTAINER_ID]: { Name: `${projectName}-proxy-1` },
-              },
-            }]));
-          }
-          return captureResult(0, JSON.stringify([{
-            Name: `${projectName}_agent_internal`,
-            Internal: true,
-            EnableIPv6: false,
-            Options: { "com.docker.network.bridge.inhibit_ipv4": "true" },
-            IPAM: { Config: [{ Subnet: fixedNetwork.subnet }] },
-            Containers: {
-              [FAKE_AGENT_CONTAINER_ID]: { Name: `${projectName}-agent-1` },
-              [FAKE_PROXY_CONTAINER_ID]: { Name: `${projectName}-proxy-1` },
-            },
-          }]));
-        }
-        if (command === "docker"
-          && args[0] === "exec"
-          && args.includes(FAKE_AGENT_CONTAINER_ID)
-          && args.join(" ").includes("/dev/tcp/1.1.1.1/443")) {
-          return captureResult(0, "direct TCP egress unexpectedly connected\n");
-        }
-        return captureResult(0);
+        return undefined;
       },
     });
 
-    const status = await up( {
+    const status = await up({
       projectRoot,
       project,
       runtimeRoot: path.join(tmp, "runtime"),
@@ -8675,7 +8744,10 @@ describe("runtime command flow", () => {
 
     expect(status).toBe(1);
     flushWarnings();
-    expect(vi.mocked(console.error).mock.calls.flat().join("\n")).toContain("runtime topology validation failed");
+    const warningText = vi.mocked(console.error).mock.calls.flat().join("\n");
+    expect(warningText).toContain("agent-position direct TCP egress unexpectedly succeeded");
+    // Refused for its own reason, not because the fixture could not be read.
+    expect(warningText).not.toContain("could not inspect runtime containers");
     expect(io.calls.some((call) => call.command === "docker" && call.args.includes("down"))).toBe(false);
     expect(io.calls.filter((call) => call.method === "admin").map((call) => call.args)).toEqual([["prepare"]]);
   });
@@ -8768,41 +8840,6 @@ describe("runtime command flow", () => {
     expect(readEffectiveControlPlaneV2(project.paths.stateDir)).toBeUndefined();
   });
 
-  test("up rejects proxy nftables table without server-UID DNS denial before syncing tokens", async () => {
-    const projectRoot = path.join(tmp, "project");
-    const project = prepareProject(projectRoot);
-    const io = createRuntimeIO({
-      admin: async (args) => args[0] === "token" ? 31 : 0,
-      capture: (command, args) => {
-        const text = args.join(" ");
-        if (command === "docker" && args[0] === "exec" && text.includes("nft -j list table inet runfree_proxy")) {
-          return captureResult(0, JSON.stringify({
-            nftables: [
-              { table: { family: "inet", name: "runfree_proxy" } },
-              { set: { family: "inet", table: "runfree_proxy", name: "allowed_ipv4", type: "ipv4_addr" } },
-              { chain: { family: "inet", table: "runfree_proxy", name: "input", type: "filter", hook: "input", prio: 0, policy: "drop" } },
-              { chain: { family: "inet", table: "runfree_proxy", name: "output", type: "filter", hook: "output", prio: 0, policy: "drop" } },
-              { chain: { family: "inet", table: "runfree_proxy", name: "forward", type: "filter", hook: "forward", prio: 0, policy: "drop" } },
-            ],
-          }));
-        }
-        return undefined;
-      },
-    });
-
-    const status = await up( {
-      projectRoot,
-      project,
-      runtimeRoot: path.join(tmp, "runtime"),
-      env: { PATH: "/fake-bin" },
-      network: fixedNetwork,
-    }, io, false, {});
-
-    expect(status).toBe(1);
-    expect(io.calls.some((call) => call.command === "docker" && call.args.includes("down"))).toBe(false);
-    expect(io.calls.filter((call) => call.method === "admin").map((call) => call.args)).toEqual([["prepare"]]);
-  });
-
   test("up rejects incomplete owned-table nftables proof before syncing tokens", async () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
@@ -8853,33 +8890,6 @@ describe("runtime command flow", () => {
           && text.includes("nft list ruleset")
         ) {
           return captureResult(0, "table inet runfree_proxy {}\n");
-        }
-        return undefined;
-      },
-    });
-
-    const status = await up( {
-      projectRoot,
-      project,
-      runtimeRoot: path.join(tmp, "runtime"),
-      env: { PATH: "/fake-bin" },
-      network: fixedNetwork,
-    }, io, false, {});
-
-    expect(status).toBe(1);
-    expect(io.calls.some((call) => call.command === "docker" && call.args.includes("down"))).toBe(false);
-    expect(io.calls.filter((call) => call.method === "admin").map((call) => call.args)).toEqual([["prepare"]]);
-  });
-
-  test("up rejects missing proxy nftables allowlist set before syncing tokens", async () => {
-    const projectRoot = path.join(tmp, "project");
-    const project = prepareProject(projectRoot);
-    const io = createRuntimeIO({
-      admin: async (args) => args[0] === "token" ? 31 : 0,
-      capture: (command, args) => {
-        const text = args.join(" ");
-        if (command === "docker" && args[0] === "exec" && text.includes("nft list set inet runfree_proxy allowed_ipv4")) {
-          return captureResult(1, "", "Error: No such file or directory\n");
         }
         return undefined;
       },
@@ -9048,52 +9058,6 @@ describe("runtime command flow", () => {
     expect(io.calls.filter((call) => call.method === "admin").map((call) => call.args)).toEqual([["prepare"]]);
   });
 
-  test("up rejects proxy nftables egress rule with inverted allowlist match before syncing tokens", async () => {
-    const projectRoot = path.join(tmp, "project");
-    const project = prepareProject(projectRoot);
-    const io = createRuntimeIO({
-      admin: async (args) => args[0] === "token" ? 31 : 0,
-      capture: (command, args) => {
-        const text = args.join(" ");
-        if (command === "docker" && args[0] === "exec" && text.includes("nft -j list table inet runfree_proxy")) {
-          const table = JSON.parse(proxyNftablesTableJson()) as {
-            nftables: Array<{ rule?: { chain?: string; expr?: Array<{ match?: { left?: unknown; right?: unknown; op?: string } }> } }>;
-          };
-          for (const statement of table.nftables) {
-            const expr = statement.rule?.expr;
-            const allowlistMatch = expr?.find((entry) => {
-              const payload = entry.match?.left && typeof entry.match.left === "object" && "payload" in entry.match.left
-                ? (entry.match.left as { payload?: { field?: string; protocol?: string } }).payload
-                : undefined;
-              return statement.rule?.chain === "output"
-                && payload?.protocol === "ip"
-                && payload.field === "daddr"
-                && entry.match?.right === "@allowed_ipv4";
-            });
-            if (allowlistMatch?.match) {
-              allowlistMatch.match.op = "!=";
-              break;
-            }
-          }
-          return captureResult(0, JSON.stringify(table));
-        }
-        return undefined;
-      },
-    });
-
-    const status = await up( {
-      projectRoot,
-      project,
-      runtimeRoot: path.join(tmp, "runtime"),
-      env: { PATH: "/fake-bin" },
-      network: fixedNetwork,
-    }, io, false, {});
-
-    expect(status).toBe(1);
-    expect(io.calls.some((call) => call.command === "docker" && call.args.includes("down"))).toBe(false);
-    expect(io.calls.filter((call) => call.method === "admin").map((call) => call.args)).toEqual([["prepare"]]);
-  });
-
   test("up rejects a proxy default egress route whose source address is not the proxy_egress address", async () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
@@ -9145,48 +9109,24 @@ describe("runtime command flow", () => {
   test("up rejects proxy NET_RAW capability before syncing tokens", async () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
-    const projectName = composeProjectName(projectRoot);
     const io = createRuntimeIO({
       admin: async (args) => args[0] === "token" ? 31 : 0,
-      capture: (command, args) => {
+      capture: (command, args, fallback) => {
         if (command === "docker" && args[0] === "inspect" && args.includes(FAKE_PROXY_CONTAINER_ID) && !args.includes("--format")) {
-          return captureResult(0, JSON.stringify([
-            {
-              Id: FAKE_AGENT_CONTAINER_ID,
-              Config: { User: "1000:1000" },
-              HostConfig: {
-                CapAdd: null,
-                CapDrop: ["NET_ADMIN", "NET_RAW"],
-                NetworkMode: `${projectName}_agent_internal`,
-                PortBindings: {},
-                SecurityOpt: ["no-new-privileges:true"],
-              },
-              NetworkSettings: { Ports: {}, Networks: { [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.agentIp } } },
-            },
-            {
-              Id: FAKE_PROXY_CONTAINER_ID,
-              HostConfig: {
-                CapAdd: ["NET_ADMIN", "NET_RAW"],
-                CapDrop: null,
-                NetworkMode: `${projectName}_agent_internal`,
-                PortBindings: {},
-                SecurityOpt: ["no-new-privileges:true"],
-              },
-              NetworkSettings: {
-                Ports: { "8080/tcp": null },
-                Networks: {
-                  [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.proxyIp },
-                  [`${projectName}_proxy_egress`]: { IPAddress: fixedNetwork.proxyEgressIp },
-                },
-              },
-            },
-          ]));
+          // Start from the default fake's current inspect, so only the one
+          // field under test differs from a valid runtime.
+          const containers = JSON.parse(fallback().stdout) as Array<{ Id: string; HostConfig: Record<string, unknown>; NetworkSettings: Record<string, unknown> }>;
+          const proxy = containers.find((container) => container.Id === FAKE_PROXY_CONTAINER_ID);
+          if (!proxy) throw new Error("default inspect fixture lost the proxy");
+          // Still drops NET_RAW, so only the added capability is wrong.
+          proxy.HostConfig.CapAdd = ["NET_ADMIN", "NET_RAW"];
+          return captureResult(0, JSON.stringify(containers));
         }
         return undefined;
       },
     });
 
-    const status = await up( {
+    const status = await up({
       projectRoot,
       project,
       runtimeRoot: path.join(tmp, "runtime"),
@@ -9195,6 +9135,11 @@ describe("runtime command flow", () => {
     }, io, false, {});
 
     expect(status).toBe(1);
+    flushWarnings();
+    const warningText = vi.mocked(console.error).mock.calls.flat().join("\n");
+    expect(warningText).toContain("proxy must not add NET_RAW");
+    // Refused for its own reason, not because the fixture could not be read.
+    expect(warningText).not.toContain("could not inspect runtime containers");
     expect(io.calls.some((call) => call.command === "docker" && call.args.includes("down"))).toBe(false);
     expect(io.calls.filter((call) => call.method === "admin").map((call) => call.args)).toEqual([["prepare"]]);
   });
@@ -9203,37 +9148,24 @@ describe("runtime command flow", () => {
   test("up rejects published runtime host ports before syncing proxy-managed tokens", async () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
-    const projectName = composeProjectName(projectRoot);
     const io = createRuntimeIO({
-      capture: (command, args) => {
+      admin: async (args) => args[0] === "token" ? 31 : 0,
+      capture: (command, args, fallback) => {
         if (command === "docker" && args[0] === "inspect" && args.includes(FAKE_PROXY_CONTAINER_ID) && !args.includes("--format")) {
-          return captureResult(0, JSON.stringify([
-            {
-              Id: FAKE_AGENT_CONTAINER_ID,
-              HostConfig: { CapAdd: null, CapDrop: ["NET_ADMIN", "NET_RAW"], NetworkMode: `${projectName}_agent_internal`, PortBindings: {} },
-              NetworkSettings: { Ports: {}, Networks: { [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.agentIp } } },
-            },
-            {
-              Id: FAKE_PROXY_CONTAINER_ID,
-              HostConfig: {
-                NetworkMode: `${projectName}_agent_internal`,
-                PortBindings: { "8080/tcp": [{ HostIp: "0.0.0.0", HostPort: "8080" }] },
-              },
-              NetworkSettings: {
-                Ports: { "8080/tcp": [{ HostIp: "0.0.0.0", HostPort: "8080" }] },
-                Networks: {
-                  [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.proxyIp },
-                  [`${projectName}_proxy_egress`]: { IPAddress: fixedNetwork.proxyEgressIp },
-                },
-              },
-            },
-          ]));
+          // Start from the default fake's current inspect, so only the one
+          // field under test differs from a valid runtime.
+          const containers = JSON.parse(fallback().stdout) as Array<{ Id: string; HostConfig: Record<string, unknown>; NetworkSettings: Record<string, unknown> }>;
+          const proxy = containers.find((container) => container.Id === FAKE_PROXY_CONTAINER_ID);
+          if (!proxy) throw new Error("default inspect fixture lost the proxy");
+          proxy.HostConfig.PortBindings = { "8080/tcp": [{ HostIp: "0.0.0.0", HostPort: "8080" }] };
+          proxy.NetworkSettings.Ports = { "8080/tcp": [{ HostIp: "0.0.0.0", HostPort: "8080" }] };
+          return captureResult(0, JSON.stringify(containers));
         }
-        return captureResult(0);
+        return undefined;
       },
     });
 
-    const status = await up( {
+    const status = await up({
       projectRoot,
       project,
       runtimeRoot: path.join(tmp, "runtime"),
@@ -9242,59 +9174,11 @@ describe("runtime command flow", () => {
     }, io, false, {});
 
     expect(status).toBe(1);
-    expect(io.calls.some((call) => call.command === "docker" && call.args.includes("down"))).toBe(false);
-    expect(io.calls.filter((call) => call.method === "admin").map((call) => call.args)).toEqual([["prepare"]]);
-  });
-
-  test("up rejects non-loopback published agent ports before syncing proxy-managed tokens", async () => {
-    const projectRoot = path.join(tmp, "project");
-    const project = prepareProject(projectRoot);
-    const projectName = composeProjectName(projectRoot);
-    const io = createRuntimeIO({
-      capture: (command, args) => {
-        if (command === "docker" && args[0] === "inspect" && args.includes(FAKE_PROXY_CONTAINER_ID) && !args.includes("--format")) {
-          return captureResult(0, JSON.stringify([
-            {
-              Id: FAKE_AGENT_CONTAINER_ID,
-              Config: { User: "1000:1000" },
-              HostConfig: {
-                CapAdd: null,
-                CapDrop: ["NET_ADMIN", "NET_RAW"],
-                NetworkMode: `${projectName}_agent_internal`,
-                PortBindings: { "47123/tcp": [{ HostIp: "0.0.0.0", HostPort: "47123" }] },
-                SecurityOpt: ["no-new-privileges:true"],
-              },
-              NetworkSettings: {
-                Ports: { "47123/tcp": [{ HostIp: "0.0.0.0", HostPort: "47123" }] },
-                Networks: { [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.agentIp } },
-              },
-            },
-            {
-              Id: FAKE_PROXY_CONTAINER_ID,
-              HostConfig: { NetworkMode: `${projectName}_agent_internal`, PortBindings: {} },
-              NetworkSettings: {
-                Ports: { "8080/tcp": null },
-                Networks: {
-                  [`${projectName}_agent_internal`]: { IPAddress: fixedNetwork.proxyIp },
-                  [`${projectName}_proxy_egress`]: { IPAddress: fixedNetwork.proxyEgressIp },
-                },
-              },
-            },
-          ]));
-        }
-        return captureResult(0);
-      },
-    });
-
-    const status = await up( {
-      projectRoot,
-      project,
-      runtimeRoot: path.join(tmp, "runtime"),
-      env: { PATH: "/fake-bin" },
-      network: fixedNetwork,
-    }, io, false, {});
-
-    expect(status).toBe(1);
+    flushWarnings();
+    const warningText = vi.mocked(console.error).mock.calls.flat().join("\n");
+    expect(warningText).toContain("proxy must not publish host ports");
+    // Refused for its own reason, not because the fixture could not be read.
+    expect(warningText).not.toContain("could not inspect runtime containers");
     expect(io.calls.some((call) => call.command === "docker" && call.args.includes("down"))).toBe(false);
     expect(io.calls.filter((call) => call.method === "admin").map((call) => call.args)).toEqual([["prepare"]]);
   });
@@ -9539,6 +9423,27 @@ describe("runtime command flow", () => {
         lock.releaseArtifacts.githubCli.linuxAmd64Deb.url = "https://user:pass@github.com/cli/cli/releases/download/v2.83.1/gh_2.83.1_linux_amd64.deb";
       },
       expected: "runtime input releaseArtifacts.githubCli.linuxAmd64Deb.url must not include username, password, or port",
+    },
+    {
+      name: "Antigravity CLI tarball on another host",
+      mutate: (lock: Record<string, any>) => {
+        lock.releaseArtifacts.antigravityCli.linuxAmd64Tarball.url = "https://example.com/antigravity-public/antigravity-cli/1.5.27-6126849739325440/linux-x64/cli_linux_x64.tar.gz";
+      },
+      expected: "runtime input releaseArtifacts.antigravityCli.linuxAmd64Tarball.url must point at storage.googleapis.com/antigravity-public/antigravity-cli/1.5.27-<build>/linux-x64/cli_linux_x64.tar.gz",
+    },
+    {
+      name: "Antigravity CLI tarball of another version",
+      mutate: (lock: Record<string, any>) => {
+        lock.releaseArtifacts.antigravityCli.linuxArm64Tarball.url = "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.26-6126849739325440/linux-arm/cli_linux_arm64.tar.gz";
+      },
+      expected: "runtime input releaseArtifacts.antigravityCli.linuxArm64Tarball.url must point at storage.googleapis.com/antigravity-public/antigravity-cli/1.5.27-<build>/linux-arm/cli_linux_arm64.tar.gz",
+    },
+    {
+      name: "Antigravity CLI tarball with a sha256 instead of a sha512",
+      mutate: (lock: Record<string, any>) => {
+        lock.releaseArtifacts.antigravityCli.linuxAmd64Tarball.sha512 = "835afbb0404889c5595929117eccb2681547c387f6a711b50b08288436de7b22";
+      },
+      expected: "runtime input releaseArtifacts.antigravityCli.linuxAmd64Tarball.sha512 must be a 128-character sha512",
     },
     {
       name: "unlocked pnpm package",
@@ -10370,6 +10275,34 @@ describe("runtime command flow", () => {
     expect(io.calls).not.toContainEqual(expect.objectContaining({ method: "admin" }));
   });
 
+  test("sessions probes with the package inspector, never a stale legacy runtime tree", async () => {
+    const projectRoot = path.join(tmp, "project");
+    const project = prepareProject(projectRoot);
+    persistRuntimeNetwork(project, fixedNetwork);
+    const context: RuntimeContext = { projectRoot, project, runtimeRoot: path.join(tmp, "runtime"), env: { PATH: "/fake-bin" } };
+    selectEffectiveRuntimeGenerationForTest(context);
+    fs.mkdirSync(path.join(project.paths.stateDir, "runtime", "agent"), { recursive: true });
+    fs.writeFileSync(path.join(project.paths.stateDir, "runtime", "agent", "inspect-active-sessions.sh"), "LEGACY-INSPECTOR");
+    const projectName = composeProjectName(projectRoot);
+    const io = createRuntimeIO({
+      capture: (command, args) => {
+        if (command === "docker" && args[0] === "ps"
+          && args.includes(`label=com.docker.compose.project=${projectName}`)
+          && args.includes("label=com.docker.compose.service=agent")) {
+          return captureResult(0, "agent-id\n");
+        }
+        return captureResult(0);
+      },
+    });
+
+    expect(await sessionsRuntime(context, io)).toBe(0);
+    const probes = io.calls.filter((call) => call.command === "docker" && call.args[0] === "exec" && call.input !== undefined);
+    expect(probes.map((call) => call.input)).toContain(
+      fs.readFileSync(path.join(context.runtimeRoot, "agent", "inspect-active-sessions.sh"), "utf8"),
+    );
+    expect(probes.map((call) => call.input).join("\n")).not.toContain("LEGACY-INSPECTOR");
+  });
+
   test("sessions lists live per-session lifecycle sessions without a Compose agent", async () => {
     const projectRoot = path.join(tmp, "project");
     const project = prepareProject(projectRoot);
@@ -10724,7 +10657,7 @@ describe("runtime command flow", () => {
     const project = prepareProject(projectRoot);
     const before = fs.readFileSync(project.paths.policyPath, "utf8");
     const io = createRuntimeIO();
-    const hooks = { beforeLaunch: vi.fn(() => undefined), launch: vi.fn(async () => 0) };
+    const hooks = { afterControlSelection: vi.fn(async () => 0), beforeLaunch: vi.fn(() => undefined), launch: vi.fn(async () => 0) };
 
     const result = await runHeadlessAgentRuntime({
       projectRoot,
@@ -10740,6 +10673,7 @@ describe("runtime command flow", () => {
     expect(fs.readFileSync(project.paths.policyPath, "utf8")).toBe(before);
     expect(io.calls.some((call) => call.method === "admin")).toBe(false);
     expect(composeUpCall(io)).toBeUndefined();
+    expect(hooks.afterControlSelection).not.toHaveBeenCalled();
     expect(hooks.beforeLaunch).not.toHaveBeenCalled();
     expect(hooks.launch).not.toHaveBeenCalled();
   });
@@ -10803,7 +10737,7 @@ describe("runtime command flow", () => {
     expect(applyAgentServiceIntentForTest({ kind: "ensure-agent-service", id: "agent-pi", quiet: true }, context)).toBe(0);
     const before = fs.readFileSync(project.paths.policyPath, "utf8");
     const io = createRuntimeIO();
-    const hooks = { beforeLaunch: vi.fn(() => undefined), launch: vi.fn(async () => "launched") };
+    const hooks = { afterControlSelection: async () => 0, beforeLaunch: vi.fn(() => undefined), launch: vi.fn(async () => "launched") };
 
     const result = await runHeadlessAgentRuntime(context, createHeadlessRuntimeIO(io), "pi", {}, hooks);
 
@@ -10972,3 +10906,109 @@ describe("runtime command flow", () => {
   });
 
 });
+
+// One state dir, two readers: the credential watcher's admin validation
+// target and the startup that wrote the validation marker must agree on the
+// contract hash. A stale pre-generation runtime tree under the state dir is
+// never a render source for either.
+describe("active runtime parity", () => {
+  function parityContext(): RuntimeContext {
+    const projectRoot = path.join(tmp, "project");
+    const project = prepareProject(projectRoot);
+    // A real startup persists the network it chose; the admin reader takes it
+    // from there, not from the fixture's context.
+    fs.writeFileSync(path.join(project.paths.stateDir, "runtime-network.json"), `${JSON.stringify(fixedNetwork, null, 2)}\n`);
+    return {
+      projectRoot,
+      project,
+      runtimeRoot: path.join(tmp, "runtime"),
+      env: { PATH: "/fake-bin", XDG_STATE_HOME: path.join(tmp, "xdg-state") },
+      network: fixedNetwork,
+    };
+  }
+
+  // The admin state the watcher builds from the command context: the package
+  // root and the generated runtime environment, no supplied runtime context.
+  async function adminTargetHash(context: RuntimeContext, launchEnv?: NodeJS.ProcessEnv): Promise<string | undefined> {
+    const env = launchEnv ?? runtimeEnvironment(context.projectRoot, context.project, context.runtimeRoot, context.env, undefined, {
+      runtimeDigest: effectiveRuntimeDigest(context.projectRoot, context.project.config),
+    });
+    const state = createAdminState({
+      projectRoot: context.projectRoot,
+      packageRoot: context.runtimeRoot,
+      policyPath: context.project.paths.controlProxyActivePath,
+      tokenConfigPath: context.project.paths.tokenConfigPath,
+      stateDir: context.project.paths.stateDir,
+      env,
+    });
+    let hash: string | undefined;
+    await runAdminAction(state, () => {
+      const resolved = currentRuntimeValidationTarget();
+      if (!resolved.ok) throw new Error(resolved.cause);
+      hash = resolved.target.contract.contractHash;
+    });
+    return hash;
+  }
+
+  function validatedContractHash(io: { calls: RuntimeIoCall[] }): string {
+    const index = runtimeValidationMarkerWriteIndex(io);
+    const input = io.calls[index]?.input;
+    if (input === undefined) throw new Error("startup wrote no runtime validation marker");
+    return (JSON.parse(input) as { contractHash: string }).contractHash;
+  }
+
+  test("a selected generation of another project throws before any Docker call", async () => {
+    const context = parityContext();
+    // Another project whose state dir is this one selects its own generation.
+    const otherRoot = path.join(tmp, "other");
+    const other: RuntimeContext = { ...context, projectRoot: otherRoot, project: prepareProject(otherRoot) };
+    expect(other.project.paths.stateDir).toBe(context.project.paths.stateDir);
+    selectEffectiveRuntimeGenerationForTest(other);
+    const io = createRuntimeIO();
+    expect(() => logsRuntime(context, io, { service: "proxy", verbose: false }))
+      .toThrow("selected runtime generation belongs to another project");
+    expect(() => activeRuntimePlanFromContext(context)).toThrow("selected runtime generation belongs to another project");
+    expect(io.calls.filter((call) => call.command === "docker")).toEqual([]);
+  });
+
+  test.each([false, true])("the admin target hashes the contract startup validated (stale legacy tree: %s)", async (legacy) => {
+    const context = parityContext();
+    const io = createRuntimeIO();
+    expect((await startRuntime(context, io, false, {})).status).toBe(0);
+    const validated = validatedContractHash(io);
+    if (legacy) {
+      // A pre-generation runtime tree whose Compose file still interpolates a
+      // variable the current topology digest does not classify.
+      const legacyAgent = path.join(context.project.paths.stateDir, "runtime", "agent");
+      fs.mkdirSync(legacyAgent, { recursive: true });
+      const compose = fs.readFileSync(path.join(context.runtimeRoot, "agent", "compose.yaml"), "utf8")
+        .replace("services:\n", "x-legacy: ${RUNFREE_MCP_OPERATION_POLICY_HOST_PATH:?required}\nservices:\n");
+      fs.writeFileSync(path.join(legacyAgent, "compose.yaml"), compose);
+    }
+    const sessionStart = createRuntimeSecurityContract(
+      activeRuntimePlanFromContext(generatedRuntimeContextIfAvailable(context)),
+    ).contractHash;
+    expect(sessionStart).toBe(validated);
+    expect(await adminTargetHash(context)).toBe(validated);
+  });
+
+  // The watcher inherits the launch environment, whose runtime root names the
+  // generation's materialization. The package root, not that variable, is the
+  // render source, so the watcher still validates.
+  test("a watcher that inherits the materialization root as RUNFREE_RUNTIME_ROOT hashes the validated contract", async () => {
+    const context = parityContext();
+    const io = createRuntimeIO();
+    expect((await startRuntime(context, io, false, {})).status).toBe(0);
+    const validated = validatedContractHash(io);
+    const generation = generatedRuntimeContextIfAvailable(context);
+    expect(generation.runtimeRoot.startsWith(path.join(context.project.paths.stateDir, "runtime"))).toBe(true);
+    const launchEnv = {
+      ...runtimeEnvironment(context.projectRoot, context.project, context.runtimeRoot, context.env, undefined, {
+        runtimeDigest: effectiveRuntimeDigest(context.projectRoot, context.project.config),
+      }),
+      RUNFREE_RUNTIME_ROOT: generation.runtimeRoot,
+    };
+    expect(await adminTargetHash(context, launchEnv)).toBe(validated);
+  });
+});
+

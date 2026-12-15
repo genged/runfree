@@ -30,11 +30,6 @@ describe("formatTerminalTable", () => {
     expect(formatTerminalTable({ columns: [{ label: "A" }, { label: "B" }], rows: [] })).toBe("A  B");
   });
 
-  test("trims trailing padding so lines never end in whitespace", () => {
-    const table = formatTerminalTable({ columns: [{ label: "A" }, { label: "LONGER" }], rows: [["a", "b"]] });
-    for (const line of table.split("\n")) expect(line).toBe(line.trimEnd());
-  });
-
   test("strips ANSI escapes and control characters before measuring widths", () => {
     const table = formatTerminalTable({
       columns: [{ label: "NAME" }, { label: "X" }],

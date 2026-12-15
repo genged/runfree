@@ -256,20 +256,6 @@ function sandboxGit(globalConfig: string) {
   return (cwd: string, args: string[]) => childProcess.spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", env });
 }
 
-test("generated Git config rewrites the GitHub and GitLab SSH remote forms to HTTPS", () => {
-  const generated = generatedSandboxGitConfig();
-  const values = (key: string) => {
-    const result = childProcess.spawnSync("git", ["config", "--file", generated, "--get-all", key], { encoding: "utf8" });
-    expect(result.status).toBe(0);
-    return result.stdout.trim().split("\n");
-  };
-  expect(values("url.https://github.com/.insteadof")).toEqual(GITHUB_SSH_PREFIXES);
-  expect(values("url.https://gitlab.com/.insteadof")).toEqual(GITLAB_SSH_PREFIXES);
-  // The existing sections are unchanged by the rewrite blocks.
-  expect(values("worktree.userelativepaths")).toEqual(["true"]);
-  expect(values("safe.directory")).toEqual(["/workspace", "/workspace/*", "/runfree/git-layout", "/runfree/git-layout/*"]);
-});
-
 test("real Git resolves every supported SSH remote form to HTTPS through the generated config", () => {
   const git = sandboxGit(generatedSandboxGitConfig());
   const repo = path.join(tmp, "repo");
@@ -553,6 +539,7 @@ test("runtime validation marker rejects stale proof version and contract hash", 
     proofVersion: 4,
     proxyId: "proxy-id",
   };
+  let catResult: { status: number; stdout: string; stderr: string } | undefined;
   const io = {
     run: () => 0,
     capture: (_command: string, args: string[]) => {
@@ -562,7 +549,7 @@ test("runtime validation marker rejects stale proof version and contract hash", 
       if (text.includes("com.docker.compose.service=proxy")) return { status: 0, stdout: "proxy-id\n", stderr: "" };
       if (text.includes("com.docker.compose.service=mcp_callback")) return { status: 0, stdout: "", stderr: "" };
       if (text.includes("cat /run/runfree-runtime-validation.json")) {
-        return { status: 0, stdout: JSON.stringify(marker), stderr: "" };
+        return catResult ?? { status: 0, stdout: JSON.stringify(marker), stderr: "" };
       }
       if (text.includes("findmnt")) return { status: 0, stdout: "", stderr: "" };
       return { status: 0, stdout: "", stderr: "" };
@@ -578,4 +565,14 @@ test("runtime validation marker rejects stale proof version and contract hash", 
   marker.proofVersion = 2 as never;
   expect(runtimeValidationMarkerStatus(context, io, { contractHash: "sha256:old" }).issue)
     .toBe("runtime validation marker has stale proof version");
+
+  // Only `cat`'s own "no such file" is a missing marker. Any other failed read
+  // (a daemon error, a killed exec) names its status and output instead.
+  catResult = { status: 1, stdout: "", stderr: "cat: can't open '/run/runfree-runtime-validation.json': No such file or directory\n" };
+  expect(runtimeValidationMarkerStatus(context, io).issue).toBe("runtime validation marker is missing");
+  catResult = { status: 1, stdout: "", stderr: "Error response from daemon: container proxy-id is restarting\n" };
+  expect(runtimeValidationMarkerStatus(context, io).issue)
+    .toBe("could not read runtime validation marker: Error response from daemon: container proxy-id is restarting");
+  catResult = { status: null as unknown as number, stdout: "", stderr: "" };
+  expect(runtimeValidationMarkerStatus(context, io).issue).toBe("could not read runtime validation marker: exit null");
 });

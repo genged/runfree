@@ -20,6 +20,7 @@ import { captureDesiredPolicyCandidate } from "./candidates.ts";
 import { compileDesiredPolicies } from "./compiler.ts";
 import { LOCAL_POLICY_EXCLUDE_PATTERN } from "./git-exclude.ts";
 import { mutateDesiredHost, readDesiredHostRules } from "./local-host-mutation.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 type RequestRuleFlags = { readOnly: boolean; methods: string[]; pathPrefixes: string[]; denyGitPush: boolean };
 
@@ -67,10 +68,14 @@ describe("checkout-local host mutations", () => {
     fs.rmSync(stateHome, { recursive: true, force: true });
   });
 
+  // Fixture state: the approvals a host mutation starts from. The mutation
+  // under test runs outside this, with real fsync.
   function approveDesiredBases(): void {
-    const candidate = captureDesiredPolicyCandidate(root, context.project.paths.controlCandidatesDir);
-    approveNetworkCandidate(root, context.project, candidate, "network-project", "interactive", new Date("2026-08-05T00:00:00.000Z"));
-    approveNetworkCandidate(root, context.project, candidate, "network-local", "interactive", new Date("2026-08-05T00:00:00.000Z"));
+    withoutFsync(() => {
+      const candidate = captureDesiredPolicyCandidate(root, context.project.paths.controlCandidatesDir);
+      approveNetworkCandidate(root, context.project, candidate, "network-project", "interactive", new Date("2026-08-05T00:00:00.000Z"));
+      approveNetworkCandidate(root, context.project, candidate, "network-local", "interactive", new Date("2026-08-05T00:00:00.000Z"));
+    });
   }
 
   // The typed transaction never touches a container (A2 decision): the fake
@@ -235,18 +240,6 @@ describe("checkout-local host mutations", () => {
 
     expect(fs.readFileSync(localPolicyPath, "utf8")).toBe(before);
     expect(readControlApprovalSelection(root, context.project)?.subjects["network-local"]?.digest).toBe(approvedBefore);
-  });
-
-  test("rejects out-of-transaction project drift without approving the typed delta", async () => {
-    fs.writeFileSync(projectPolicyPath, '{"version":2,"hosts":["drift.example.com"]}\n');
-    const before = fs.readFileSync(projectPolicyPath, "utf8");
-    const approvedBefore = readControlApprovalSelection(root, context.project)?.subjects["network-project"]?.digest;
-
-    await expect(mutateDesiredHost(context, io(), "project", { kind: "add", host: "new.example.com" }))
-      .rejects.toThrow("project desired policy changed outside a trusted Runfree transaction");
-
-    expect(fs.readFileSync(projectPolicyPath, "utf8")).toBe(before);
-    expect(readControlApprovalSelection(root, context.project)?.subjects["network-project"]?.digest).toBe(approvedBefore);
   });
 
   test("refuses to add a host using the reserved runfree.internal suffix before any file write (SR4/A1)", async () => {

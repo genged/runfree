@@ -153,6 +153,12 @@ Common cases:
   prove the stopped runtime's proxy and networks are gone, so its
   control-plane selection was kept` and the next start refuses, run
   `runfree destroy`.
+- **The start refuses with `proxy creation inventory is unavailable`.** The
+  message names the Docker query that failed, its exit status, and Docker's
+  first error line. Retry once Docker answers. When both project networks
+  were deleted and no session remains, the next start discards the pending
+  proxy replacement and starts fresh by itself. If one network still exists,
+  or a session record remains, run `runfree destroy`.
 
 ## Leftover helpers could not be confirmed removed
 
@@ -173,6 +179,23 @@ runfree destroy --force    # reset the project runtime if it keeps failing
 
 `destroy --force` ends live sessions. See
 [Ephemeral Helpers](architecture.md#ephemeral-helpers) for the mechanism.
+
+## A container lacks session identity proof
+
+```text
+runfree error: session-container reconciliation refused untrusted-container: container lacks exact Runfree session identity proof; run `runfree sessions` to inspect sessions, or `runfree destroy --force` to clear residue whose owner cannot be proved (this destroys the whole project runtime and ends all of its sessions)
+```
+
+A container carries this project's labels and looks like a session, but its
+labels do not prove which session it is. Runfree will not admit a session
+next to it, and will not remove it, because it may be a live session whose
+record was lost. Leftover helper containers no longer cause this refusal;
+startup removes them.
+
+```bash
+runfree sessions           # check for a session you still need
+runfree destroy --force    # remove the unproved container with the runtime
+```
 
 ## No free helper address
 
@@ -220,11 +243,12 @@ rebuilds the image and is expected to be slow.
 | `port <port> is refused: ...` | The port is Docker's, Runfree's own, or in Runfree's MCP callback block. Run the service on another port. |
 | `no process listens on 127.0.0.1:<port>` | Start the service on the host first. |
 | `no visible listener on 127.0.0.1:<port> or *:<port> (found: ...)` | The service listens only on another address, such as `[::1]`. Bind it to `127.0.0.1`. |
-| `127.0.0.1:<port> is owned by Docker Desktop (a published container port)` | A container publishes the port. A container is not a host service; stop publishing the port or use another one. |
+| `127.0.0.1:<port> is published by a container (docker ps)`, or `is owned by Docker Desktop (a published container port)` | A container publishes the port, on Docker Desktop or Docker Engine. A container is not a host service; stop publishing the port or use another one. |
 
 After approval, `runfree status` warns when the service drifts:
 `host service <name> (127.0.0.1:<port>): no listener`, `owned by Docker
-Desktop`, or `listener changed to <command>`. Restart the service, or remove
+Desktop`, `published by a container (docker ps)`, or `listener changed to
+<command>`. Restart the service, or remove
 and add it again to approve the new process.
 
 A service added while a session runs appears only in the next session. If
@@ -282,7 +306,23 @@ The rest of the flow is in [Approve-On-Write](cli.md#approve-on-write).
 `runfree run` never prompts, so a step that would ask refuses instead:
 
 - **65, `the headless run did not start`.** Fix the named approval, service
-  review, or credential source in a terminal first.
+  review, or credential source in a terminal first. Each refusal prints its
+  fix:
+  - `run refused (65): <name> uses the 1Password app, which may ask`: a run
+    reads 1Password only through a
+    [connection source](cli.md#1password-connection-sources). Run the printed
+    `runfree credential set-source ... --via <connection>` command. A command
+    source is refused the same way; use the printed `--from-env` fix.
+  - A locked login Keychain: log in to the Mac, so that the login Keychain is
+    unlocked, then run again.
+  - A connection login that is missing or that 1Password refuses: run
+    `runfree credential source login <connection>`, then
+    `runfree credential source check <connection>`.
+  - `Pi operational network access is not enabled.`: run
+    `runfree service enable agent-pi` once in a terminal.
+
+  `runfree credential status` shows, for each binding, whether a run can read
+  it.
 - **66, `another headless run holds this project's run lock`.** Wait for the
   other run. If it is gone, find its session with `runfree sessions` and
   remove it with `runfree stop`; the next run reclaims the lock.
@@ -293,6 +333,15 @@ The rest of the flow is in [Approve-On-Write](cli.md#approve-on-write).
 
 `run.json` in the run record counts the denied writes. See
 [Headless runs](cli.md#headless-runs).
+
+## A headless run stays in `runfree sessions` after its result
+
+A run ends when the agent exits. If the agent's last event closed its turn,
+Runfree stops the container 30 seconds later. A run that is still listed
+long after its result printed more output after that event, so check the end
+of `transcript.jsonl` in the run record. Run `runfree stop --force` to end the
+session; the next `runfree run` reclaims the run lock. Pass `--timeout` to
+bound later runs.
 
 ## An interrupted session will not resume
 
@@ -305,6 +354,7 @@ a half-started session.
 | `the session record changed; run runfree resume again` | The record changed after the list was read. | Run `runfree resume` again. |
 | `a runtime lifecycle change is in progress; run runfree resume again` | Another Runfree command is starting, stopping, or repairing the runtime. | Wait for it, then run `runfree resume` again. |
 | `runfree resume cannot claim this session: the host boot id or this process's start time could not be read ...` | Runfree could not identify its own process, so it cannot keep two terminals from resuming the same conversation. | Run it again. If it repeats, check that `ps` works in this shell. |
+| `Claude saved no conversation for this session ...` | The Claude session ended before the first message, or `/clear` or `/resume` moved it to another conversation. | Run `runfree resume` and choose the row for the conversation you want. |
 | `... is no longer valid: the Codex conversation match changed` | The Codex history changed after the picker was built. | Run `runfree resume` again and choose from the new list. |
 
 If a resume fails after you chose to resume it, the same question appears the

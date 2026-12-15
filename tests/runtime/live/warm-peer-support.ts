@@ -146,7 +146,12 @@ export async function startHeldPeers(
     const run = startRunfree(fixture, ["claude"], extraEnv);
     let ended: string | undefined;
     void run.completion.then(
-      (result) => { ended = `status ${String(result.status)}: ${describeOutput(result.output, 4000)}`; },
+      (result) => {
+        // Timeline lines (`RUNFREE_TIMINGS=1`) fill the kept tail; the cause of an
+        // early exit is in the other lines.
+        const reasons = result.output.split("\n").filter((line) => !line.includes(" timing: timeline ")).join("\n");
+        ended = `status ${String(result.status)}: ${describeOutput(reasons, 4000)}`;
+      },
       (error: unknown) => { ended = `spawn error: ${String(error)}`; },
     );
     let container: string | undefined;

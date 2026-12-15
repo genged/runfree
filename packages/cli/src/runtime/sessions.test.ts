@@ -109,7 +109,6 @@ test("a deferred runtime upgrade warns with the active session and the rebuild h
   expect(output).toContain("the runtime was not upgraded");
   expect(output).toContain("Claude");
   expect(output).toContain("run `runfree rebuild` when those sessions can be stopped");
-  expect(output).toContain("the runtime was not upgraded");
 });
 
 let tmp: string;
@@ -1134,13 +1133,6 @@ test("consults nothing when the listing has no way to observe the proxy", () => 
   expect(activeOrStartingAgentSessions(runtimeContext, noActiveSessionsDocker)).toHaveLength(1);
 });
 
-test("keeps legacy metadata without a boot stamp on a live pid", () => {
-  const runtimeContext = hostContext(harnessEnv(BOOT_B));
-  writeSessionMetadataFixture(runtimeContext, "rf-20260726-legacy", { hostPid: process.pid });
-
-  expect(activeOrStartingAgentSessions(runtimeContext, noActiveSessionsDocker)).toHaveLength(1);
-});
-
 test("reads legacy inbox field names without rewriting the session record", () => {
   const runtimeContext = hostContext();
   const id = "rf-20260726-legacy-inbox";
@@ -1425,9 +1417,6 @@ test("one launch's whole continuous lifecycle-lock hold fits inside another comm
   // (warm token sync included) is at most what the handoff may carry, then
   // admission's running proof and callback setup, each cut off at its bound.
   // The entry-handoff wait needs no term: it ends at the hold deadline.
-  expect(RUNNING_PROOF_TIMEOUT_MS).toBe(30_000);
-  // The sum below holds by construction; the span itself is what the parts leave.
-  expect(LAUNCH_HANDOFF_STARTUP_SPAN_MAX_MS).toBe(8_000);
   expect(LAUNCH_HANDOFF_STARTUP_SPAN_MAX_MS + RUNNING_PROOF_TIMEOUT_MS + SESSION_CALLBACK_SETUP_BUDGET_MS)
     .toBeLessThanOrEqual(LAUNCH_LOCK_HOLD_BUDGET_MS);
   // The callback setup may overlap the running proof: its reserve phase runs

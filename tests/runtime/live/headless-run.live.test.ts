@@ -55,7 +55,7 @@ import { RUNTIME_ADMISSION_CONTRACT_EPOCH } from "../../../packages/cli/src/runt
 import { HEADLESS_RUN_LOCK_DIRNAME } from "../../../packages/cli/src/runtime/headless-run-lock.ts";
 import type { HeadlessRunJson } from "../../../packages/cli/src/runtime/headless-run-record.ts";
 import { SESSION_CONTAINER_LABELS } from "../../../packages/cli/src/runtime/session-containers.ts";
-import { cliEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand } from "../../support/prebuilt-entry.ts";
 import { composeProjectName, composeServiceContainerId, docker, dockerOrThrow } from "./docker.ts";
 import {
   assertFilesPathExercised,
@@ -94,6 +94,20 @@ const RUN_REFUSAL_TIMEOUT_MS = 120_000;
  * bound well below that timeout tells the two apart.
  */
 const HEADLESS_DENIAL_BOUND_MS = 15_000;
+/**
+ * The `--timeout` of a run a case waits out. The clock starts before the
+ * launch, so it must outlast startup through the stub's ready mark (seconds on
+ * a warm runtime); everything past that is time the case only waits.
+ */
+const WAITED_OUT_TIMEOUT_SECONDS = 30;
+/**
+ * The final-event grace the lingering case runs with. The product's 30 s grace
+ * is shortened through its host-only, shorten-only test override; what the
+ * case proves is that the grace (not the timeout) ends the run and keeps its
+ * success, which does not depend on the length. It stays well above the
+ * stub's own gap between printing its result and reaching its linger.
+ */
+const LINGER_GRACE_MS = 3_000;
 
 /** The write probe host. Every case starts and ends with it at `writeAction=allow`. */
 const WRITE_HOST = "runfree-headless-write.invalid";
@@ -130,6 +144,8 @@ type StubDirective = Readonly<{
   post?: string;
   /** The stub's exit code, after it prints its success `result` line. */
   exitCode?: number;
+  /** After the `result` line, stay up without output until `<tag>/release` exists. */
+  lingerAfterResult?: boolean;
 }>;
 
 /**
@@ -186,6 +202,15 @@ if (typeof directive.post === "string") {
 const exitCode = Number.isSafeInteger(directive.exitCode) ? directive.exitCode : 0;
 fs.writeSync(1, JSON.stringify({ type: "system", subtype: "init", session_id: "live-stub" }) + "\\n");
 fs.writeSync(1, JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "live headless stub finished " + tag }) + "\\n");
+if (directive.lingerAfterResult === true) {
+  record("result-printed", "");
+  let waited = 0;
+  while (!fs.existsSync(dir + "/release")) {
+    if (waited > 20 * 60 * 1000) process.exit(124);
+    sleep(100);
+    waited += 100;
+  }
+}
 process.exit(exitCode);
 `;
 
@@ -291,8 +316,8 @@ function startRun(
   env: NodeJS.ProcessEnv = {},
 ): StartedRun {
   const child = childProcess.spawn(
-    process.execPath,
-    [...cliEntryArgv(), "--workspace", fixture.projectRoot, "run", "claude", "--prompt-file", promptFile, ...flags],
+    cliCommand().command,
+    [...cliCommand().args, "--workspace", fixture.projectRoot, "run", "claude", "--prompt-file", promptFile, ...flags],
     {
       cwd: REPO_ROOT,
       env: { ...fixture.env, RUNFREE_INVOCATION_CWD: REPO_ROOT, RUNFREE_PROJECT_ROOT: REPO_ROOT, ...env },
@@ -533,8 +558,8 @@ type Watcher = Readonly<{ output: () => string; stop: () => Promise<void> }>;
 
 async function startApprovalsWatcher(fixture: LiveFixture): Promise<Watcher> {
   const child = childProcess.spawn(
-    process.execPath,
-    [...cliEntryArgv(), "--workspace", fixture.projectRoot, "approvals", "--watch", "--no-bell"],
+    cliCommand().command,
+    [...cliCommand().args, "--workspace", fixture.projectRoot, "approvals", "--watch", "--no-bell"],
     {
       cwd: REPO_ROOT,
       env: { ...fixture.env, RUNFREE_INVOCATION_CWD: REPO_ROOT, RUNFREE_PROJECT_ROOT: REPO_ROOT },
@@ -696,6 +721,42 @@ describe("headless runs (runfree run) on the real backend", () => {
     }
   }, TEST_TIMEOUT_MS);
 
+  coreTest("an agent that prints its final result but does not exit is stopped after the grace, keeping its success", async () => {
+    const tag = "linger";
+    let run: StartedRun | undefined;
+    try {
+      // The bound is far above the shortened grace, so only the grace can end it.
+      const started = Date.now();
+      run = startRun(fixture, writePrompt(fixture, { tag, lingerAfterResult: true }), ["--timeout", "300s"], {
+        RUNFREE_TEST_HEADLESS_FINAL_EVENT_GRACE_MS: String(LINGER_GRACE_MS),
+      });
+      const outcome = await finishRun(run, 300_000 + RUN_READY_TIMEOUT_MS, "lingering run");
+      const elapsedMs = Date.now() - started;
+      expect(fs.existsSync(path.join(stubDir(fixture, tag), "result-printed")), "the stub never printed its result").toBe(true);
+      expect(fs.existsSync(path.join(stubDir(fixture, tag), "release")), "the stub was released, so it exited on its own").toBe(false);
+      expect(outcome.status, `the lingering run did not exit 0: ${describeOutput(outcome.output, 4000)}`).toBe(0);
+      expect(elapsedMs, "the lingering run ran into its timeout instead of the grace").toBeLessThan(300_000);
+      expect(outcome.stdout, "the run printed the agent's final message").toContain(`live headless stub finished ${tag}`);
+      expect(outcome.stdout, "the run did not say it stopped the agent")
+        .toContain("note: the agent did not exit after its final result, so Runfree stopped its container");
+      const recorded = readRunJson(outcome);
+      expect(recorded, "lingering run.json").toMatchObject({
+        outcome: "success",
+        exitCode: 0,
+        teardown: "confirmed",
+        stoppedAfterFinalEvent: true,
+        streamsDrained: true,
+      });
+      expect(recorded.containerId, "the lingering run recorded no container").toBeDefined();
+      expect(containerExists(recorded.containerId as string), "the lingering run's container outlived the run").toBe(false);
+      expect(inboxPrompts(paths), "the lingering run's prompt file outlived the run").toEqual([]);
+      expect(runLockPresent(paths), "the run lock outlived the stopped run").toBe(false);
+    } finally {
+      await abandonRun(run, fixture, tag);
+      await forceCleanSessions(fixture);
+    }
+  }, TEST_TIMEOUT_MS);
+
   coreTest("with a watcher attached and an interactive session live, the run's ask write is denied at once and counted while the interactive write is held", async () => {
     const tag = "watcher";
     let standing: StandingSessionHandle | undefined;
@@ -823,12 +884,15 @@ describe("headless runs (runfree run) on the real backend", () => {
     const dockerfile = path.join(fixture.projectRoot, ".runfree", "image", "Dockerfile");
     const approved = fs.readFileSync(dockerfile);
     const since = nowSeconds() - 2;
+    // The window opens before this test, so it can hold the container the
+    // previous test created. Those are named here and not counted below.
+    const earlier = new Set(sessionContainerCreates(project, since, nowSeconds() + 1));
     try {
       fs.appendFileSync(dockerfile, "\n# headless live tranche: an unapproved change\n");
       const outcome = await finishRun(startRun(fixture, writePrompt(fixture, { tag })), RUN_REFUSAL_TIMEOUT_MS, "pending-approval run");
       expect(outcome.status, `a pending approval did not refuse with 65: ${describeOutput(outcome.output, 4000)}`).toBe(65);
       expect(outcome.output, "the refusal does not name the approval").toMatch(/approv/iu);
-      expect(sessionContainerCreates(project, since, nowSeconds()), "a session container was created before the refusal").toEqual([]);
+      expect(sessionContainerCreates(project, since, nowSeconds() + 1).filter((id) => !earlier.has(id)), "a session container was created before the refusal").toEqual([]);
       expect(fs.existsSync(stubDir(fixture, tag)), "the agent ran despite the refusal").toBe(false);
       const recorded = readRunJson(outcome);
       expect(recorded, "pending-approval run.json").toMatchObject({ outcome: "refused", exitCode: 65, agentStatus: null });
@@ -879,10 +943,10 @@ describe("headless runs (runfree run) on the real backend", () => {
     let normal: StartedRun | undefined;
     try {
       // 1. A run whose container ignores signals and whose stop is refused.
-      stuck = startRun(fixture, writePrompt(fixture, { tag: stuckTag, hold: true, ignoreSignals: true }), ["--timeout", "240s"], shimEnv);
+      stuck = startRun(fixture, writePrompt(fixture, { tag: stuckTag, hold: true, ignoreSignals: true }), ["--timeout", `${WAITED_OUT_TIMEOUT_SECONDS}s`], shimEnv);
       await waitForStubReady(fixture, stuckTag, stuck);
       fs.writeFileSync(refuseMarker, "");
-      const stuckOutcome = await finishRun(stuck, 240_000 + RUN_FINISH_TIMEOUT_MS, "unconfirmed-teardown run");
+      const stuckOutcome = await finishRun(stuck, WAITED_OUT_TIMEOUT_SECONDS * 1000 + RUN_FINISH_TIMEOUT_MS, "unconfirmed-teardown run");
       expect(stuckOutcome.status, `a timed-out run did not exit 67: ${describeOutput(stuckOutcome.output, 4000)}`).toBe(67);
       const stuckRecord = readRunJson(stuckOutcome);
       expect(stuckRecord, "unconfirmed run.json").toMatchObject({ outcome: "timeout", exitCode: 67, teardown: "unconfirmed" });
@@ -911,11 +975,11 @@ describe("headless runs (runfree run) on the real backend", () => {
 
       // 4. A normal timeout: confirmed teardown, and nothing left behind.
       const normalTag = "normal-timeout";
-      normal = startRun(fixture, writePrompt(fixture, { tag: normalTag, hold: true }), ["--timeout", "90s"]);
+      normal = startRun(fixture, writePrompt(fixture, { tag: normalTag, hold: true }), ["--timeout", `${WAITED_OUT_TIMEOUT_SECONDS}s`]);
       await waitForStubReady(fixture, normalTag, normal);
       expect(inboxPrompts(paths), "the normal run's prompt is not in the inbox while it runs").toHaveLength(1);
       expect(runLockPresent(paths), "the normal run does not hold the run lock").toBe(true);
-      const normalOutcome = await finishRun(normal, 90_000 + RUN_FINISH_TIMEOUT_MS, "normal-timeout run");
+      const normalOutcome = await finishRun(normal, WAITED_OUT_TIMEOUT_SECONDS * 1000 + RUN_FINISH_TIMEOUT_MS, "normal-timeout run");
       expect(normalOutcome.status, `a timed-out run did not exit 67: ${describeOutput(normalOutcome.output, 4000)}`).toBe(67);
       const normalRecord = readRunJson(normalOutcome);
       expect(normalRecord, "normal-timeout run.json").toMatchObject({ outcome: "timeout", exitCode: 67, teardown: "confirmed" });

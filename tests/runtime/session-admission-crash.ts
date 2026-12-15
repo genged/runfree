@@ -72,8 +72,7 @@ import {
   tryAcquireProjectLifecycleLock,
   tryAcquireProjectLifecycleLockWithRetry,
 } from "../../packages/cli/src/runtime/sessions.ts";
-import { runtimeValidationMarkerStatus } from "../../packages/cli/src/runtime/state.ts";
-import { createMatrixRuntimeIO } from "./session-admission-matrix-io.ts";
+import { createMatrixRuntimeIO, readRuntimeValidationMarkerForRunner } from "./session-admission-matrix-io.ts";
 import { renderFailure } from "./session-admission-failure.ts";
 import { SESSION_FILES_DIR } from "@runfree/runtime-contracts/session-file";
 
@@ -671,7 +670,7 @@ function resolveProject(workspace: string) {
   const activePlan = activeRuntimePlanFromContext(generatedContext);
   const activeContext = runtimeContextFromActivePlan(activePlan);
   const contract = createRuntimeSecurityContract(activePlan);
-  const validation = runtimeValidationMarkerStatus(activeContext, io, { contractHash: contract.contractHash });
+  const validation = readRuntimeValidationMarkerForRunner(activeContext, io, { contractHash: contract.contractHash });
   if (!validation.proof || validation.issue) {
     throw new Error(`runtime lacks an exact current validation proof: ${validation.issue ?? "missing proof"}`);
   }

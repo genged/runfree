@@ -19,10 +19,10 @@ import {
 } from "./session-containers.ts";
 import {
   accountSessionAgentImageReferences,
+  assertExactStoppedLiveOwnerClassification,
   assertSessionContainersAbsent,
   observeSessionContainersAbsent,
   SESSION_CONTAINER_ABSENCE_FORMAT,
-  SESSION_CONTAINER_ABSENCE_TIMEOUT_MS,
   type SessionContainerInventoryExecutor,
   allocateSessionSourceIp,
   classifySessionContainerReconciliation,
@@ -734,6 +734,76 @@ describe("session-container reconciliation", () => {
     expect(blocked.uncertainContainerIds).toEqual(["e".repeat(64)]);
   });
 
+  // The incident: a dependency-prep helper whose client was killed stayed
+  // `created`, and every later admission refused it as an untrusted session.
+  const helperLabels = {
+    "io.runfree.managed": "true",
+    "io.runfree.container-role": "ephemeral-helper",
+    "io.runfree.helper-purpose": "dependency-prep",
+    "io.runfree.label-schema": "1",
+    "io.runfree.lifecycle-owner": "utility",
+    "io.runfree.project-id": PROJECT.projectId,
+    "io.runfree.version": "0.8.0",
+    "io.runfree.image-role": "agent-project",
+    "io.runfree.digest-schema": "1",
+    "io.runfree.image-input-digest": digest("7"),
+  };
+
+  test("a leftover ephemeral helper is not a session: no refusal and no blocked image cleanup", () => {
+    const helper = snapshot(bound(), {
+      containerId: "e".repeat(64),
+      containerName: "trusting_liskov",
+      running: false,
+      sourceIp: undefined,
+      labels: helperLabels,
+    });
+    expect(classifySessionContainerReconciliation({ expectedProject: PROJECT, records: [], containers: [helper] })).toEqual([]);
+    expect(accountSessionAgentImageReferences({ expectedProject: PROJECT, records: [], containers: [helper] }).uncertainContainerIds)
+      .toEqual([]);
+  });
+
+  test.each<[string, Record<string, string>, string | undefined]>([
+    ["a session label", { "io.runfree.session-id": "rf-20260805-abcdef" }, undefined],
+    ["an empty session label", { "io.runfree.admission-contract-epoch": "" }, undefined],
+    ["this project's session name", {}, `runfree-${PROJECT.projectId}-session-rf-20260805-abcdef`],
+  ])("the helper role exempts nothing that also claims a session (%s)", (_name, extra, name) => {
+    const claiming = snapshot(bound(), {
+      containerId: "e".repeat(64),
+      containerName: name ?? "trusting_liskov",
+      running: false,
+      sourceIp: undefined,
+      labels: { ...helperLabels, ...extra },
+    });
+    expect(classifySessionContainerReconciliation({ expectedProject: PROJECT, records: [], containers: [claiming] })
+      .map((classification) => classification.kind)).toEqual(["untrusted-container"]);
+  });
+
+  test("the helper role exempts only this project's id: a compose-scoped helper of no or another project still counts", () => {
+    for (const projectId of [undefined, "ffffffffffff"]) {
+      const labels: Record<string, string> = {
+        "io.runfree.managed": "true",
+        "io.runfree.container-role": "ephemeral-helper",
+        "io.runfree.compose-project": PROJECT.composeProject,
+      };
+      if (projectId !== undefined) labels["io.runfree.project-id"] = projectId;
+      const stray = snapshot(bound(), { containerId: "e".repeat(64), containerName: "stray", running: false, sourceIp: undefined, labels });
+      expect(classifySessionContainerReconciliation({ expectedProject: PROJECT, records: [], containers: [stray] })
+        .map((classification) => classification.kind), String(projectId)).toEqual(["untrusted-container"]);
+    }
+  });
+
+  test.each<[string, string | undefined]>([
+    ["no role", undefined],
+    ["an unknown role", "future-role"],
+    ["a Compose role without Compose labels", "proxy"],
+  ])("a managed project container with %s still counts as a possible session", (_name, role) => {
+    const labels: Record<string, string> = { "io.runfree.managed": "true", "io.runfree.project-id": PROJECT.projectId };
+    if (role !== undefined) labels["io.runfree.container-role"] = role;
+    const unknown = snapshot(bound(), { containerId: "e".repeat(64), containerName: "stray", running: false, sourceIp: undefined, labels });
+    expect(classifySessionContainerReconciliation({ expectedProject: PROJECT, records: [], containers: [unknown] })
+      .map((classification) => classification.kind)).toEqual(["untrusted-container"]);
+  });
+
   test("retains the exact selected identity from a verified live container without a lifecycle record", () => {
     const record = bound();
     const accounting = accountSessionAgentImageReferences({
@@ -776,7 +846,6 @@ describe("the session-container absence listing", () => {
   test("lists every container once, by the exact argv, under its own timeout", () => {
     const { executor } = listing("");
 
-    expect(SESSION_CONTAINER_ABSENCE_TIMEOUT_MS).toBe(5_000);
     expect(exactKeys).toEqual(expect.arrayContaining([...Object.values(L), "com.docker.compose.project"]));
     expect(executor).toHaveBeenCalledTimes(1);
     expect(executor.mock.calls[0]?.[0]).toBe("docker");
@@ -799,7 +868,7 @@ describe("the session-container absence listing", () => {
     ["this project's id label with the session-agent role", { labels: { ...scoped, [L.role]: "session-agent" } }],
     ["this compose project's label with the session-agent role", { labels: { [L.composeProject]: PROJECT.composeProject, [L.role]: "session-agent" } }],
     ["this compose project's label with a session id", { labels: { [L.composeProject]: PROJECT.composeProject, [L.sessionId]: "rf-20260805-abcdef" } }],
-    ["a project-scoped ephemeral helper", { labels: { ...scoped, [L.role]: "ephemeral-helper" } }],
+    ["a project-scoped ephemeral helper that also carries a session label", { labels: { ...scoped, [L.role]: "ephemeral-helper", [L.sessionId]: "rf-20260805-abcdef" } }],
     ["a project-scoped container marked managed, with no role", { labels: { ...scoped, [L.managed]: "true" } }],
     ["a project-scoped container with any other runfree label", { labels: { ...scoped, "io.runfree.future-label": "1" } }],
     ["a present but empty session-id label", { labels: { ...scoped, [L.sessionId]: "" } }],
@@ -807,7 +876,10 @@ describe("the session-container absence listing", () => {
       labels: { ...scoped, [L.composeProject]: PROJECT.composeProject, "io.runfree.session-incarnation": "1".repeat(64) },
     }],
     ["a Compose token forged inside another label's value", {
-      labels: { ...scoped, [L.role]: "ephemeral-helper", "org.example.note": "x,com.docker.compose.project=foo" },
+      labels: { ...scoped, [L.managed]: "true", "org.example.note": "x,com.docker.compose.project=foo" },
+    }],
+    ["a helper role forged inside another label's value", {
+      labels: { ...scoped, [L.managed]: "true", "org.example.note": `x,${L.role}=ephemeral-helper` },
     }],
   ])("%s is present", (_label, input) => {
     const { observation } = listing(`${unrelated}\n${row({ id: "5".repeat(64), ...input })}\n`);
@@ -843,6 +915,10 @@ describe("the session-container absence listing", () => {
       names: `runfree-ingress-vnc-${PROJECT.projectId}-5901`,
       labels: { ...scoped, [L.role]: "ingress-forwarder", [L.managed]: "true" },
     }],
+    ["this project's ephemeral helper", {
+      names: "trusting_liskov",
+      labels: { ...scoped, [L.role]: "ephemeral-helper", [L.managed]: "true", "io.runfree.helper-purpose": "dependency-prep" },
+    }],
     ["this project's Compose-owned proxy", {
       names: `${PROJECT.composeProject}-proxy-1`,
       labels: { ...scoped, [L.role]: "proxy", [L.managed]: "true", "com.docker.compose.project": PROJECT.composeProject },
@@ -875,5 +951,157 @@ describe("the session-container absence listing", () => {
     });
 
     expect(observeSessionContainersAbsent(executor, PROJECT).kind).toBe("unreadable");
+  });
+});
+
+describe("a stopped container under a live owner (todo 194)", () => {
+  // The race: the agent exits, its owner waits for the lifecycle lock, and a
+  // second launch takes the lock first. The owner is alive and its record is
+  // still `attached`, but Docker reports the container stopped with no
+  // endpoint. Shapes come from the inventory parser, not hand-built snapshots.
+  function stoppedInventory(record: SessionContainerRecordV2, overrides: Record<string, unknown> = {}) {
+    const inspect = {
+      Id: record.containerId,
+      Name: `/${record.containerName}`,
+      Image: record.selectedAgentImageId,
+      State: { Running: false },
+      Config: {
+        Labels: {
+          ...sessionContainerLabels(record, "0.3.0"),
+          [RUNFREE_IMAGE_ROLE_LABEL]: AGENT_PROJECT_IMAGE_ROLE,
+          [RUNFREE_DIGEST_SCHEMA_LABEL]: RUNFREE_DIGEST_SCHEMA_VERSION,
+          [RUNFREE_IMAGE_INPUT_DIGEST_LABEL]: record.selectedAgentImageInputDigest,
+        },
+      },
+      // What `docker kill` leaves: the network config stays, the endpoint goes.
+      NetworkSettings: { Networks: { [`${PROJECT.composeProject}_agent_internal`]: {
+        IPAMConfig: { IPv4Address: record.sourceIp },
+        NetworkID: NETWORK_ID,
+        EndpointID: "",
+        IPAddress: "",
+        IPPrefixLen: 0,
+      } } },
+      ...overrides,
+    };
+    return inspectSessionContainerInventory((_executable, args) => (
+      args[0] === "ps"
+        ? { status: 0, stdout: `${record.containerId}\n`, stderr: "" }
+        : { status: 0, stdout: JSON.stringify([inspect]), stderr: "" }
+    ), PROJECT);
+  }
+
+  function attached(): SessionContainerRecordV2 {
+    return { ...provisioning(), state: "attached" };
+  }
+
+  test.each(["attached", "provisioning-running"] as const)(
+    "keeps a %s record whose exact container stopped while its owner is alive",
+    (state) => {
+      const record = { ...provisioning(), state };
+      const containers = stoppedInventory(record);
+      expect(containers[0]).toMatchObject({ running: false });
+      expect(containers[0]?.sourceIp).toBeUndefined();
+      const liveness = vi.fn(() => "alive" as const);
+      const [classification] = classifySessionContainerReconciliation({
+        expectedProject: PROJECT,
+        records: [record],
+        containers,
+        ownerLiveness: liveness,
+      });
+      expect(classification?.kind).toBe("stopped-live-owner");
+      expect(liveness).toHaveBeenCalledWith(record);
+      if (!classification) throw new Error("expected a classification");
+      expect(() => assertExactStoppedLiveOwnerClassification(classification, PROJECT)).not.toThrow();
+      // It is never cleanup authority: the container is its owner's to remove.
+      expect(exactSessionContainerCleanupTarget(classification)).toBeUndefined();
+    },
+  );
+
+  test.each(["dead", "unknown"] as const)("still refuses when the owner is %s", (owner) => {
+    const record = attached();
+    const [classification] = classifySessionContainerReconciliation({
+      expectedProject: PROJECT,
+      records: [record],
+      containers: stoppedInventory(record),
+      ownerLiveness: () => owner,
+    });
+    expect(classification?.kind).toBe("mismatch");
+  });
+
+  test("still refuses when the caller passes no owner liveness", () => {
+    const record = attached();
+    const [classification] = classifySessionContainerReconciliation({
+      expectedProject: PROJECT,
+      records: [record],
+      containers: stoppedInventory(record),
+    });
+    expect(classification?.kind).toBe("mismatch");
+  });
+
+  test("still refuses a stopped container whose identity differs from the record", () => {
+    const record = attached();
+    for (const [label, container] of [
+      ["image", stoppedInventory(record, { Image: digest("f") })],
+      ["incarnation", stoppedInventory({ ...record, sessionIncarnation: "f".repeat(64) })],
+      ["container id", stoppedInventory({ ...record, containerId: "5".repeat(64) })],
+    ] as const) {
+      const [classification] = classifySessionContainerReconciliation({
+        expectedProject: PROJECT,
+        records: [record],
+        containers: container,
+        ownerLiveness: () => "alive",
+      });
+      expect(classification?.kind, label).toBe("mismatch");
+    }
+  });
+
+  test("still refuses a stopped container that keeps an endpoint, and an allocated or revoking record is unchanged", () => {
+    const record = attached();
+    const [withEndpoint] = classifySessionContainerReconciliation({
+      expectedProject: PROJECT,
+      records: [record],
+      containers: [snapshot(record, { running: false, sourceIp: record.sourceIp })],
+      ownerLiveness: () => "alive",
+    });
+    expect(withEndpoint?.kind).toBe("mismatch");
+    for (const [state, other] of [
+      ["allocated", bound()],
+      ["revoking", { ...record, state: "revoking" as const }],
+    ] as const) {
+      const [classification] = classifySessionContainerReconciliation({
+        expectedProject: PROJECT,
+        records: [other],
+        containers: stoppedInventory(other),
+        ownerLiveness: () => "alive",
+      });
+      expect(classification?.kind, state).not.toBe("stopped-live-owner");
+    }
+  });
+
+  test("grants no authority to a copy or to a classification from hand-built snapshots", () => {
+    const record = attached();
+    const [exact] = classifySessionContainerReconciliation({
+      expectedProject: PROJECT,
+      records: [record],
+      containers: stoppedInventory(record),
+      ownerLiveness: () => "alive",
+    });
+    if (!exact) throw new Error("expected a classification");
+    expect(() => assertExactStoppedLiveOwnerClassification({ ...exact }, PROJECT))
+      .toThrow("was not minted from exact reconciliation");
+    expect(() => assertExactStoppedLiveOwnerClassification(exact, {
+      projectId: "fedcba987654",
+      composeProject: "runfree-fedcba987654",
+    })).toThrow("belongs to another identity");
+    const [unproved] = classifySessionContainerReconciliation({
+      expectedProject: PROJECT,
+      records: [record],
+      containers: [snapshot(record, { running: false, sourceIp: undefined })],
+      ownerLiveness: () => "alive",
+    });
+    expect(unproved?.kind).toBe("stopped-live-owner");
+    if (!unproved) throw new Error("expected a classification");
+    expect(() => assertExactStoppedLiveOwnerClassification(unproved, PROJECT))
+      .toThrow("was not minted from exact reconciliation");
   });
 });

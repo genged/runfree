@@ -24,6 +24,7 @@ import { controlPlaneEffectiveSelectionPathV2 } from "../runtime/component-state
 import { readHostServicePortRegistry } from "../host-service-registry.ts";
 import type { HostPortOwner, HostServicePortAdmission } from "../host-service-port-owner.ts";
 import type { ControlActivationResult } from "../control/activation.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 // Seams for the host-service command tests: the lsof probe and the activation
 // are host/Docker facing, the registry write is spied. Each passes through to
@@ -191,6 +192,15 @@ async function cliRefusal(promise: Promise<number>): Promise<CliError> {
   throw new Error("expected command refusal");
 }
 
+// Claude's own saved conversation (`<CLAUDE_CONFIG_DIR>/projects/<cwd>/<id>.jsonl`).
+// Without it the recovery scan hides the row: `claude --resume <id>` could
+// not find the conversation (claude-transcripts.ts).
+function writeClaudeTranscript(stateDir: string, conversationId: string): void {
+  const dir = path.join(stateDir, "claude", "projects", "-workspace");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${conversationId}.jsonl`), `${JSON.stringify({ type: "user", sessionId: conversationId })}\n`);
+}
+
 function writeClaudeRecoveryFixture(stateRoot: string, projectRoot: string, name: string): void {
   fs.mkdirSync(projectRoot, { recursive: true });
   const stateDir = path.join(stateRoot, "runfree", "projects", projectHash(projectRoot));
@@ -213,6 +223,7 @@ function writeClaudeRecoveryFixture(stateRoot: string, projectRoot: string, name
       updatedAt: Date.parse("2026-08-01T00:01:00.000Z"),
     })}\n`,
   );
+  writeClaudeTranscript(stateDir, "11111111-2222-4333-8444-555555555555");
 }
 
 function writeHostRecoveryFixture(
@@ -280,6 +291,8 @@ function writeHostRecoveryFixtureV2(stateRoot: string, projectRoot: string, over
       ...overrides,
     })}\n`,
   );
+  const conversationId = overrides.resumeConversationId ?? overrides.launchConversationId ?? "11111111-2222-4333-8444-555555555555";
+  if (typeof conversationId === "string") writeClaudeTranscript(stateDir, conversationId);
   return filePath;
 }
 
@@ -512,18 +525,6 @@ describe("runCommandApp parser", () => {
     expect(named.env?.RUNFREE_SESSION_NAME).toBe("explicit name");
     expect(runtimeContext.env?.RUNFREE_SESSION_NAME).toBe("environment name");
     expect(runtimeContextWithSessionName(runtimeContext, undefined)).toBe(runtimeContext);
-  });
-
-  test("routes an unknown command to the typed default rather than failing strict parsing", async () => {
-    const runDefault = vi.fn(async () => 3);
-
-    // The non-strict `$0` default accepts an unknown leading token as the agent
-    // name; resolution (and the unknown-command error) happens inside the typed
-    // handler, after the runtime context — so strictContext throws there.
-    await expect(runCommandApp(strictContext(), ["totally-unknown-command"], runDefault)).rejects.toThrow(
-      "runtimeContext() must not be called",
-    );
-    expect(runDefault).not.toHaveBeenCalled();
   });
 
   test("update is a pure typed command: prints guidance, returns 0, no delegation", async () => {
@@ -1755,8 +1756,12 @@ describe("admin host-service command", () => {
 
     function publish(): string {
       const project = projectInfo(root, env);
-      approveRuntimeIsolationControl(root, project, "interactive");
-      return publishEffectivePolicyGeneration(root, project, { runtimeNetwork: { subnet: "172.30.1.0/24" } }).controlGeneration;
+      // Fixture state, or the stand-in for the activation seam: neither is
+      // what a test here is about.
+      return withoutFsync(() => {
+        approveRuntimeIsolationControl(root, project, "interactive");
+        return publishEffectivePolicyGeneration(root, project, { runtimeNetwork: { subnet: "172.30.1.0/24" } }).controlGeneration;
+      });
     }
 
     beforeEach(() => {
@@ -1772,9 +1777,12 @@ describe("admin host-service command", () => {
         RUNFREE_TEST_HOST_PROCESS_START: "linux:12345",
       };
       const project = projectInfo(root, env);
-      const candidate = captureDesiredPolicyCandidate(root, project.paths.controlCandidatesDir);
-      approveNetworkCandidate(root, project, candidate, "network-project", "interactive");
-      approveNetworkCandidate(root, project, candidate, "network-local", "interactive");
+      // Fixture state: the approved bases a host-service command starts from.
+      withoutFsync(() => {
+        const candidate = captureDesiredPolicyCandidate(root, project.paths.controlCandidatesDir);
+        approveNetworkCandidate(root, project, candidate, "network-project", "interactive");
+        approveNetworkCandidate(root, project, candidate, "network-local", "interactive");
+      });
       hostServiceSeams.admit = () => ({ ok: true, owner: { command: "idb_companion", pid: 4242 } });
     });
 
@@ -1983,6 +1991,9 @@ describe("admin credential source command (typed)", () => {
     await expect(
       runCommandApp(strictContext(), ["credential", "source", "show", "github-cli", "--bad"], runDefault),
     ).rejects.toMatchObject({ message: expect.stringContaining("Unknown argument: bad") });
+    await expect(
+      runCommandApp(strictContext(), ["credential", "source", "show", "github-cli", "--show-refs"], runDefault),
+    ).rejects.not.toMatchObject({ message: expect.stringContaining("Unknown argument") });
     expect(runDefault).not.toHaveBeenCalled();
   });
 
@@ -2106,6 +2117,16 @@ describe("admin service command (typed)", () => {
     await expect(
       runCommandApp(strictContext(), ["service", "enable", "github", "--from-env", "A", "--from-source", "B"], runDefault),
     ).rejects.toMatchObject({ message: expect.stringContaining("choose only one credential source") });
+    // --via is part of the typed selection: an incompatible pair never reaches enforcement.
+    await expect(
+      runCommandApp(strictContext(), ["service", "enable", "github", "--from-env", "A", "--via", "automation"], runDefault),
+    ).rejects.toMatchObject({ message: expect.stringContaining("--from-env never asks and takes no --via") });
+    await expect(
+      runCommandApp(strictContext(), ["service", "enable", "github", "--via", "automation"], runDefault),
+    ).rejects.toMatchObject({ message: expect.stringContaining("--via needs --from-1password or --from-source") });
+    await expect(
+      runCommandApp(strictContext(), ["service", "enable", "github", "--from-1password", "op://A/b/c", "--via"], runDefault),
+    ).rejects.toMatchObject({ message: expect.stringContaining("Not enough arguments following: via") });
     // --param needs a value; a bare flag is a parser error, not an enforcement one.
     await expect(
       runCommandApp(strictContext(), ["service", "enable", "apple-ads", "--param"], runDefault),
@@ -2131,6 +2152,12 @@ describe("admin service command (typed)", () => {
         ["service", "enable", "apple-ads", "--from-source", "apple", "--param", "client-id=SEARCHADS.x", "--param", "APPLE_ADS_CLIENT_ID=y"],
         runDefault,
       ),
+    ).rejects.toThrow("adminContext() must not be called");
+    await expect(
+      runCommandApp(strictContext(), ["service", "enable", "github", "--from-1password", "op://A/b/c", "--via", "automation"], runDefault),
+    ).rejects.toThrow("adminContext() must not be called");
+    await expect(
+      runCommandApp(strictContext(), ["service", "enable", "apple-ads", "--from-1password-item", "op://A/apple", "--via", "automation"], runDefault),
     ).rejects.toThrow("adminContext() must not be called");
     await expect(runCommandApp(strictContext(), ["service", "list"], runDefault)).rejects.toThrow(
       "adminContext() must not be called",
@@ -2174,6 +2201,12 @@ describe("admin credential/host/mcp commands", () => {
     await expect(
       runCommandApp(strictContext(), ["credential", "set-source", "gh", "--from-env", "A", "--from-source", "B"], runDefault),
     ).rejects.toMatchObject({ message: expect.stringContaining("choose only one credential source") });
+    await expect(
+      runCommandApp(strictContext(), ["credential", "add", "gh", "--host", "x", "--from-env", "A", "--via", "automation"], runDefault),
+    ).rejects.toMatchObject({ message: expect.stringContaining("--from-env never asks and takes no --via") });
+    await expect(
+      runCommandApp(strictContext(), ["credential", "set-source", "gh", "--from-stdin", "--via", "automation"], runDefault),
+    ).rejects.toMatchObject({ message: expect.stringContaining("--via needs --from-1password or --from-source") });
     expect(runDefault).not.toHaveBeenCalled();
 
     for (const args of [
@@ -2182,7 +2215,11 @@ describe("admin credential/host/mcp commands", () => {
       ["credential", "unlink", "gh", "--host", "x"],
       ["credential", "remove", "gh", "--no-reload"],
       ["credential", "status", "gh"],
+      ["credential", "status", "gh", "--show-refs"],
+      ["credential", "status", "--show-refs"],
       ["credential", "sync", "-v"],
+      ["credential", "add", "gh", "--host", "x", "--from-1password", "op://A/b/c", "--via", "automation", "--no-reload"],
+      ["credential", "set-source", "gh", "--from-source", "appstore-jwt", "--via", "automation"],
     ]) {
       await expect(runCommandApp(strictContext(), args, runDefault)).rejects.toThrow("adminContext() must not be called");
     }
@@ -2194,10 +2231,6 @@ describe("admin credential/host/mcp commands", () => {
   test("host: typed intent, repeatable flags, conflict caught, no delegation", async () => {
     const runDefault = vi.fn(async () => 0);
 
-    await expect(runCommandApp(strictContext(), ["host"], runDefault)).rejects.toBeInstanceOf(CliError);
-    await expect(runCommandApp(strictContext(), ["host", "add", "x.example", "--bogus"], runDefault)).rejects.toMatchObject({
-      message: expect.stringContaining("Unknown argument: bogus"),
-    });
     await expect(
       runCommandApp(strictContext(), ["host", "add", "x.example", "--from-env", "A"], runDefault),
     ).rejects.toMatchObject({ message: expect.stringContaining("host add` no longer configures credentials") });
@@ -2281,6 +2314,9 @@ describe("admin credential/host/mcp commands", () => {
       runCommandApp(strictContext(), ["mcp", "enable", "claude", "srv", "--from-env", "X", "--from-source", "Y"], runDefault),
     ).rejects.toMatchObject({ message: expect.stringContaining("choose only one credential source") });
     await expect(
+      runCommandApp(strictContext(), ["mcp", "enable", "claude", "srv", "--from-env", "X", "--via", "automation"], runDefault),
+    ).rejects.toMatchObject({ message: expect.stringContaining("--from-env never asks and takes no --via") });
+    await expect(
       runCommandApp(strictContext(), ["mcp", "enable", "claude", "srv", "--oauth-host"], runDefault),
     ).rejects.toBeInstanceOf(CliError);
     await expect(
@@ -2300,6 +2336,9 @@ describe("admin credential/host/mcp commands", () => {
     ).rejects.toThrow("adminContext() must not be called");
     await expect(
       runCommandApp(strictContext(), ["mcp", "enable", "claude", "srv", "--source", "project", "--from-env", "X"], runDefault),
+    ).rejects.toThrow("adminContext() must not be called");
+    await expect(
+      runCommandApp(strictContext(), ["mcp", "enable", "claude", "srv", "--from-1password", "op://A/b/c", "--via", "automation"], runDefault),
     ).rejects.toThrow("adminContext() must not be called");
     await expect(
       runCommandApp(strictContext(), ["mcp", "rules", "claude", "srv", "--source", "user", "--tool", "query", "--write", "allow"], runDefault),

@@ -61,6 +61,12 @@ describe("verification lane", () => {
     }
   });
 
+  test("runs every unit-test file with a module cache of its own", () => {
+    // The local default shares one module cache per worker. This lane is
+    // where a file that depends on what an earlier file loaded is caught.
+    expect(workflow).toMatch(/^env:\n(?: .*\n)*? {2}RUNFREE_TEST_ISOLATE: "1"\n/m);
+  });
+
   test("installs pnpm, Node, and Bun before the build", () => {
     const pnpmIndex = workflow.indexOf("uses: pnpm/action-setup@");
     const bunSetupIndex = workflow.indexOf("uses: oven-sh/setup-bun@");
