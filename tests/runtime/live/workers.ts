@@ -63,7 +63,17 @@ export function describeMemoryLimit(result: LiveRuntimeWorkers): string | undefi
 }
 
 export const LAUNCH_PEER_STRESS_ENV = "LAUNCH_PEER_STRESS";
+/** Set to `1` by `make test-runtime-stress`: the full-scale default below. */
+export const LAUNCH_PEER_FULL_SCALE_ENV = "LAUNCH_PEER_FULL_SCALE";
+/** The scale run's stress count, capped by memory. */
 export const DEFAULT_LAUNCH_PEER_STRESS = 24;
+/**
+ * The gate's stress count. What the gate asserts is the path each launch
+ * takes beside held peers, with one peer churning between launches; that needs
+ * several peers, not a large count. The large count is a measurement and runs
+ * by hand (`make test-runtime-stress`).
+ */
+export const GATE_LAUNCH_PEER_STRESS = 4;
 // Each held peer is a session container, its host-side runfree process, and
 // a Docker client: ~155 MiB at the 2026-12-05 memory kill on a 3.8 GiB VM,
 // which happened with ~21 peers held. The reserve covers the proxy, the
@@ -80,9 +90,12 @@ export const LAUNCH_PEER_RESERVE_BYTES = 1.5 * GIB;
  */
 export function launchPeerStress(input: Readonly<{
   configured: string | undefined;
+  /** The scale run (`LAUNCH_PEER_FULL_SCALE=1`) rather than the gate. */
+  fullScale?: boolean;
   dockerMemoryBytes: () => number | undefined;
 }>): Readonly<{ stress: number; note?: string }> {
   const { configured } = input;
+  const preferred = input.fullScale === true ? DEFAULT_LAUNCH_PEER_STRESS : GATE_LAUNCH_PEER_STRESS;
   if (configured !== undefined && configured !== "") {
     if (!/^(0|[1-9][0-9]*)$/u.test(configured)) {
       throw new Error(`${LAUNCH_PEER_STRESS_ENV} must be a non-negative integer, got ${JSON.stringify(configured)}`);
@@ -90,11 +103,11 @@ export function launchPeerStress(input: Readonly<{
     return { stress: Number(configured) };
   }
   const memory = input.dockerMemoryBytes();
-  if (memory === undefined) return { stress: DEFAULT_LAUNCH_PEER_STRESS };
+  if (memory === undefined) return { stress: preferred };
   const fit = Math.max(0, Math.floor((memory - LAUNCH_PEER_RESERVE_BYTES) / LAUNCH_PEER_MEMORY_BYTES));
-  if (fit >= DEFAULT_LAUNCH_PEER_STRESS) return { stress: DEFAULT_LAUNCH_PEER_STRESS };
+  if (fit >= preferred) return { stress: preferred };
   return {
     stress: fit,
-    note: `launch-latency: peer stress holds ${fit} peers instead of ${DEFAULT_LAUNCH_PEER_STRESS} (Docker has ${(memory / GIB).toFixed(1)} GiB); set ${LAUNCH_PEER_STRESS_ENV} to override`,
+    note: `launch-latency: peer stress holds ${fit} peers instead of ${preferred} (Docker has ${(memory / GIB).toFixed(1)} GiB); set ${LAUNCH_PEER_STRESS_ENV} to override`,
   };
 }

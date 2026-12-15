@@ -61,10 +61,11 @@ describe("live runtime workers", () => {
 });
 
 describe("launch peer stress", () => {
-  const stressFor = (memoryGiB: number | undefined, configured?: string) => {
+  const stressFor = (memoryGiB: number | undefined, configured?: string, fullScale = true) => {
     let asked = 0;
     const result = launchPeerStress({
       configured,
+      fullScale,
       dockerMemoryBytes: () => {
         asked += 1;
         return memoryGiB === undefined ? undefined : Math.round(memoryGiB * GIB);
@@ -86,6 +87,14 @@ describe("launch peer stress", () => {
       "launch-latency: peer stress holds 11 peers instead of 24 (Docker has 3.8 GiB); set LAUNCH_PEER_STRESS to override",
     );
     expect(stressFor(64).note).toBeUndefined();
+  });
+
+  test("the gate holds a few peers; the scale run holds the full count", () => {
+    expect(stressFor(64, undefined, false)).toEqual({ stress: 4, asked: 1 });
+    expect(stressFor(64, undefined, true)).toEqual({ stress: 24, asked: 1 });
+    expect(stressFor(undefined, undefined, false)).toEqual({ stress: 4, asked: 1 });
+    // The gate's count is capped by memory the same way.
+    expect(stressFor(1.9, undefined, false).stress).toBe(2);
   });
 
   test("unknown Docker memory keeps the default", () => {

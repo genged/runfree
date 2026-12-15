@@ -16,8 +16,9 @@
 //     value, status, watcher, and requests to the credential's host carry on
 //     (credential watcher cancellation).
 //
-// The peer-scaling measurement (extended) launches beside 10 held peers
-// (`LAUNCH_PEER_COUNTS`) and a larger stress count with churn, and writes each launch's
+// The peer-scaling case (extended) launches beside a few held peers and a
+// churning stress step; `make test-runtime-stress` runs it at 10 peers and a
+// larger stress count (`LAUNCH_PEER_COUNTS`), and writes each launch's
 // validation, reconcile/restore, lock hold, handoff/preflight, readiness and
 // exit phases to `LAUNCH_PEER_SCALING_REPORT` when set.
 
@@ -66,7 +67,7 @@ import {
   type HeldLaunches,
   type HeldPeer,
 } from "./warm-peer-support.ts";
-import { LAUNCH_PEER_STRESS_ENV, launchPeerStress, readDockerMemoryBytes } from "./workers.ts";
+import { LAUNCH_PEER_FULL_SCALE_ENV, LAUNCH_PEER_STRESS_ENV, launchPeerStress, readDockerMemoryBytes } from "./workers.ts";
 
 // The fast paths are part of the trust boundary's proof (a warm launch must
 // never skip what a changed runtime needs), so those cases are core; the
@@ -327,14 +328,22 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
   // The default steps are 10 peers and the stress count. Beside no peer and
   // beside one are the warm cases of `launch-latency.live.test.ts` and the
   // first case here; `LAUNCH_PEER_COUNTS=0,1,10` measures them for a report.
-  extendedTest("peer scaling: warm launches beside 10 held peers, and a stress count with churn", async () => {
-    const { stress, note } = launchPeerStress({ configured: process.env[LAUNCH_PEER_STRESS_ENV], dockerMemoryBytes: readDockerMemoryBytes });
+  extendedTest("peer scaling: warm launches beside held peers, and a stress count with churn", async () => {
+    const fullScale = process.env[LAUNCH_PEER_FULL_SCALE_ENV] === "1";
+    const { stress, note } = launchPeerStress({
+      configured: process.env[LAUNCH_PEER_STRESS_ENV],
+      fullScale,
+      dockerMemoryBytes: readDockerMemoryBytes,
+    });
     // Written directly, like the suite's timing lines: console output from a live case is not shown.
     if (note) process.stderr.write(`${note}\n`);
     // A step larger than the stress count would hold more peers than memory allows.
-    const counts = (process.env.LAUNCH_PEER_COUNTS ?? "10").split(",").map(Number)
+    // The gate holds 3 steady peers and a churning step of 4, two launches
+    // each: every launch is still judged beside live peers, and churn still
+    // swaps a peer between launches. The scale run measures 10 and 24.
+    const counts = (process.env.LAUNCH_PEER_COUNTS ?? (fullScale ? "10" : "3")).split(",").map(Number)
       .filter((count) => count <= stress).sort((left, right) => left - right);
-    const runsPerCount = Number(process.env.LAUNCH_PEER_RUNS ?? "3");
+    const runsPerCount = Number(process.env.LAUNCH_PEER_RUNS ?? (fullScale ? "3" : "2"));
     for (const value of [...counts, stress, runsPerCount]) expect(Number.isSafeInteger(value) && value >= 0).toBe(true);
     const samples: Array<Record<string, number | string | boolean | undefined>> = [];
     let peers: HeldPeer[] = [];
