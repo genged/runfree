@@ -32,7 +32,8 @@ import {
   credentialSetSourceIntent,
 } from "../packages/cli/src/admin/options.ts";
 import { flushWarnings } from "../packages/cli/src/warnings.ts";
-import { cliCommand, } from "../tests/support/prebuilt-entry.ts";
+import { runCliInProcess, spawnCli } from "../tests/support/in-process-cli.ts";
+import { withoutFsync } from "../tests/support/without-fsync.ts";
 
 export const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
 
@@ -210,12 +211,14 @@ export async function runAdmin(
   }
 }
 
-// Subprocess driver for the typed `runfree` CLI (yargs grammar). Used only for
-// tests that exercise parser-level behavior the typed intents do not model
-// (e.g. rejecting a mistyped flag): those failures live in the yargs strict
-// parser, not in any intent, so they cannot be reproduced by calling an intent
-// in-process. Env isolation mirrors runAdmin's in-process state.
-export function runAdminCli(args: string[], options: { input?: string; extraEnv?: NodeJS.ProcessEnv } = {}): AdminRunResult {
+// Driver for the typed `runfree` CLI entry (yargs grammar), run inside this
+// worker (tests/support/in-process-cli.ts); a call that pipes stdin runs as a
+// real subprocess of the prebuilt bundle. Used only for tests that exercise
+// parser-level behavior the typed intents do not model (e.g. rejecting a
+// mistyped flag): those failures live in the yargs strict parser, not in any
+// intent, so they cannot be reproduced by calling an intent. Env isolation
+// mirrors runAdmin's in-process state.
+export async function runAdminCli(args: string[], options: { input?: string; extraEnv?: NodeJS.ProcessEnv } = {}): Promise<AdminRunResult> {
   fs.mkdirSync(home, { recursive: true });
   const env = {
     ...process.env,
@@ -231,15 +234,12 @@ export function runAdminCli(args: string[], options: { input?: string; extraEnv?
     RUNFREE_TEST_FAKE_DOCKER: "1",
     ...options.extraEnv,
   };
-  const result = childProcess.spawnSync(
-    cliCommand().command,
-    [...cliCommand().args, "--workspace", tmp, ...args],
-    { cwd: repoRoot, encoding: "utf8", env, input: options.input },
-  );
+  const run = options.input === undefined ? runCliInProcess : spawnCli;
+  const result = await run(["--workspace", tmp, ...args], { cwd: repoRoot, env, input: options.input });
   return {
     status: result.status ?? 1,
-    stderr: result.stderr ?? "",
-    stdout: result.stdout ?? "",
+    stderr: result.stderr,
+    stdout: result.stdout,
   };
 }
 
@@ -327,6 +327,10 @@ export function tokenSyncRuntimeContext(env: NodeJS.ProcessEnv = {}) {
 // minimal empty desired policy is captured, approved, and published once per
 // test project — swapping the project policy file back afterwards so each
 // test's own policy fixture is untouched.
+// Fixture publication only: it runs without fsync (about a quarter of this
+// suite). The admin action under test runs outside it and keeps its real
+// fsyncs.
+
 export function ensureSelectedEffectiveControls(): void {
   const project = adminProjectInfoForTokenSync();
   if (fs.existsSync(path.join(project.paths.controlProxyDir, "active.json"))) return;
@@ -335,11 +339,13 @@ export function ensureSelectedEffectiveControls(): void {
   fs.mkdirSync(path.dirname(policyPath), { recursive: true });
   fs.writeFileSync(policyPath, '{"version":2,"hosts":[]}\n');
   try {
-    const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
-    approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
-    approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
-    approveRuntimeIsolationControl(tmp, project, "interactive");
-    publishEffectivePolicyGeneration(tmp, project);
+    withoutFsync(() => {
+      const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
+      approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
+      approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
+      approveRuntimeIsolationControl(tmp, project, "interactive");
+      publishEffectivePolicyGeneration(tmp, project);
+    });
   } finally {
     if (original === undefined) fs.rmSync(policyPath, { force: true });
     else fs.writeFileSync(policyPath, original);
@@ -357,11 +363,13 @@ export function selectEffectiveControlsFromProjectPolicy(): void {
   // compiled from the same hosts and tokens with the version stamp added.
   fs.writeFileSync(policyPath, `${JSON.stringify({ version: 2, ...JSON.parse(original) }, null, 2)}\n`);
   try {
-    const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
-    approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
-    approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
-    approveRuntimeIsolationControl(tmp, project, "interactive");
-    publishEffectivePolicyGeneration(tmp, project);
+    withoutFsync(() => {
+      const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
+      approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
+      approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
+      approveRuntimeIsolationControl(tmp, project, "interactive");
+      publishEffectivePolicyGeneration(tmp, project);
+    });
   } finally {
     fs.writeFileSync(policyPath, original);
   }
@@ -394,9 +402,10 @@ export function expectedTokenSyncComponents() {
 
 // The startup-provided validation proof a warm launch hands the admin state.
 export function tokenSyncValidatedRuntime(proxyId = "proxy-id") {
+  const contract = expectedTokenSyncContract();
   return {
-    components: expectedTokenSyncComponents(),
-    contractHash: expectedTokenSyncContractHash(),
+    components: contract.components,
+    contractHash: contract.contractHash ?? "",
     mcpOAuthCallbackPort: mcpOAuthCallbackPort(tmp),
     mcpOAuthCallbackTopologyVersion: 2 as const,
     projectId: projectHash(tmp),
@@ -529,9 +538,12 @@ export function installTokenSyncDockerFake(options: {
   const fakeProxySecretStore = new Set<string>();
   // Tmpfs writes seen per token, for FAKE_DOCKER_MARKER_SWAP_ON_WRITE.
   const fakeProxyWriteCounts = new Map<string, number>();
+  // One contract for both fields: each `expectedTokenSync*` call rebuilds the
+  // whole runtime plan.
+  const expectedContract = expectedTokenSyncContract();
   const validationMarkerJson = JSON.stringify({
-    components: expectedTokenSyncComponents(),
-    contractHash: expectedTokenSyncContractHash(),
+    components: expectedContract.components,
+    contractHash: expectedContract.contractHash ?? "",
     mcpOAuthCallbackPort: mcpOAuthCallbackPort(tmp),
     mcpOAuthCallbackTopologyVersion: 2,
     proofVersion: 4,

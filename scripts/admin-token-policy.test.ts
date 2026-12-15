@@ -154,16 +154,16 @@ describe("admin credential policy commands", () => {
 
     // Parser-level rejection of mistyped flags lives in the yargs strict parser,
     // not in any typed intent, so these run through the typed CLI subprocess.
-    const domainAdd = runAdminCli(["host", "add", "raw.githubusercontent.com", "--no-relod"]);
-    const tokenSet = runAdminCli(["credential", "set-source", "github", "--from-soruce", "github-cli"]);
-    const sourceAdd = runAdminCli(["credential", "source", "add", "github-cli", "--replcae-source", "--", "gh", "auth", "token"], {
+    const domainAdd = await runAdminCli(["host", "add", "raw.githubusercontent.com", "--no-relod"]);
+    const tokenSet = await runAdminCli(["credential", "set-source", "github", "--from-soruce", "github-cli"]);
+    const sourceAdd = await runAdminCli(["credential", "source", "add", "github-cli", "--replcae-source", "--", "gh", "auth", "token"], {
       extraEnv: { PATH: fakeSource.fakeBin },
     });
     // Conflicting credential sources are a parser-level rejection too (not an unknown
     // flag); it must also fail before any service revision / policy / credential
     // write. Spec security-regression example: `service enable github --from-env A
     // --from-source B`.
-    const serviceConflict = runAdminCli(["service", "enable", "github", "--from-env", "A", "--from-source", "B"]);
+    const serviceConflict = await runAdminCli(["service", "enable", "github", "--from-env", "A", "--from-source", "B"]);
 
     expect(domainAdd.status).not.toBe(0);
     expect(domainAdd.stderr).toContain("Unknown argument: no-relod");
@@ -455,13 +455,13 @@ exit 0
     // Missing name and missing `--` separator are yargs-grammar errors (the `--`
     // split assigns positionals); no typed intent models the argv shape, so these
     // two run through the typed CLI subprocess.
-    const missingName = runAdminCli(["credential", "source", "add", "--", "gh"], {
+    const missingName = await runAdminCli(["credential", "source", "add", "--", "gh"], {
       extraEnv: { PATH: hostSource.fakeBin },
     });
     expect(missingName.status).not.toBe(0);
     expect(missingName.stderr).toContain("runfree credential source add");
 
-    const missingSeparator = runAdminCli(["credential", "source", "add", "github-cli", "gh"], {
+    const missingSeparator = await runAdminCli(["credential", "source", "add", "github-cli", "gh"], {
       extraEnv: { PATH: hostSource.fakeBin },
     });
     expect(missingSeparator.status).not.toBe(0);
@@ -5994,14 +5994,14 @@ describe("1password connection sources", () => {
       expect(result.stderr).not.toContain("SSSSSSSS");
     });
 
-    test("the command reads --token-stdin into the intent and rejects positional extras", () => {
+    test("the command reads --token-stdin into the intent and rejects positional extras", async () => {
       const fake = installFakeKeychainAndOp();
       // A malformed token proves the stdin path reaches the intent; the shape
       // check refuses before any spawn, so no fake has to cross the process.
-      const piped = runAdminCli(["credential", "source", "1password", "automation", "--token-stdin"], { input: "ghp_not_a_service_account\n", extraEnv: connectionEnv(fake) });
+      const piped = await runAdminCli(["credential", "source", "1password", "automation", "--token-stdin"], { input: "ghp_not_a_service_account\n", extraEnv: connectionEnv(fake) });
       expect(piped.status).not.toBe(0);
       expect(piped.stderr).toContain("this is not a 1Password service account token (it starts with ops_)");
-      const extra = runAdminCli(["credential", "source", "1password", "automation", "extra"], { extraEnv: connectionEnv(fake) });
+      const extra = await runAdminCli(["credential", "source", "1password", "automation", "extra"], { extraEnv: connectionEnv(fake) });
       expect(extra.status).not.toBe(0);
       expect(extra.stderr).toContain("Unknown argument: extra");
       expect(sourceRegistryText()).toBe("");
@@ -6716,15 +6716,15 @@ describe("1password connection sources", () => {
       expect(fs.existsSync(tokenConfigPath())).toBe(false);
     });
 
-    test("the command line carries --via into the selection", () => {
+    test("the command line carries --via into the selection", async () => {
       writeFixtureRepo(exampleTokenPolicy(["github"]));
       const fake = installFakeKeychainAndOp();
       // Selection refusals come before any spawn, so no fake has to cross the process.
-      const invalid = runAdminCli(["credential", "set-source", "github", "--from-1password", "op://A/b/c", "--via", "Not-A-Name!", "--no-sync"], { extraEnv: connectionEnv(fake) });
+      const invalid = await runAdminCli(["credential", "set-source", "github", "--from-1password", "op://A/b/c", "--via", "Not-A-Name!", "--no-sync"], { extraEnv: connectionEnv(fake) });
       expect(invalid.status).not.toBe(0);
       expect(invalid.stderr).toContain("invalid source name: Not-A-Name!");
       expect(fs.existsSync(tokenConfigPath())).toBe(false);
-      const pair = runAdminCli(["credential", "set-source", "github", "--from-env", "GITHUB_TOKEN", "--via", "automation", "--no-sync"], { extraEnv: connectionEnv(fake) });
+      const pair = await runAdminCli(["credential", "set-source", "github", "--from-env", "GITHUB_TOKEN", "--via", "automation", "--no-sync"], { extraEnv: connectionEnv(fake) });
       expect(pair.status).not.toBe(0);
       expect(pair.stderr).toContain("--from-env never asks and takes no --via");
     });
@@ -6997,9 +6997,9 @@ describe("1password connection sources", () => {
       expectNoSentinel(startupSync.stdout, startupSync.stderr, watch.stdout, watch.stderr, fs.readFileSync(docker.dockerLog, "utf8"));
     });
 
-    test("the hidden --unattended flag reaches the watch through the command line", () => {
+    test("the hidden --unattended flag reaches the watch through the command line", async () => {
       writeFixtureRepo(exampleTokenPolicy(["github"]));
-      const result = runAdminCli(["credential", "sync", "--unattended"]);
+      const result = await runAdminCli(["credential", "sync", "--unattended"]);
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain("--unattended only applies with --watch");
     });

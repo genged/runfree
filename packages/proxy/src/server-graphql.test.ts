@@ -11,12 +11,16 @@ import {
   httpsViaProxy,
   openConnectTunnel,
   parseHttpResponse,
+  sharedProxyFamily,
   startHttpsUpstream,
   startProxy,
   tlsHandshakeOverTunnel,
   tmp,
   type ProxyResponse,
+  installProxyServerTestFixture,
 } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 // Like httpsViaProxy, but resolves as soon as a complete HTTP response
 // (headers plus content-length bytes) has arrived instead of waiting for the
@@ -96,6 +100,26 @@ async function startGraphqlProxy(writeAction: "deny" | "ask" = "deny") {
 }
 
 describe("proxy server GraphQL endpoint classification", () => {
+  // Shared family (server.test-harness.ts, "Shared proxy families"): the three
+  // cases after the first, on one deny-posture proxy and one upstream. The
+  // first case keeps a proxy of its own.
+  //
+  // Why sharing is sound: under a deny posture a request is classified from
+  // its own method, path and body alone; there is no hold, grant or OAuth
+  // state. No case reads proxy output, and the family sends eight
+  // `write-denied` refusals, under the event limit. The upstream records a
+  // request before it answers, so `forwarded.expected`, the count of
+  // requests the cases forwarded on purpose, is exact when a case checks it:
+  // a denied request that reached upstream shows as a wrong count.
+  const GRAPHQL_FAMILY = "GraphQL classification under a deny posture";
+  const graphqlFamily = sharedProxyFamily(GRAPHQL_FAMILY, {
+    setup: async () => ({ ...await startGraphqlProxy(), forwarded: { expected: 0 } }),
+    finalCheck: ({ forwarded, upstream }) => {
+      expect(upstream.requests).toHaveLength(forwarded.expected);
+    },
+  });
+  const graphqlFamilyReached = `shared proxy family "${GRAPHQL_FAMILY}": the upstream saw a request that this case or an earlier case of the family should not have forwarded`;
+
   test("a pure query POST is a read: forwarded with the injected credential", async () => {
     const { proxy, upstream } = await startGraphqlProxy();
     const body = JSON.stringify({ query: "query Viewer { viewer { login } }" });
@@ -112,8 +136,9 @@ describe("proxy server GraphQL endpoint classification", () => {
     expect(upstream.requests[0].headers.authorization).toBe("Bearer real-proxy-token");
   }, 20_000);
 
+  // Shared (GraphQL family).
   test("mutations, batches, persisted-query, oversize, and compressed bodies classify write and never reach upstream", async () => {
-    const { proxy, upstream } = await startGraphqlProxy();
+    const { forwarded, proxy, upstream } = await graphqlFamily.get();
     const cases: Array<{ label: string; body: string; headers?: Record<string, string> }> = [
       {
         label: "mutation",
@@ -161,22 +186,28 @@ describe("proxy server GraphQL endpoint classification", () => {
       expect(response.raw, testCase.label).toContain("x-runfree-blocked: write-denied");
       expect(response.raw, testCase.label).not.toContain("real-proxy-token");
     }
-    expect(upstream.requests).toHaveLength(0);
+    expect(upstream.requests, graphqlFamilyReached).toHaveLength(forwarded.expected);
   }, 30_000);
 
+  // Shared (GraphQL family).
   test("GET-based GraphQL is a read by construction and needs no parsing", async () => {
-    const { proxy, upstream } = await startGraphqlProxy();
+    const { forwarded, proxy, upstream } = await graphqlFamily.get();
     const response = await httpsViaProxy({
       proxyPort: proxy.port,
       targetPort: upstream.port,
       path: "/graphql?query=%7Bviewer%7Blogin%7D%7D",
     });
+    // Counted only when the forward happened, so a failure here does not
+    // also fail the cases after it.
+    if (response.statusCode === 200) forwarded.expected += 1;
     expect(response.statusCode).toBe(200);
-    expect(upstream.requests).toHaveLength(1);
+    expect(upstream.requests, graphqlFamilyReached).toHaveLength(forwarded.expected);
+    expect(upstream.requests.at(-1)?.url).toBe("/graphql?query=%7Bviewer%7Blogin%7D%7D");
   }, 20_000);
 
+  // Shared (GraphQL family).
   test("non-declared endpoints keep the plain conservative classification", async () => {
-    const { proxy, upstream } = await startGraphqlProxy();
+    const { forwarded, proxy, upstream } = await graphqlFamily.get();
     // POST off the declared endpoint: plain method write, denied — even with
     // a query-shaped body.
     const response = await httpsViaProxy({
@@ -188,6 +219,6 @@ describe("proxy server GraphQL endpoint classification", () => {
       body: JSON.stringify({ query: "query { viewer { login } }" }),
     });
     expect(response.statusCode).toBe(403);
-    expect(upstream.requests).toHaveLength(0);
+    expect(upstream.requests, graphqlFamilyReached).toHaveLength(forwarded.expected);
   }, 20_000);
 });

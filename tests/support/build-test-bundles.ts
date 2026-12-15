@@ -42,9 +42,9 @@ export type BundleSpec = Readonly<{
   compile?: boolean;
 }>;
 
-// The executable `pnpm build:bin` ships, built with the same flags, so the
-// suites spawn the CLI users run.
-const CLI_BUNDLE: BundleSpec = { entry: CLI_BUNDLE_ENTRY, outfile: CLI_BINARY_PATH, external: [], compile: true };
+// The executable `pnpm build:bin` ships, built with the same flags: every
+// spawned CLI (`cliCommand()`) is the CLI users run.
+const CLI_BINARY: BundleSpec = { entry: CLI_BUNDLE_ENTRY, outfile: CLI_BINARY_PATH, external: [], compile: true };
 
 /**
  * A package's third-party dependencies, as `bun build --external` patterns.
@@ -64,7 +64,7 @@ function thirdPartyExternals(packageDir: string): readonly string[] {
 
 /** What the ordinary (non-Docker) suite spawns. */
 export const UNIT_BUNDLES: readonly BundleSpec[] = [
-  CLI_BUNDLE,
+  CLI_BINARY,
   // Third-party dependencies stay external: `mockttp-adapter.ts` pins mockttp
   // internals through `createRequire`, and a bundled second mockttp instance
   // would not share the trusted-socket metadata of the one loaded from disk
@@ -88,7 +88,7 @@ export const UNIT_BUNDLES: readonly BundleSpec[] = [
  * was minutes of pure interpreter startup per `make test-runtime`.
  */
 export const LIVE_BUNDLES: readonly BundleSpec[] = [
-  CLI_BUNDLE,
+  CLI_BINARY,
   { entry: SESSION_ADMISSION_CRASH_ENTRY_SOURCE, outfile: SESSION_ADMISSION_CRASH_BUNDLE_PATH, external: [] },
   { entry: SESSION_ADMISSION_MATRIX_ENTRY_SOURCE, outfile: SESSION_ADMISSION_MATRIX_BUNDLE_PATH, external: [] },
 ];
@@ -106,32 +106,21 @@ export function resolveDeclaredBun(bunw: string = BUNW_PATH): BunResolution {
   return { unavailable: firstLine?.trim() ?? String(probe.error ?? `exit ${probe.status}`) };
 }
 
-function buildBundle(bun: string, { entry, outfile, external, compile }: BundleSpec): void {
+/** The side file Bun writes a bundle's source map to. */
+function sourceMapPath(outfile: string): string {
+  return `${outfile}.map`;
+}
+
+function compileBinary(bun: string, entry: string, outfile: string): void {
   fs.mkdirSync(path.dirname(outfile), { recursive: true });
-  // Build to a temporary name and rename into place: a concurrently running
-  // Vitest invocation spawning the bundle must see the previous complete file
-  // or the new one, never a partial write.
+  // Staged and renamed into place, like a bundle.
   const staging = `${outfile}.building-${process.pid}`;
-  const result = childProcess.spawnSync(
-    bun,
-    compile
-      ? ["build", entry, ...BUN_COMPILE_FLAGS, `--outfile=${staging}`]
-      : [
-        "build",
-        entry,
-        "--target=node",
-        "--packages=bundle",
-        ...external.map((pattern) => `--external=${pattern}`),
-        "--sourcemap=inline",
-        `--outfile=${staging}`,
-      ],
-    { cwd: repoRoot, encoding: "utf8" },
-  );
-  if (result.error || result.status !== 0) {
+  const result = childProcess.spawnSync(bun, ["build", entry, ...BUN_COMPILE_FLAGS, `--outfile=${staging}`], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  if (result.error || result.status !== 0 || !fs.existsSync(staging)) {
     fs.rmSync(staging, { force: true });
-    // The declared Bun is present but cannot bundle the entry. Fail the run
-    // instead of silently falling back: the release binary is built the same
-    // way, so this is a real breakage worth surfacing here.
     throw new Error(
       `test bundle build failed for ${path.relative(repoRoot, entry)}:\n${result.stderr ?? String(result.error)}`,
     );
@@ -139,18 +128,66 @@ function buildBundle(bun: string, { entry, outfile, external, compile }: BundleS
   fs.renameSync(staging, outfile);
 }
 
+function buildBundle(bun: string, entry: string, outfile: string, external: readonly string[]): void {
+  fs.mkdirSync(path.dirname(outfile), { recursive: true });
+  // Build under temporary names and rename into place: a concurrently running
+  // Vitest invocation spawning the bundle must see the previous complete file
+  // or the new one, never a partial write.
+  const staging = `${outfile}.building-${process.pid}`;
+  const stagedBundle = path.join(staging, path.basename(outfile));
+  const result = childProcess.spawnSync(
+    bun,
+    [
+      "build",
+      entry,
+      "--target=node",
+      "--packages=bundle",
+      ...external.map((pattern) => `--external=${pattern}`),
+      // A side file, not inline. Node reads and scans the whole bundle on
+      // every start, and an inline map triples the CLI bundle (4 MB of code,
+      // 10 MB of map): measured, 182 ms per start inline against 100 ms
+      // linked. Node opens the map only when it prints a stack trace.
+      "--sourcemap=linked",
+      `--outdir=${staging}`,
+      `--entry-naming=${path.basename(outfile)}`,
+    ],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  if (result.error || result.status !== 0 || !fs.existsSync(stagedBundle)) {
+    fs.rmSync(staging, { recursive: true, force: true });
+    // The declared Bun is present but cannot bundle the entry. Fail the run
+    // instead of silently falling back: the release binary is built the same
+    // way, so this is a real breakage worth surfacing here.
+    throw new Error(
+      `test bundle build failed for ${path.relative(repoRoot, entry)}:\n${result.stderr ?? String(result.error)}`,
+    );
+  }
+  // The map first: a start between the two renames then pairs the previous
+  // bundle with the new map (a wrong line in a stack trace at worst), never a
+  // bundle with no map.
+  if (fs.existsSync(sourceMapPath(stagedBundle))) fs.renameSync(sourceMapPath(stagedBundle), sourceMapPath(outfile));
+  fs.renameSync(stagedBundle, outfile);
+  fs.rmSync(staging, { recursive: true, force: true });
+}
+
 export function buildAll(bundles: readonly BundleSpec[], bunw: string = BUNW_PATH): void {
   const resolution = resolveDeclaredBun(bunw);
   if ("unavailable" in resolution) {
     // Never leave a stale bundle behind for the harnesses to prefer over
     // current sources.
-    for (const { outfile } of bundles) fs.rmSync(outfile, { force: true });
+    for (const { outfile } of bundles) {
+      fs.rmSync(outfile, { force: true });
+      fs.rmSync(sourceMapPath(outfile), { force: true });
+    }
     process.stderr.write(
       `test bundles: ./bunw could not provide the declared Bun (${resolution.unavailable}); subprocess tests will spawn through tsx (slower)\n`,
     );
     return;
   }
-  for (const spec of bundles) buildBundle(resolution.bun, spec);
+  for (const { entry, outfile, external, compile } of bundles) {
+    if (compile) compileBinary(resolution.bun, entry, outfile);
+    else buildBundle(resolution.bun, entry, outfile, external);
+  }
 }
 
 const builtThisInvocation = new Set<string>();

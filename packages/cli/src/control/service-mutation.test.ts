@@ -17,6 +17,7 @@ import { approveNetworkCandidate, readControlApprovalSelection } from "./approva
 import { captureDesiredPolicyCandidate } from "./candidates.ts";
 import { compileDesiredPolicies } from "./compiler.ts";
 import { mutateDesiredService, reconcileDesiredService } from "./service-mutation.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 const digest = (value: string): string => `sha256:${value.repeat(64).slice(0, 64)}`;
 const entry = (host: string, marker = "a"): DesiredServiceEntry => ({
@@ -656,9 +657,12 @@ describe("typed desired service mutation", () => {
     };
     const project = projectInfo(root, env);
     context = { projectRoot: root, project, runtimeRoot: path.join(root, "runtime"), env };
-    const candidate = captureDesiredPolicyCandidate(root, project.paths.controlCandidatesDir);
-    approveNetworkCandidate(root, project, candidate, "network-project", "interactive");
-    approveNetworkCandidate(root, project, candidate, "network-local", "interactive");
+    // Fixture state: the approved bases a mutation starts from.
+    withoutFsync(() => {
+      const candidate = captureDesiredPolicyCandidate(root, project.paths.controlCandidatesDir);
+      approveNetworkCandidate(root, project, candidate, "network-project", "interactive");
+      approveNetworkCandidate(root, project, candidate, "network-local", "interactive");
+    });
   });
 
   afterEach(() => {

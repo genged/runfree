@@ -2,7 +2,9 @@ import { describe, expect, test } from "vitest";
 
 import { RUNFREE_VERSION } from "../packages/cli/src/embedded-assets.generated.ts";
 import { projectHash } from "../packages/cli/src/project-identity.ts";
-import { tmp, runBinWrapperCli } from "./installable-cli.test-harness.ts";
+import { tmp, runBinWrapperCli, installCliTestFixture } from "./installable-cli.test-harness.ts";
+
+installCliTestFixture();
 
 // The one file that spawns the real `bin/runfree.js` wrapper (which re-spawns
 // the CLI's TypeScript on the declared Bun, or through tsx without it). Every

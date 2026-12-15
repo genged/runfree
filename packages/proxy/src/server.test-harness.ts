@@ -1,7 +1,13 @@
-// Shared harness for the proxy server test files. Importing this module
-// registers the per-test temp-dir and child/server cleanup hooks, so it must
-// only be imported from Vitest test files. The tests are split across several
-// files so their proxy subprocess spawns run on parallel worker threads.
+// Shared harness for the proxy server test files. A test file calls
+// `installProxyServerTestFixture()` once at its top to register the per-test
+// temp-dir and child/server cleanup hooks: a hook registered when this module
+// loads would reach only the first file that imports it wherever files share
+// one module cache. The tests are split across several files so their proxy
+// subprocess spawns run on parallel workers.
+//
+// A proxy start costs about half a second, so a family of cases that send
+// independent requests to identically configured proxies may share one:
+// `sharedProxyFamily` below, which also states when sharing is sound.
 import childProcess from "node:child_process";
 import fs from "node:fs";
 import type { ServerResponse } from "node:http";
@@ -10,7 +16,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
-import { afterEach, beforeEach } from "vitest";
+import { afterAll, afterEach, beforeEach } from "vitest";
 
 import {
   createSessionAdmissionEligibility,
@@ -26,15 +32,47 @@ import { OBSERVE_LOG_ENV, observePreloadArgs, type ObservedRead, readObservedRea
 
 const repoRoot = path.resolve(new URL("../../..", import.meta.url).pathname);
 
+// The temp dir of the running test. While a shared family sets itself up
+// (`sharedProxyFamily`), it is that family's own temp dir.
 export let tmp: string;
 const children = new Set<childProcess.ChildProcess>();
 export const servers = new Set<https.Server>();
+
+// Who owns what `startProxy` and the upstream starters create: the running
+// test (stopped by the per-test `afterEach`) or the shared family that is
+// setting itself up (stopped when its suite ends).
+type ResourceOwner = {
+  children: Set<childProcess.ChildProcess>;
+  servers: Set<https.Server>;
+  // Spawn proxies that exit when this process goes away, however it goes.
+  exitWithParent: boolean;
+};
+const perTestOwner: ResourceOwner = { children, servers, exitWithParent: false };
+let currentOwner: ResourceOwner = perTestOwner;
+
+// Preloaded into a shared family's proxy: its stdin is a pipe only this
+// process holds, so the pipe ends when this process exits or is killed, and
+// the proxy exits with it. A per-test proxy never outlives its test; a shared
+// one would otherwise outlive a worker that died before its `afterAll`.
+const EXIT_WITH_PARENT_PRELOAD = `data:text/javascript,${encodeURIComponent(
+  'process.stdin.on("end",()=>process.exit(0));process.stdin.on("error",()=>process.exit(0));process.stdin.resume();',
+)}`;
+
+// Output of a proxy from one point on (`RunningProxy.mark`).
+export type ProxyOutputView = {
+  output: () => string;
+  waitForOutput: (pattern: string | RegExp, label?: string) => Promise<void>;
+};
 
 export type RunningProxy = {
   caCertPath: string;
   caKeyPath: string;
   // Present with `observe: true`: secret-dir and resolved-hosts reads so far.
   observedReads?: () => ObservedRead[];
+  // A view of the output written from now on. A case on a shared proxy reads
+  // and waits through its own mark, so a sibling's earlier output can neither
+  // satisfy its waits nor break its "never logged" checks.
+  mark: () => ProxyOutputView;
   output: () => string;
   policyPath: string;
   port: number;
@@ -244,6 +282,11 @@ export function replaceFileAtomically(filePath: string, contents: string): void 
   fs.renameSync(tmpPath, filePath);
 }
 
+// For a test that waits a write-approval hold out: the proxy's test seam for
+// a hold shorter than the host's 5 s minimum. A test that decides a hold
+// keeps the ordinary window, so a loaded host cannot time its decision out.
+export const SHORT_WRITE_APPROVAL_HOLD_ENV = { PROXY_TEST_WRITE_APPROVAL_HOLD_MS: "1500" } as const;
+
 // A hang backstop, not a budget: every caller waits for something that must
 // happen, and a loaded host can take well past 8 s to start a proxy child.
 export async function waitUntil(predicate: () => boolean, label: string, timeoutMs = 20_000): Promise<void> {
@@ -300,6 +343,8 @@ export async function startProxy(options: {
   stateDir?: string;
   umask?: number;
 }): Promise<RunningProxy> {
+  // Read before the first await: the owner is whoever called.
+  const owner = currentOwner;
   const stateDir = options.stateDir ?? fs.mkdtempSync(path.join(tmp, "proxy-state-"));
   const policyPath = path.join(stateDir, "network-policy.json");
   const secretDir = path.join(stateDir, "secrets");
@@ -327,7 +372,8 @@ export async function startProxy(options: {
   const umaskArgs = options.umask === undefined ? [] : ["--import", `data:text/javascript,process.umask(${options.umask})`];
   const observeLogPath = options.observe === true ? path.join(stateDir, "observed-reads.jsonl") : undefined;
   const observeArgs = observeLogPath === undefined ? [] : observePreloadArgs();
-  const child = childProcess.spawn(process.execPath, [...umaskArgs, ...observeArgs, ...proxyServerEntryArgv()], {
+  const exitWithParentArgs = owner.exitWithParent ? ["--import", EXIT_WITH_PARENT_PRELOAD] : [];
+  const child = childProcess.spawn(process.execPath, [...umaskArgs, ...observeArgs, ...exitWithParentArgs, ...proxyServerEntryArgv()], {
     cwd: repoRoot,
     env: proxyServerEnv({
       PORT: "0",
@@ -343,23 +389,50 @@ export async function startProxy(options: {
       ...options.extraEnv,
       ...(observeLogPath === undefined ? {} : { [OBSERVE_LOG_ENV]: observeLogPath }),
     }),
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: [owner.exitWithParent ? "pipe" : "ignore", "pipe", "pipe"],
   });
-  children.add(child);
+  owner.children.add(child);
   child.stdout?.setEncoding("utf8");
   child.stderr?.setEncoding("utf8");
-  child.stdout?.on("data", (chunk: string) => {
+  // Woken by each chunk the child writes, so a wait ends when the line it
+  // waits for arrives, not at the next tick of a poll.
+  const outputWaiters = new Set<() => void>();
+  const appendOutput = (chunk: string): void => {
     output += chunk;
-  });
-  child.stderr?.on("data", (chunk: string) => {
-    output += chunk;
-  });
+    for (const check of Array.from(outputWaiters)) check();
+  };
+  child.stdout?.on("data", appendOutput);
+  child.stderr?.on("data", appendOutput);
 
-  const waitForOutput = async (pattern: string | RegExp, label = String(pattern)): Promise<void> => {
-    await waitUntil(() => {
-      const current = output;
-      return typeof pattern === "string" ? current.includes(pattern) : pattern.test(current);
-    }, `${label}\n${output}`);
+  // The bound is the same hang backstop `waitUntil` uses. `from` is where the
+  // searched output starts: 0, or a mark's offset.
+  const waitForOutputFrom = (from: number, pattern: string | RegExp, label = String(pattern), timeoutMs = 20_000): Promise<void> => {
+    const matched = (): boolean => {
+      const searched = from === 0 ? output : output.slice(from);
+      return typeof pattern === "string" ? searched.includes(pattern) : pattern.test(searched);
+    };
+    if (matched()) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const check = (): void => {
+        if (!matched()) return;
+        clearTimeout(timer);
+        outputWaiters.delete(check);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        outputWaiters.delete(check);
+        reject(new Error(`timed out waiting for ${label}\n${output}`));
+      }, timeoutMs);
+      outputWaiters.add(check);
+    });
+  };
+  const waitForOutput = (pattern: string | RegExp, label?: string): Promise<void> => waitForOutputFrom(0, pattern, label);
+  const mark = (): ProxyOutputView => {
+    const from = output.length;
+    return {
+      output: () => output.slice(from),
+      waitForOutput: (pattern, label) => waitForOutputFrom(from, pattern, label),
+    };
   };
 
   await Promise.race([
@@ -379,6 +452,7 @@ export async function startProxy(options: {
     caCertPath,
     caKeyPath,
     ...(observeLogPath !== undefined ? { observedReads: () => readObservedReads(observeLogPath) } : {}),
+    mark,
     output: () => output,
     policyPath,
     port,
@@ -386,7 +460,7 @@ export async function startProxy(options: {
     ...(sessionIdentity !== undefined ? { sessionRegistryDir: sessionIdentity.registryDir } : {}),
     stop: async () => {
       await stopChild(child);
-      children.delete(child);
+      owner.children.delete(child);
     },
     verboseDir,
     waitForOutput,
@@ -405,8 +479,12 @@ export function createUpstreamCertificate(dir: string, options: {
     childProcess.execFileSync("openssl", [
       "req",
       "-x509",
+      // An EC key: generating it takes about 5 ms, an RSA-2048 key 80 ms or
+      // more, and nothing here depends on the upstream's key type.
       "-newkey",
-      "rsa:2048",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:prime256v1",
       "-nodes",
       "-keyout",
       keyPath,
@@ -448,7 +526,8 @@ export async function startHttpsUpstream(options: {
     response.setHeader("content-type", "application/json");
     response.end(JSON.stringify({ ok: true, url: request.url }));
   });
-  servers.add(server);
+  const owner = currentOwner;
+  owner.servers.add(server);
   server.on("connection", () => {
     acceptedConnections += 1;
   });
@@ -470,7 +549,7 @@ export async function startHttpsUpstream(options: {
       await new Promise<void>((resolve, reject) => {
         server.close((error) => error ? reject(error) : resolve());
       });
-      servers.delete(server);
+      owner.servers.delete(server);
     },
   };
 }
@@ -504,7 +583,8 @@ export async function startSseUpstream(): Promise<{
     open.add(response);
     response.once("close", () => open.delete(response));
   });
-  servers.add(server);
+  const owner = currentOwner;
+  owner.servers.add(server);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => resolve());
@@ -532,7 +612,7 @@ export async function startSseUpstream(): Promise<{
       await new Promise<void>((resolve, reject) => {
         server.close((error) => error ? reject(error) : resolve());
       });
-      servers.delete(server);
+      owner.servers.delete(server);
     },
   };
 }
@@ -639,7 +719,8 @@ export async function startMcpOAuthUpstream(options: {
       response.end(JSON.stringify({ error: "not found" }));
     });
   });
-  servers.add(server);
+  const owner = currentOwner;
+  owner.servers.add(server);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => resolve());
@@ -655,7 +736,7 @@ export async function startMcpOAuthUpstream(options: {
       await new Promise<void>((resolve, reject) => {
         server.close((error) => error ? reject(error) : resolve());
       });
-      servers.delete(server);
+      owner.servers.delete(server);
     },
   };
 }
@@ -875,18 +956,196 @@ export async function httpsRequestOverTunnel(tlsSocket: tls.TLSSocket, options: 
   return parseHttpResponse(Buffer.concat(chunks));
 }
 
-beforeEach(() => {
-  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "runfree-proxy-server-tests-")));
-});
+// ---- Shared proxy families ----
+//
+// `sharedProxyFamily(name, { setup, finalCheck })` gives a family of cases one
+// set of resources (a proxy, its temp dir, upstreams, and whatever `onStop`
+// registers), created by the first case that calls `get()` and stopped when
+// the suite that declared the family ends. The per-test `afterEach` never
+// touches them.
+//
+// Sharing is sound only when every case would get the same answer from a
+// fresh process: the cases start identical proxies, and none depends on, or
+// changes, what the proxy keeps per process. That state includes the denial
+// event limit (10 a minute for each host, reason and port), the denied-tunnel
+// and host-service caps, write-approval grants and denies, OAuth handles, the
+// session registry, and audit mode. A case about first use, a count, a cap or
+// a limit keeps its own proxy. So does one case of every family, unchanged,
+// so a failure that only a fresh process shows still shows.
+//
+// A case on a shared proxy:
+// - takes `proxy.mark()` first and reads output only through it;
+// - makes each negative check ("no dial", "no spool write") at once, after
+//   its own refusal. That check can also catch what an earlier case caused
+//   late, so its message must name the family.
+// The wait that proves nothing happens later runs once, in `finalCheck`,
+// after the family's last case. A failure there cannot name the case that
+// caused it; the error says so and names the family.
 
-afterEach(async () => {
-  for (const child of Array.from(children)) {
-    await stopChild(child);
-    children.delete(child);
-  }
-  for (const server of Array.from(servers)) {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    servers.delete(server);
-  }
-  fs.rmSync(tmp, { recursive: true, force: true });
-});
+type SharedFamilyScope = {
+  // Runs when the family stops, after its proxies and upstreams.
+  onStop: (stop: () => Promise<void> | void) => void;
+  tmp: string;
+};
+
+export type SharedProxyFamily<T> = {
+  // The family's resources. The first call creates them.
+  get: () => Promise<T>;
+};
+
+type LiveFamily = {
+  // The final check, once, then the stop. Never throws: a failed check goes
+  // to `familyFailures`.
+  finish: () => Promise<void>;
+  // For the process exit hook: no awaiting there.
+  killNow: () => void;
+};
+const liveFamilies = new Set<LiveFamily>();
+// Failed final checks, thrown by the file's `afterAll`
+// (`installProxyServerTestFixture`). A family's own hook does not throw:
+// Vitest skips a suite's remaining `afterAll` hooks after one throws, and
+// that would skip the other families' checks and stops.
+const familyFailures: Error[] = [];
+let exitHookInstalled = false;
+
+function installExitHook(): void {
+  if (exitHookInstalled) return;
+  exitHookInstalled = true;
+  // Reached only when a family's `afterAll` and the file's did not run.
+  process.once("exit", () => {
+    for (const family of Array.from(liveFamilies)) family.killNow();
+  });
+}
+
+/**
+ * Declares a shared family in the current suite (or file). Call it where the
+ * suite's hooks are registered, not inside a test. The file must also call
+ * `installProxyServerTestFixture()`: its `afterAll` reports a failed final check.
+ */
+export function sharedProxyFamily<T>(name: string, options: {
+  // What must still hold after the family's last case; see the block comment.
+  finalCheck?: (value: T) => Promise<void> | void;
+  setup: (scope: SharedFamilyScope) => Promise<T>;
+}): SharedProxyFamily<T> {
+  const owner: ResourceOwner = { children: new Set(), servers: new Set(), exitWithParent: true };
+  const stops: Array<() => Promise<void> | void> = [];
+  let familyTmp: string | undefined;
+  let created: Promise<T> | undefined;
+  let finished: Promise<void> | undefined;
+
+  const removeTmp = (): void => {
+    if (familyTmp !== undefined) fs.rmSync(familyTmp, { recursive: true, force: true });
+    familyTmp = undefined;
+  };
+  const stopAll = async (): Promise<void> => {
+    for (const child of Array.from(owner.children)) {
+      await stopChild(child);
+      owner.children.delete(child);
+    }
+    for (const server of Array.from(owner.servers)) {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      owner.servers.delete(server);
+    }
+    for (const stop of stops.splice(0)) await stop();
+    removeTmp();
+  };
+  const finishOnce = async (): Promise<void> => {
+    try {
+      // A failed setup already failed every case that asked for it.
+      const value = await created?.catch(() => undefined);
+      if (value !== undefined && options.finalCheck) await options.finalCheck(value);
+    } catch (error) {
+      familyFailures.push(new Error(
+        `shared proxy family "${name}": the check after the family's last case failed. `
+        + "The cases share one proxy, so this cannot name the case that caused it; "
+        + `run the family's cases one at a time to find it.\n${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      ));
+    }
+    try {
+      await stopAll();
+    } catch (error) {
+      familyFailures.push(new Error(`shared proxy family "${name}" did not stop cleanly`, { cause: error }));
+    } finally {
+      liveFamilies.delete(family);
+    }
+  };
+  const family: LiveFamily = {
+    finish: () => {
+      finished ??= finishOnce();
+      return finished;
+    },
+    killNow: () => {
+      for (const child of owner.children) child.kill("SIGKILL");
+      removeTmp();
+    },
+  };
+
+  const create = async (): Promise<T> => {
+    installExitHook();
+    liveFamilies.add(family);
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "runfree-proxy-server-tests-shared-")));
+    familyTmp = dir;
+    // Tests in a file run one at a time, so nothing else starts a proxy or an
+    // upstream while these two point at the family.
+    const previousOwner = currentOwner;
+    const previousTmp = tmp;
+    currentOwner = owner;
+    tmp = dir;
+    try {
+      return await options.setup({ onStop: (stop) => stops.push(stop), tmp: dir });
+    } finally {
+      currentOwner = previousOwner;
+      tmp = previousTmp;
+    }
+  };
+
+  // After the family's last case. The file's `afterAll` reports a failure.
+  afterAll(async () => {
+    if (created !== undefined) await family.finish();
+  }, 30_000);
+
+  return {
+    get: () => {
+      created ??= create();
+      return created;
+    },
+  };
+}
+
+/** Registers the per-test temp dir and the child and server cleanup. Call once at the top of a test file. */
+export function installProxyServerTestFixture(): void {
+  // Its own variable: `tmp` names a shared family's dir while one sets up.
+  let perTestTmp: string | undefined;
+  beforeEach(() => {
+    perTestTmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "runfree-proxy-server-tests-")));
+    tmp = perTestTmp;
+  });
+
+  afterEach(async () => {
+    for (const child of Array.from(children)) {
+      await stopChild(child);
+      children.delete(child);
+    }
+    for (const server of Array.from(servers)) {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      servers.delete(server);
+    }
+    if (perTestTmp !== undefined) fs.rmSync(perTestTmp, { recursive: true, force: true });
+    perTestTmp = undefined;
+  });
+
+  // Reports every failed family check of the file. Also the backstop: a
+  // family finishes in the `afterAll` of the suite that declared it, and
+  // whatever is still live when the file ends is finished here, so no proxy
+  // outlives its file in a worker that goes on to run other files.
+  afterAll(async () => {
+    for (const family of Array.from(liveFamilies)) await family.finish();
+    const failures = familyFailures.splice(0);
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) {
+      throw new AggregateError(failures, failures.map((failure) => failure.message).join("\n\n"));
+    }
+  }, 60_000);
+}

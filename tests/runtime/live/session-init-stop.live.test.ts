@@ -80,8 +80,10 @@ const SIGINT_EXIT = 130;
  * it is returned.
  *
  * The entry resolves the probe next to itself, so replacing the file in place
- * keeps the stock entry, which is the one under test. A failed poll returns at
- * once, so the entry's own give-up bound is unchanged.
+ * keeps the stock entry, which is the one under test. The entry runs the probe
+ * once with `--wait-ms <bound>`; the wrapper passes its arguments through and
+ * returns the probe's status, so the probe still enforces the entry's give-up
+ * bound and only an active answer is held.
  */
 function stageSlowReadinessProbe(fixture: LiveFixture): void {
   const imageDir = path.join(fixture.projectRoot, ".runfree", "image");

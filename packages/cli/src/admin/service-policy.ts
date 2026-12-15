@@ -981,9 +981,27 @@ export function serviceUndefineIntent(input: ServiceUndefineInput): void {
     : `user-defined service ${id} is not defined at ${displayUserServicePath(result.path, adminEnv())}`);
 }
 
+// The questions `service configure` asks on a terminal. Each defaults to its
+// clack prompt; a caller may answer any of them itself.
+type ServiceConfigureChoice = { value: string; label: string; hint?: string };
+export type ServiceConfigurePrompts = {
+  multiselect(options: { message: string; options: ServiceConfigureChoice[]; initialValues?: string[]; required?: boolean }): Promise<string[] | symbol>;
+  select(options: { message: string; options: ServiceConfigureChoice[]; initialValue?: string }): Promise<string | symbol>;
+  text(options: { message: string; placeholder?: string }): Promise<string | symbol>;
+  confirm(options: { message: string; initialValue?: boolean }): Promise<boolean | symbol>;
+};
+
+export const CLACK_SERVICE_CONFIGURE_PROMPTS: Readonly<ServiceConfigurePrompts> = Object.freeze({
+  multiselect,
+  select,
+  text: clackText,
+  confirm: clackConfirm,
+});
+
 export type DesiredServiceConfigureOptions = {
   apply: (input: ServiceEnableInput) => Promise<void>;
   currentEntry?: DesiredServiceEntry;
+  prompts?: Partial<ServiceConfigurePrompts>;
 };
 
 export async function serviceConfigureIntent(
@@ -991,6 +1009,7 @@ export async function serviceConfigureIntent(
   desired: DesiredServiceConfigureOptions,
 ): Promise<void> {
   requireInteractive("service configure");
+  const prompts: ServiceConfigurePrompts = { ...CLACK_SERVICE_CONFIGURE_PROMPTS, ...desired.prompts };
   const resolved = resolveService(input.id);
   if (!resolved) die(`unknown service: ${input.id} (known: ${knownServiceNames().join(", ")})`);
   const svc = resolved.svc;
@@ -1005,7 +1024,7 @@ export async function serviceConfigureIntent(
   for (const line of userOriginBanner(resolved)) clackLog.warn(line);
   if (record) clackLog.info(`currently enabled at revision ${record.revision}`);
   const previousSkipped = new Set(record?.skippedHosts ?? []);
-  const selectedHosts = await multiselect({
+  const selectedHosts = await prompts.multiselect({
     message: "Select hosts to allow",
     required: true,
     options: svc.hosts.map((host) => ({
@@ -1023,7 +1042,7 @@ export async function serviceConfigureIntent(
   cancelIfClack(selectedHosts);
   const selected = new Set((selectedHosts as string[]).map((host) => host.toLowerCase()));
   const skipHosts = serviceHostNames(svc).filter((host) => !selected.has(host));
-  const posture = await select({
+  const posture = await prompts.select({
     message: "Write posture",
     options: [
       { value: "default", label: "Use project default (writes ask for approval)", hint: "nothing pinned on these hosts; follows the project default if it changes" },
@@ -1037,7 +1056,7 @@ export async function serviceConfigureIntent(
   let tokenSource: ServiceEnableInput["tokenSource"] = { kind: "none" };
   let fromOnePasswordItem: string | undefined;
   if (serviceHasCredential(svc) || serviceHasOAuthCredential(svc)) {
-    const sourceKind = await select({
+    const sourceKind = await prompts.select({
       message: "Credential source",
       options: [
         { value: "skip", label: "Skip for now" },
@@ -1050,19 +1069,19 @@ export async function serviceConfigureIntent(
     });
     cancelIfClack(sourceKind);
     if (sourceKind === "env") {
-      const envName = await clackText({ message: "Env var name" });
+      const envName = await prompts.text({ message: "Env var name" });
       cancelIfClack(envName);
       tokenSource = { kind: "env", env: String(envName) };
     } else if (sourceKind === "1password") {
-      const ref = await clackText({ message: "1Password ref", placeholder: "op://Vault/Item/field" });
+      const ref = await prompts.text({ message: "1Password ref", placeholder: "op://Vault/Item/field" });
       cancelIfClack(ref);
       tokenSource = { kind: "1password", ref: String(ref) };
     } else if (sourceKind === "1password-item") {
-      const ref = await clackText({ message: "1Password item ref", placeholder: "op://Vault/Item" });
+      const ref = await prompts.text({ message: "1Password item ref", placeholder: "op://Vault/Item" });
       cancelIfClack(ref);
       fromOnePasswordItem = String(ref);
     } else if (sourceKind === "source") {
-      const name = await clackText({ message: "Named source" });
+      const name = await prompts.text({ message: "Named source" });
       cancelIfClack(name);
       tokenSource = { kind: "named", name: String(name) };
     }
@@ -1091,7 +1110,7 @@ export async function serviceConfigureIntent(
       ? [`parameters: ${serviceParameters(svc).map((parameter) => `${parameter.key} [${parameter.envVar}]`).join(", ")}`]
       : []),
   ].join("\n"));
-  const confirmed = await clackConfirm({ message: "Apply this service configuration?", initialValue: false });
+  const confirmed = await prompts.confirm({ message: "Apply this service configuration?", initialValue: false });
   cancelIfClack(confirmed);
   if (!confirmed) {
     console.log("not applied");

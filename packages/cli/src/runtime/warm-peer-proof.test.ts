@@ -76,6 +76,7 @@ import {
   type WarmPeerVerdict,
 } from "./warm-peer-proof.ts";
 import type { WarmValidation } from "./warm-proof.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 const EFFECTIVE = effectiveControlPlaneFixture();
 const PROXY_ID = EFFECTIVE.proxyContainerId;
@@ -150,8 +151,10 @@ function peerRecord(index: number, options: {
   };
 }
 
+// Fixture state: the peer records a proof reads. The proof under test runs
+// outside this.
 function writePeer(record: SessionContainerRecordV2): SessionContainerRecordV2 {
-  writeSessionContainerRecordV2(stateDir, SESSION_TEST_PROJECT, record);
+  withoutFsync(() => writeSessionContainerRecordV2(stateDir, SESSION_TEST_PROJECT, record));
   return record;
 }
 

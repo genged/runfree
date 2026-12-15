@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 
-.PHONY: help test test-all test-release test-static test-unit test-agent test-proxy test-security test-property-soak test-mutation test-templates test-cli-e2e test-cli-e2e-live test-runtime test-runtime-core test-runtime-extended test-runtime-smoke test-runtime-stress test-runtime-live test-runtime-live-topology test-runtime-live-managed-launch test-runtime-live-egress test-runtime-live-connect-guard test-runtime-live-request-shape test-runtime-live-audit test-runtime-live-allowlist test-runtime-live-policy-mutation test-runtime-live-mcp-enable test-runtime-live-helper-reclaim test-runtime-live-host-service test-live-session-admission-docker-desktop test-live-session-admission-negative-docker-desktop test-live-session-admission-attached-docker-desktop test-live-session-renewal-docker-desktop test-live-session-independence-docker-desktop test-live-session-admission-crash-docker-desktop test-live-session-admission-drift-docker-desktop test-live-session-entry-gate-docker-desktop reclaim-runtime-sandbox reclaim-runtime-sandbox-apply test-watch test-git test-git-build git-bins-add git-bins-pin
+.PHONY: help test test-all test-release test-static test-unit test-unit-isolated test-agent test-proxy test-security test-property-soak test-mutation test-templates test-cli-e2e test-cli-e2e-live test-runtime test-runtime-core test-runtime-extended test-runtime-smoke test-runtime-stress test-runtime-live test-runtime-live-topology test-runtime-live-managed-launch test-runtime-live-egress test-runtime-live-connect-guard test-runtime-live-request-shape test-runtime-live-audit test-runtime-live-allowlist test-runtime-live-policy-mutation test-runtime-live-mcp-enable test-runtime-live-helper-reclaim test-runtime-live-host-service test-live-session-admission-docker-desktop test-live-session-admission-negative-docker-desktop test-live-session-admission-attached-docker-desktop test-live-session-renewal-docker-desktop test-live-session-independence-docker-desktop test-live-session-admission-crash-docker-desktop test-live-session-admission-drift-docker-desktop test-live-session-entry-gate-docker-desktop reclaim-runtime-sandbox reclaim-runtime-sandbox-apply test-watch test-git test-git-build git-bins-add git-bins-pin
 
 help:
 	@printf '%s\n' \
@@ -10,6 +10,7 @@ help:
 		'  make test-release         Pre-tag gate: the Test workflow'"'"'s checks a release commit must pass (Docker CLI and Bun)' \
 		'  make test-static          Syntax/config checks only' \
 		'  make test-unit            All Vitest suites' \
+		'  make test-unit-isolated   All Vitest suites, each test file with its own module cache (as CI runs them)' \
 		'  make test-agent           Runfree bootstrap Vitest suite' \
 		'  make test-proxy           Proxy Vitest suite' \
 		'  make test-security        Security-sensitive Vitest suites' \
@@ -123,8 +124,14 @@ test-static:
 test-unit:
 	env -u TEST_RUNTIME_BACKEND -u RUNFREE_E2E_ARTIFACT -u RUNFREE_E2E_DOCKER_HOST pnpm test
 
+# The unit suite with a module cache of its own for every test file, as CI
+# runs it (vitest.config.ts, RUNFREE_TEST_ISOLATE). Slower; it catches a file
+# that passes only because an earlier file left something loaded.
+test-unit-isolated:
+	env -u TEST_RUNTIME_BACKEND -u RUNFREE_E2E_ARTIFACT -u RUNFREE_E2E_DOCKER_HOST RUNFREE_TEST_ISOLATE=1 pnpm test
+
 test-agent:
-	pnpm exec vitest run scripts/installable-cli-admin.test.ts scripts/installable-cli-help.test.ts scripts/installable-cli-init.test.ts scripts/installable-cli-intent.test.ts scripts/installable-cli-runtime.test.ts scripts/installable-cli-wrapper.test.ts
+	pnpm exec vitest run scripts/installable-cli-admin.test.ts scripts/installable-cli-help.test.ts scripts/installable-cli-init.test.ts scripts/installable-cli-intent.test.ts scripts/installable-cli-process.test.ts scripts/installable-cli-runtime.test.ts scripts/installable-cli-wrapper.test.ts
 
 test-proxy:
 	pnpm exec vitest run packages/proxy/src/policy.test.ts

@@ -4058,13 +4058,18 @@ describe("token auto refresh stop protocol", () => {
     }
   }
 
-  test("stop closes the lifetime pipe before it signals the watcher", async () => {
-    expect(await stopProbeEvents()).toContain("watcher-sigterm pipe-closed");
-  }, 60_000);
-
+  // One stop, two properties of it: the pipe is closed before the signal, and
+  // the signal reaches only the watcher, not the rest of its process group.
   // The watcher owns its providers' cleanup; a group signal from the parent
   // also kills an in-flight Docker client, turning a completed proxy write
   // into an unknown outcome.
+  test("stop closes the lifetime pipe before it signals the watcher, and signals only the watcher", async () => {
+    const events = await stopProbeEvents();
+    expect(events).toContain("watcher-sigterm pipe-closed");
+    expect(events.some((event) => event.startsWith("watcher-sigterm"))).toBe(true);
+    expect(events).not.toContain("group-member-sigterm");
+  }, 60_000);
+
   // The watcher winds down on its own after the signal: it lets in-flight
   // writes finish and joins its providers, bounded, and it is built to outlive
   // its parent. The session CLI must not wait for that: the probe here stays
@@ -4075,12 +4080,6 @@ describe("token auto refresh stop protocol", () => {
     const events = await stopProbeEvents("stop-and-return", timing);
     expect(events.some((event) => event.startsWith("watcher-sigterm"))).toBe(true);
     expect(timing.exitMs).toBeLessThan(5_000);
-  }, 60_000);
-
-  test("stop signals only the watcher, not the other members of its process group", async () => {
-    const events = await stopProbeEvents();
-    expect(events.some((event) => event.startsWith("watcher-sigterm"))).toBe(true);
-    expect(events).not.toContain("group-member-sigterm");
   }, 60_000);
 });
 

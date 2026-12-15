@@ -24,6 +24,7 @@ import { controlPlaneEffectiveSelectionPathV2 } from "../runtime/component-state
 import { readHostServicePortRegistry } from "../host-service-registry.ts";
 import type { HostPortOwner, HostServicePortAdmission } from "../host-service-port-owner.ts";
 import type { ControlActivationResult } from "../control/activation.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 // Seams for the host-service command tests: the lsof probe and the activation
 // are host/Docker facing, the registry write is spied. Each passes through to
@@ -1737,8 +1738,12 @@ describe("admin host-service command", () => {
 
     function publish(): string {
       const project = projectInfo(root, env);
-      approveRuntimeIsolationControl(root, project, "interactive");
-      return publishEffectivePolicyGeneration(root, project, { runtimeNetwork: { subnet: "172.30.1.0/24" } }).controlGeneration;
+      // Fixture state, or the stand-in for the activation seam: neither is
+      // what a test here is about.
+      return withoutFsync(() => {
+        approveRuntimeIsolationControl(root, project, "interactive");
+        return publishEffectivePolicyGeneration(root, project, { runtimeNetwork: { subnet: "172.30.1.0/24" } }).controlGeneration;
+      });
     }
 
     beforeEach(() => {
@@ -1754,9 +1759,12 @@ describe("admin host-service command", () => {
         RUNFREE_TEST_HOST_PROCESS_START: "linux:12345",
       };
       const project = projectInfo(root, env);
-      const candidate = captureDesiredPolicyCandidate(root, project.paths.controlCandidatesDir);
-      approveNetworkCandidate(root, project, candidate, "network-project", "interactive");
-      approveNetworkCandidate(root, project, candidate, "network-local", "interactive");
+      // Fixture state: the approved bases a host-service command starts from.
+      withoutFsync(() => {
+        const candidate = captureDesiredPolicyCandidate(root, project.paths.controlCandidatesDir);
+        approveNetworkCandidate(root, project, candidate, "network-project", "interactive");
+        approveNetworkCandidate(root, project, candidate, "network-local", "interactive");
+      });
       hostServiceSeams.admit = () => ({ ok: true, owner: { command: "idb_companion", pid: 4242 } });
     });
 

@@ -22,6 +22,7 @@ import {
   type RuntimeTopologyProjectionArtifactV2,
 } from "./topology-digest-v2.ts";
 import type { RuntimeContext } from "./types.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 let temporaryRoot: string;
 
@@ -40,11 +41,14 @@ function ensureSelectedControls(projectRoot: string, project: ProjectInfo): void
   if (!fs.existsSync(project.paths.policyPath)) {
     fs.writeFileSync(project.paths.policyPath, '{"version":2,"hosts":[]}\n');
   }
-  const candidate = captureDesiredPolicyCandidate(projectRoot, project.paths.controlCandidatesDir);
-  approveNetworkCandidate(projectRoot, project, candidate, "network-project", "interactive");
-  approveNetworkCandidate(projectRoot, project, candidate, "network-local", "interactive");
-  approveRuntimeIsolationControl(projectRoot, project, "interactive");
-  publishEffectivePolicyGeneration(projectRoot, project);
+  // Fixture state only, so it is published without fsync.
+  withoutFsync(() => {
+    const candidate = captureDesiredPolicyCandidate(projectRoot, project.paths.controlCandidatesDir);
+    approveNetworkCandidate(projectRoot, project, candidate, "network-project", "interactive");
+    approveNetworkCandidate(projectRoot, project, candidate, "network-local", "interactive");
+    approveRuntimeIsolationControl(projectRoot, project, "interactive");
+    publishEffectivePolicyGeneration(projectRoot, project);
+  });
 }
 
 function projectInfo(projectRoot: string): ProjectInfo {

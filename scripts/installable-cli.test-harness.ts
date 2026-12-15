@@ -1,12 +1,15 @@
-// Shared harness for the installable-cli test files. Importing this module
-// registers the per-test temp-project hooks, so it must only be imported from
-// Vitest test files. The tests are split across several files so their CLI
-// subprocess spawns run on parallel worker threads.
+// Shared harness for the installable-cli test files. A test file calls
+// `installCliTestFixture()` once at its top to register the per-test
+// temp-project hooks: a hook registered when this module loads would reach
+// only the first file that imports it wherever files share one module cache.
+// The tests are split across several files so they run on parallel workers.
 //
-// `runCli`/`runTsCli`/`runCliInProject` spawn the prebuilt CLI bundle when the
-// globalSetup produced one (tests/support/prebuilt-entry.ts), replicating the
-// exact env/cwd contract of the `bin/runfree.js` wrapper where the wrapper was
-// previously in the loop. The wrapper itself keeps subprocess coverage in
+// `runCli`/`runTsCli`/`runCliInProject` run the CLI inside the test worker
+// (tests/support/in-process-cli.ts), with the exact env/cwd contract of the
+// `bin/runfree.js` wrapper where the wrapper was previously in the loop. Their
+// `spawn*` twins run the same invocation as a subprocess of the prebuilt
+// bundle (tests/support/prebuilt-entry.ts), for what only a real process
+// proves. The wrapper itself keeps subprocess coverage in
 // `scripts/installable-cli-wrapper.test.ts` via `runBinWrapperCli`.
 import childProcess from "node:child_process";
 import fs from "node:fs";
@@ -27,7 +30,8 @@ import {
 import type { ActiveRuntimePlan } from "../packages/cli/src/runtime/plan.ts";
 import { selectEffectiveRuntimeGenerationForTest } from "../packages/cli/src/runtime/effective-generation.test-harness.ts";
 import { createRuntimeSecurityContract } from "../packages/cli/src/runtime/security-contract.ts";
-import { cliCommand } from "../tests/support/prebuilt-entry.ts";
+import { runCliInProcess, spawnCli, type CliRunOptions, type CliRunResult } from "../tests/support/in-process-cli.ts";
+import { withoutFsync } from "../tests/support/without-fsync.ts";
 
 export const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
 export const cliPath = path.join(repoRoot, "bin/runfree.js");
@@ -46,13 +50,14 @@ function testPath(extraEnv: NodeJS.ProcessEnv = {}): string {
   return `${defaultFakeBin}${path.delimiter}${process.env.PATH ?? ""}`;
 }
 
-export function runCli(args: string[]): childProcess.SpawnSyncReturns<string> {
+type CliInvocation = [args: string[], options: CliRunOptions];
+
+function cliInvocation(args: string[]): CliInvocation {
   // The bin wrapper would run the CLI with cwd=repoRoot and both wrapper env
   // vars set to its own invocation cwd (also repoRoot here); replicate that
-  // contract exactly around the prebuilt entry.
-  return childProcess.spawnSync(cliCommand().command, [...cliCommand().args, "--workspace", tmp, ...args], {
+  // contract exactly around the CLI entry.
+  return [["--workspace", tmp, ...args], {
     cwd: repoRoot,
-    encoding: "utf8",
     env: {
       ...process.env,
       HOME: hostHome,
@@ -63,13 +68,12 @@ export function runCli(args: string[]): childProcess.SpawnSyncReturns<string> {
       XDG_DATA_HOME: path.join(tmpBase, "xdg-data"),
       XDG_STATE_HOME: path.join(tmpBase, "xdg-state"),
     },
-  });
+  }];
 }
 
-export function runTsCli(args: string[], extraEnv: NodeJS.ProcessEnv = {}): childProcess.SpawnSyncReturns<string> {
-  return childProcess.spawnSync(cliCommand().command, [...cliCommand().args, "--workspace", tmp, ...args], {
+function tsCliInvocation(args: string[], extraEnv: NodeJS.ProcessEnv = {}): CliInvocation {
+  return [["--workspace", tmp, ...args], {
     cwd: repoRoot,
-    encoding: "utf8",
     env: {
       ...process.env,
       HOME: hostHome,
@@ -79,16 +83,15 @@ export function runTsCli(args: string[], extraEnv: NodeJS.ProcessEnv = {}): chil
       ...extraEnv,
       PATH: testPath(extraEnv),
     },
-  });
+  }];
 }
 
-export function runCliInProject(args: string[]): childProcess.SpawnSyncReturns<string> {
+function cliInProjectInvocation(args: string[]): CliInvocation {
   // Exactly what bin/runfree.js does when invoked from the project directory:
-  // the child runs with cwd=repoRoot while both wrapper env vars carry the
+  // the CLI runs with cwd=repoRoot while both wrapper env vars carry the
   // invocation directory.
-  return childProcess.spawnSync(cliCommand().command, [...cliCommand().args, ...args], {
+  return [args, {
     cwd: repoRoot,
-    encoding: "utf8",
     env: {
       ...process.env,
       HOME: hostHome,
@@ -99,7 +102,33 @@ export function runCliInProject(args: string[]): childProcess.SpawnSyncReturns<s
       XDG_DATA_HOME: path.join(tmpBase, "xdg-data"),
       XDG_STATE_HOME: path.join(tmpBase, "xdg-state"),
     },
-  });
+  }];
+}
+
+export function runCli(args: string[]): Promise<CliRunResult> {
+  return runCliInProcess(...cliInvocation(args));
+}
+
+export function runTsCli(args: string[], extraEnv: NodeJS.ProcessEnv = {}): Promise<CliRunResult> {
+  return runCliInProcess(...tsCliInvocation(args, extraEnv));
+}
+
+export function runCliInProject(args: string[]): Promise<CliRunResult> {
+  return runCliInProcess(...cliInProjectInvocation(args));
+}
+
+// The same three invocations as real subprocesses of the prebuilt bundle, for
+// what an in-process run cannot prove (tests/support/in-process-cli.ts).
+export function spawnRunCli(args: string[]): CliRunResult {
+  return spawnCli(...cliInvocation(args));
+}
+
+export function spawnTsCli(args: string[], extraEnv: NodeJS.ProcessEnv = {}): CliRunResult {
+  return spawnCli(...tsCliInvocation(args, extraEnv));
+}
+
+export function spawnCliInProject(args: string[]): CliRunResult {
+  return spawnCli(...cliInProjectInvocation(args));
 }
 
 /**
@@ -107,7 +136,7 @@ export function runCliInProject(args: string[]): childProcess.SpawnSyncReturns<s
  * directory, tsx and all. Slow (~1.5s per spawn); only
  * `scripts/installable-cli-wrapper.test.ts` uses it, to keep the wrapper's
  * argv/env/exit-status wiring under subprocess coverage now that the other
- * harness helpers spawn the prebuilt bundle.
+ * harness helpers do not run the wrapper.
  */
 export function runBinWrapperCli(args: string[]): childProcess.SpawnSyncReturns<string> {
   return childProcess.spawnSync(process.execPath, [cliPath, ...args], {
@@ -137,11 +166,7 @@ export function runtimeTargetForTsCliProject(project: ProjectInfo): {
   plan: ActiveRuntimePlan;
 } {
   if (project.config.version >= 4 && !readActiveControlSelection(project)) {
-    const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
-    approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
-    approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
-    approveRuntimeIsolationControl(tmp, project, "interactive");
-    publishEffectivePolicyGeneration(tmp, project);
+    publishSelectedControlsFixture(project);
   }
   fs.mkdirSync(path.dirname(project.paths.claudeMcpConfigPath), { recursive: true });
   if (!fs.existsSync(project.paths.claudeMcpConfigPath)) {
@@ -158,13 +183,21 @@ export function runtimeTargetForTsCliProject(project: ProjectInfo): {
   return { contract: createRuntimeSecurityContract(plan), plan };
 }
 
+// Fixture state only: approves the project's current desired controls and
+// selects the generation compiled from them. The CLI command a test is about
+// runs outside this, with real fsync.
+function publishSelectedControlsFixture(project: ProjectInfo): void {
+  withoutFsync(() => {
+    const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
+    approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
+    approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
+    approveRuntimeIsolationControl(tmp, project, "interactive");
+    publishEffectivePolicyGeneration(tmp, project);
+  });
+}
+
 export function selectCurrentDesiredControlsForTsCliProject(): void {
-  const project = projectInfo(tmp, tsCliEnv());
-  const candidate = captureDesiredPolicyCandidate(tmp, project.paths.controlCandidatesDir);
-  approveNetworkCandidate(tmp, project, candidate, "network-project", "interactive");
-  approveNetworkCandidate(tmp, project, candidate, "network-local", "interactive");
-  approveRuntimeIsolationControl(tmp, project, "interactive");
-  publishEffectivePolicyGeneration(tmp, project);
+  publishSelectedControlsFixture(projectInfo(tmp, tsCliEnv()));
 }
 
 export function runtimeContractHashForTsCliProject(project: ProjectInfo): string {
@@ -260,26 +293,29 @@ export function dockerSecurityContractProbeShell(): string {
 `;
 }
 
-beforeEach(() => {
-  tmpBase = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "runfree-cli-tests-")));
-  tmp = path.join(tmpBase, "project");
-  hostHome = path.join(tmpBase, "home");
-  defaultFakeBin = path.join(tmpBase, "runfree-default-bin");
-  fs.mkdirSync(tmp, { recursive: true });
-  fs.mkdirSync(hostHome, { recursive: true });
-  fs.mkdirSync(defaultFakeBin, { recursive: true });
-  const dockerPath = path.join(defaultFakeBin, "docker");
-  fs.writeFileSync(dockerPath, [
-    "#!/bin/sh",
-    "case \"$1\" in",
-    "  info|ps) exit 0 ;;",
-    "esac",
-    "exit 1",
-    "",
-  ].join("\n"));
-  fs.chmodSync(dockerPath, 0o755);
-});
+/** Registers the per-test temp project, home and default fake Docker. Call once at the top of a test file. */
+export function installCliTestFixture(): void {
+  beforeEach(() => {
+    tmpBase = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "runfree-cli-tests-")));
+    tmp = path.join(tmpBase, "project");
+    hostHome = path.join(tmpBase, "home");
+    defaultFakeBin = path.join(tmpBase, "runfree-default-bin");
+    fs.mkdirSync(tmp, { recursive: true });
+    fs.mkdirSync(hostHome, { recursive: true });
+    fs.mkdirSync(defaultFakeBin, { recursive: true });
+    const dockerPath = path.join(defaultFakeBin, "docker");
+    fs.writeFileSync(dockerPath, [
+      "#!/bin/sh",
+      "case \"$1\" in",
+      "  info|ps) exit 0 ;;",
+      "esac",
+      "exit 1",
+      "",
+    ].join("\n"));
+    fs.chmodSync(dockerPath, 0o755);
+  });
 
-afterEach(() => {
-  fs.rmSync(tmpBase, { recursive: true, force: true });
-});
+  afterEach(() => {
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  });
+}

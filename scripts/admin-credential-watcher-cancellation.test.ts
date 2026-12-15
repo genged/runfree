@@ -202,6 +202,100 @@ describe("credential watcher cancellation (F08)", () => {
     };
   }
 
+  // The bridge client's wire format, chosen so a client needs no JSON:
+  //   request:  argc NUL, each argument NUL, envc NUL, each `NAME=value` NUL,
+  //             then stdin to the end of the stream (the client half-closes);
+  //   response: `<status>\n<stdout byte length>\n`, stdout, then stderr.
+  // Arguments and environment entries cannot hold a NUL.
+  const PERL_BRIDGE_CLIENT = [
+    "my $path = $ENV{FAKE_DOCKER_BRIDGE_SOCKET};",
+    "my $s;",
+    // Linux: the address is packed by hand, because loading the Socket module
+    // costs more than the rest of the client. Elsewhere (macOS has another
+    // sockaddr_un layout) the module packs it.
+    "if ($^O eq 'linux') {",
+    "  socket($s, 1, 1, 0) or die \"socket: $!\";",
+    "  connect($s, pack('S a108', 1, $path)) or die \"connect: $!\";",
+    "} else {",
+    "  require Socket;",
+    "  socket($s, Socket::PF_UNIX(), Socket::SOCK_STREAM(), 0) or die \"socket: $!\";",
+    "  connect($s, Socket::pack_sockaddr_un($path)) or die \"connect: $!\";",
+    "}",
+    "binmode($_) for ($s, \\*STDIN, \\*STDOUT, \\*STDERR);",
+    "my $input = do { local $/; <STDIN> };",
+    "my @env = map { \"$_=$ENV{$_}\" } keys %ENV;",
+    "select((select($s), $| = 1)[0]);",
+    "print {$s} join(\"\\0\", scalar(@ARGV), @ARGV, scalar(@env), @env, defined $input ? $input : '');",
+    "shutdown($s, 1);",
+    "my $response = do { local $/; <$s> };",
+    "my ($status, $length, $rest) = split(/\\n/, defined $response ? $response : '', 3);",
+    "if (!defined $rest) { print STDERR \"fake docker bridge: no answer\\n\"; exit 1; }",
+    "print STDOUT substr($rest, 0, $length);",
+    "print STDERR substr($rest, $length);",
+    "exit $status;",
+  ];
+  // The same exchange, for a host without a usable Perl.
+  const NODE_BRIDGE_CLIENT = [
+    "const net = require('node:net');",
+    "const chunks = [];",
+    "process.stdin.on('data', (chunk) => chunks.push(chunk));",
+    "process.stdin.on('end', () => {",
+    "  const socket = net.connect(process.env.FAKE_DOCKER_BRIDGE_SOCKET);",
+    "  const answer = [];",
+    "  socket.on('data', (chunk) => answer.push(chunk));",
+    "  socket.on('end', () => {",
+    "    const response = Buffer.concat(answer);",
+    "    const statusEnd = response.indexOf(10);",
+    "    const lengthEnd = response.indexOf(10, statusEnd + 1);",
+    "    if (statusEnd < 0 || lengthEnd < 0) { process.stderr.write('fake docker bridge: no answer\\n'); process.exitCode = 1; return; }",
+    "    const stdoutEnd = lengthEnd + 1 + Number(response.subarray(statusEnd + 1, lengthEnd).toString());",
+    "    process.stdout.write(response.subarray(lengthEnd + 1, stdoutEnd));",
+    "    process.stderr.write(response.subarray(stdoutEnd));",
+    "    process.exitCode = Number(response.subarray(0, statusEnd).toString());",
+    "  });",
+    "  const args = process.argv.slice(2);",
+    "  const env = Object.entries(process.env).map(([name, value]) => `${name}=${value}`);",
+    "  socket.write([args.length, ...args, env.length, ...env, ''].join('\\0'));",
+    "  socket.end(Buffer.concat(chunks));",
+    "});",
+  ];
+  let bridgeClient: string | undefined;
+
+  // Every `docker` call of a watcher starts this client, about ten times per
+  // credential sync, so its start time is a large share of each test. Perl
+  // starts in a few milliseconds, where Node takes about forty. Node remains
+  // the fallback: nothing here may depend on a tool the host might not have.
+  function dockerBridgeClient(): string {
+    if (bridgeClient !== undefined) return bridgeClient;
+    const perl = childProcess.spawnSync("/bin/sh", ["-c", "command -v perl"], { encoding: "utf8" }).stdout.trim();
+    // A kernel truncates an overlong interpreter line (Linux at 127 bytes).
+    const usable = path.isAbsolute(perl) && !/\s/.test(perl) && perl.length < 100
+      && childProcess.spawnSync(perl, ["-e", "exit 0"]).status === 0;
+    bridgeClient = usable
+      ? [`#!${perl}`, ...PERL_BRIDGE_CLIENT, ""].join("\n")
+      : [`#!${process.execPath}`, ...NODE_BRIDGE_CLIENT, ""].join("\n");
+    return bridgeClient;
+  }
+
+  function parseBridgeRequest(raw: Buffer): { args: string[]; env: NodeJS.ProcessEnv; input: string } {
+    let offset = 0;
+    const field = (): string => {
+      const end = raw.indexOf(0, offset);
+      if (end < 0) throw new Error("fake docker bridge: truncated request");
+      const value = raw.subarray(offset, end).toString("utf8");
+      offset = end + 1;
+      return value;
+    };
+    const fields = (): string[] => Array.from({ length: Number(field()) }, field);
+    const args = fields();
+    const env: NodeJS.ProcessEnv = {};
+    for (const entry of fields()) {
+      const separator = entry.indexOf("=");
+      env[entry.slice(0, separator)] = entry.slice(separator + 1);
+    }
+    return { args, env, input: raw.subarray(offset).toString("utf8") };
+  }
+
   // Replaces the fake docker stub with an executable that forwards argv, env
   // and stdin to this process, which answers from the same in-process handler
   // the in-process tests use (one emulated proxy token store for both). A
@@ -213,26 +307,7 @@ describe("credential watcher cancellation (F08)", () => {
     const handler = fakeCommandHandlers.get(dockerRealPath);
     if (!handler) throw new Error("test setup: the docker fake must be installed before its bridge");
     const socketPath = path.join(tmpBase, "docker-bridge.sock");
-    fs.writeFileSync(dockerPath, [
-      `#!${process.execPath}`,
-      "const net = require('node:net');",
-      "const chunks = [];",
-      "process.stdin.on('data', (chunk) => chunks.push(chunk));",
-      "process.stdin.on('end', () => {",
-      "  const socket = net.connect(process.env.FAKE_DOCKER_BRIDGE_SOCKET);",
-      "  let response = '';",
-      "  socket.setEncoding('utf8');",
-      "  socket.on('data', (chunk) => { response += chunk; });",
-      "  socket.on('end', () => {",
-      "    const result = JSON.parse(response);",
-      "    process.stdout.write(result.stdout);",
-      "    process.stderr.write(result.stderr);",
-      "    process.exitCode = result.status;",
-      "  });",
-      "  socket.end(JSON.stringify({ args: process.argv.slice(2), env: process.env, input: Buffer.concat(chunks).toString('utf8') }));",
-      "});",
-      "",
-    ].join("\n"), { mode: 0o755 });
+    fs.writeFileSync(dockerPath, dockerBridgeClient(), { mode: 0o755 });
     let markWriteHeld: () => void = () => {};
     const heldWrite = new Promise<void>((resolve) => {
       markWriteHeld = resolve;
@@ -241,14 +316,13 @@ describe("credential watcher cancellation (F08)", () => {
       releaseHeldWrites = resolve;
     });
     bridge = net.createServer({ allowHalfOpen: true }, (socket) => {
-      let raw = "";
-      socket.setEncoding("utf8");
+      const chunks: Buffer[] = [];
       socket.on("error", () => {});
-      socket.on("data", (chunk) => {
-        raw += chunk;
+      socket.on("data", (chunk: Buffer) => {
+        chunks.push(chunk);
       });
       socket.on("end", async () => {
-        const request = JSON.parse(raw) as { args: string[]; env: NodeJS.ProcessEnv; input: string };
+        const request = parseBridgeRequest(Buffer.concat(chunks));
         const result = handler(request.args, { env: request.env, input: request.input }, dockerRealPath);
         const isTokenWrite = request.args[0] === "exec" && /mv "\$tmp" '\/run\/runfree-proxy-secrets\//.test(String(request.args.at(-1)));
         if (options.holdTokenWrites && isTokenWrite) {
@@ -256,7 +330,8 @@ describe("credential watcher cancellation (F08)", () => {
           await released;
         }
         if (!socket.destroyed) {
-          socket.end(JSON.stringify({ status: result.status ?? 1, stdout: String(result.stdout ?? ""), stderr: String(result.stderr ?? "") }));
+          const stdout = Buffer.from(String(result.stdout ?? ""));
+          socket.end(Buffer.concat([Buffer.from(`${result.status ?? 1}\n${stdout.length}\n`), stdout, Buffer.from(String(result.stderr ?? ""))]));
         }
       });
     });

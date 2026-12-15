@@ -33,6 +33,14 @@ and `pnpm test` never select the live project. The live fixture and tranches spa
 Bun-prebuilt CLI and runner bundles from `tests/support/prebuilt-entry.ts`, and
 fall back to `tsx` when Bun is unavailable.
 
+`pnpm test` loads each product module once per worker, not once per test file.
+A test file that replaces a module with a fake (`vi.mock` or `vi.doMock`) still
+gets a module cache of its own. The suite finds those files by reading the
+sources, so a new one needs no list entry. `make test-unit-isolated` gives
+every file its own module cache, and the Test workflow runs the unit tests
+that way. It catches a file that passes only because an earlier file left
+something loaded.
+
 `make test-release` is the pre-tag gate for a release commit. It runs what the
 Test workflow runs on that commit: static checks, unit tests, template
 validation, and the offline packaged end-to-end lane. It needs the Docker CLI

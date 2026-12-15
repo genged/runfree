@@ -42,6 +42,7 @@ import { controlPlaneTopologyProjectionV2 } from "./control-plane-topology-v2.ts
 import {
   composeProjectName,
   composeRuntimeEnvironment,
+  selectedEffectivePolicy,
   dockerClientEnvironment,
   runtimeEnvironment,
 } from "./env.ts";
@@ -213,6 +214,11 @@ export function createRuntimePlan(
   const agentImage = planAgentImage(context);
   const agentImageTag = agentImage?.projectImage;
   const dockerClientEnv = stringEnvironment(dockerClientEnvironment(context.env));
+  // One read of the selection for the whole plan: both Compose environments
+  // and the session template below are built from this generation. The plan
+  // keeps no copy for later; `resolveChildEnv` reads the selection again when
+  // it is called.
+  const effectivePolicy = selectedEffectivePolicy(context.project);
   const preliminaryComposeEnv = stringEnvironment(composeRuntimeEnvironment(
     context.projectRoot,
     context.project,
@@ -221,6 +227,7 @@ export function createRuntimePlan(
     network,
     {
       agentImage: agentImageTag,
+      effectivePolicy,
       gitLayout,
       runtimeDigest,
     },
@@ -245,7 +252,8 @@ export function createRuntimePlan(
     RUNFREE_TOPOLOGY_DIGEST: undefined,
     RUNFREE_RUNTIME_GENERATION_DIGEST: undefined,
   };
-  for (const name of composeInterpolationVariables(renderedCompose)) {
+  const interpolationVariables = composeInterpolationVariables(renderedCompose);
+  for (const name of interpolationVariables) {
     if (!Object.hasOwn(topologyInterpolationValues, name)) topologyInterpolationValues[name] = undefined;
   }
   const topologyDigest = runtimeTopologyDigest({
@@ -279,6 +287,7 @@ export function createRuntimePlan(
     {
       agentImage: agentImageTag,
       components,
+      effectivePolicy,
       gitLayout,
       runtimeDigest,
     },
@@ -328,7 +337,7 @@ export function createRuntimePlan(
     },
     ...(agentImage ? { agentImage } : {}),
   };
-  const sessionTemplate = sessionContainerTemplateForRuntimePlan(basePlan);
+  const sessionTemplate = sessionContainerTemplateForRuntimePlan(basePlan, effectivePolicy);
   const generationV2 = createRuntimeGenerationTargetV2({
     projectId: basePlan.projectId,
     composeProject: basePlan.composeProjectName,
@@ -338,7 +347,7 @@ export function createRuntimePlan(
     topology: {
       compose: renderedCompose,
       interpolationValues: Object.fromEntries(
-        composeInterpolationVariables(renderedCompose).map((name) => [
+        interpolationVariables.map((name) => [
           name,
           basePlan.execution.composeEnv[name] ?? topologyInterpolationValues[name],
         ]),

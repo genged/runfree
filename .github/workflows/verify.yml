@@ -24,6 +24,10 @@ permissions:
 
 env:
   RUNFREE_PNPM_VERSION: 10.34.8
+  # Every unit-test file gets a module cache of its own here. A local run
+  # shares one per worker (vitest.config.ts); a file that passes only because
+  # an earlier file left something loaded must fail in this lane.
+  RUNFREE_TEST_ISOLATE: "1"
 
 jobs:
   verify:

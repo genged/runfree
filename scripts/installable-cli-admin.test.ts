@@ -10,10 +10,14 @@ import {
   runCli,
   runCliInProject,
   runTsCli,
+  spawnRunCli,
   selectCurrentDesiredControlsForTsCliProject,
   tmp,
   tsCliEnv,
+  installCliTestFixture,
 } from "./installable-cli.test-harness.ts";
+
+installCliTestFixture();
 
 describe("installable runfree CLI: admin policy", () => {
   function parameterService(revision: number, envVar: string): void {
@@ -28,46 +32,46 @@ describe("installable runfree CLI: admin policy", () => {
     }, { replace: revision > 1 });
   }
 
-  test.each(["enable", "diff"])("service %s replaces obsolete recorded parameters", (operation) => {
-    expect(runCli(["init"]).status).toBe(0);
+  test.each(["enable", "diff"])("service %s replaces obsolete recorded parameters", async (operation) => {
+    expect((await runCli(["init"])).status).toBe(0);
     parameterService(1, "REVIEW_OLD_ACCOUNT");
-    const enabled = runCli(["service", "enable", "user-parameter-review", "--param", "account=old", "--no-reload"]);
+    const enabled = await runCli(["service", "enable", "user-parameter-review", "--param", "account=old", "--no-reload"]);
     expect(enabled.status, enabled.stderr).toBe(0);
     selectCurrentDesiredControlsForTsCliProject();
     parameterService(2, "REVIEW_NEW_ACCOUNT");
     const args = operation === "enable"
       ? ["service", "enable", "user-parameter-review", "--param", "account=new", "--no-reload"]
       : ["service", "diff", "--apply", "--no-reload"];
-    const updated = runTsCli(args, { REVIEW_NEW_ACCOUNT: "new" });
+    const updated = await runTsCli(args, { REVIEW_NEW_ACCOUNT: "new" });
     expect(updated.status, updated.stderr).toBe(0);
     const env = fs.readFileSync(projectInfo(tmp, tsCliEnv()).paths.controlAgentEnvPath, "utf8");
     expect(env).toContain("REVIEW_NEW_ACCOUNT=new");
     expect(env).not.toContain("REVIEW_OLD_ACCOUNT");
     // Exercise effective publication, which rejects obsolete recorded names.
-    const activated = runCli(["host", "add", "activation.example.com", "--read-only"]);
+    const activated = await runCli(["host", "add", "activation.example.com", "--read-only"]);
     expect(activated.status, activated.stderr).toBe(0);
   });
 
-  test("catalog updates preserve a valid saved parameter despite the host environment", () => {
-    expect(runCli(["init"]).status).toBe(0);
+  test("catalog updates preserve a valid saved parameter despite the host environment", async () => {
+    expect((await runCli(["init"])).status).toBe(0);
     parameterService(1, "REVIEW_ACCOUNT");
-    expect(runCli(["service", "enable", "user-parameter-review", "--param", "account=saved", "--no-reload"]).status).toBe(0);
+    expect((await runCli(["service", "enable", "user-parameter-review", "--param", "account=saved", "--no-reload"])).status).toBe(0);
     selectCurrentDesiredControlsForTsCliProject();
     parameterService(2, "REVIEW_ACCOUNT");
-    const updated = runTsCli(["service", "diff", "--apply", "--no-reload"], { REVIEW_ACCOUNT: "ambient" });
+    const updated = await runTsCli(["service", "diff", "--apply", "--no-reload"], { REVIEW_ACCOUNT: "ambient" });
     expect(updated.status, updated.stderr).toBe(0);
     expect(fs.readFileSync(projectInfo(tmp, tsCliEnv()).paths.controlAgentEnvPath, "utf8")).toContain("REVIEW_ACCOUNT=saved");
   });
 
-  test.each([false, true])("service diff refuses missing new parameters before changing approved policy (local: %s)", (local) => {
-    expect(runCli(["init"]).status).toBe(0);
+  test.each([false, true])("service diff refuses missing new parameters before changing approved policy (local: %s)", async (local) => {
+    expect((await runCli(["init"])).status).toBe(0);
     parameterService(1, "REVIEW_OLD_ACCOUNT");
-    expect(runCli(["service", "enable", "user-parameter-review", "--param", "account=old", "--no-reload", ...(local ? ["--local"] : [])]).status).toBe(0);
+    expect((await runCli(["service", "enable", "user-parameter-review", "--param", "account=old", "--no-reload", ...(local ? ["--local"] : [])])).status).toBe(0);
     selectCurrentDesiredControlsForTsCliProject();
     parameterService(2, "REVIEW_NEW_ACCOUNT");
     const policyPath = path.join(tmp, local ? ".runfree/network-policy.local.json" : ".runfree/network-policy.json");
     const before = fs.readFileSync(policyPath, "utf8");
-    const updated = runCli(["service", "diff", "--apply", "--no-reload"]);
+    const updated = await runCli(["service", "diff", "--apply", "--no-reload"]);
     expect(updated.status).toBe(1);
     expect(updated.stderr).toContain("REVIEW_NEW_ACCOUNT=<value> runfree service diff --apply");
     expect(updated.stderr).not.toContain("runfree service enable");
@@ -85,11 +89,11 @@ describe("installable runfree CLI: admin policy", () => {
     }, { replace: revision > 1 });
   }
 
-  test("service diff --apply keeps a host rule setting set through host rules", () => {
-    expect(runCli(["init"]).status).toBe(0);
+  test("service diff --apply keeps a host rule setting set through host rules", async () => {
+    expect((await runCli(["init"])).status).toBe(0);
     hostRuleService("user-rules-kept", 1, ["kept-a.example.com", "kept-b.example.com"]);
-    expect(runCli(["service", "enable", "user-rules-kept", "--no-reload"]).status).toBe(0);
-    const set = runCli(["host", "rules", "kept-b.example.com", "--write", "deny", "--no-reload"]);
+    expect((await runCli(["service", "enable", "user-rules-kept", "--no-reload"])).status).toBe(0);
+    const set = await runCli(["host", "rules", "kept-b.example.com", "--write", "deny", "--no-reload"]);
     expect(set.status, set.stderr).toBe(0);
     expect(set.stdout).toContain([
       "kept-b.example.com updated",
@@ -98,23 +102,23 @@ describe("installable runfree CLI: admin policy", () => {
       "after: methods=all pathPrefixes=all gitPush=allow writeAction=deny",
     ].join("\n"));
     // C5: a --clear aimed at a service with no setting for the host says so.
-    const noSetting = runCli(["host", "rules", "kept-a.example.com", "--clear", "--service", "user-rules-kept", "--no-reload"]);
+    const noSetting = await runCli(["host", "rules", "kept-a.example.com", "--clear", "--service", "user-rules-kept", "--no-reload"]);
     expect(noSetting.status, noSetting.stderr).toBe(0);
     expect(noSetting.stdout).toContain("kept-a.example.com unchanged\nservice user-rules-kept has no host rule setting for kept-a.example.com\n");
     // C2: a show with --service checks that the service provides the host.
-    const wrongService = runCli(["host", "rules", "kept-b.example.com", "--service", "user-other"]);
+    const wrongService = await runCli(["host", "rules", "kept-b.example.com", "--service", "user-other"]);
     expect(wrongService.status).toBe(1);
     expect(wrongService.stderr).toContain("service user-other does not provide kept-b.example.com; services that provide it: user-rules-kept");
     selectCurrentDesiredControlsForTsCliProject();
     hostRuleService("user-rules-kept", 2, ["kept-a.example.com", "kept-b.example.com", "kept-c.example.com"]);
 
-    const applied = runTsCli(["service", "diff", "--apply", "--no-reload"]);
+    const applied = await runTsCli(["service", "diff", "--apply", "--no-reload"]);
 
     expect(applied.status, applied.stderr).toBe(0);
     const policy = JSON.parse(fs.readFileSync(path.join(tmp, ".runfree/network-policy.json"), "utf8"));
     expect(policy.services["user-rules-kept"].revision).toBe(2);
     expect(policy.services["user-rules-kept"].selection).toEqual({ hostRules: { "kept-b.example.com": { writeAction: "deny" } } });
-    const shown = runCli(["host", "rules", "kept-b.example.com"]);
+    const shown = await runCli(["host", "rules", "kept-b.example.com"]);
     expect(shown.stdout).toBe([
       "scope: project",
       "kept-b.example.com: methods=all pathPrefixes=all gitPush=allow writeAction=deny",
@@ -125,13 +129,13 @@ describe("installable runfree CLI: admin policy", () => {
     ].join("\n"));
   });
 
-  test("service diff --apply refuses the whole batch and leaves both layers untouched", () => {
-    expect(runCli(["init"]).status).toBe(0);
+  test("service diff --apply refuses the whole batch and leaves both layers untouched", async () => {
+    expect((await runCli(["init"])).status).toBe(0);
     hostRuleService("user-rules-project", 1, ["project.example.com"]);
     hostRuleService("user-rules-local", 1, ["local-a.example.com", "local-b.example.com"]);
-    expect(runCli(["service", "enable", "user-rules-project", "--no-reload"]).status).toBe(0);
-    expect(runCli(["service", "enable", "user-rules-local", "--local", "--no-reload"]).status).toBe(0);
-    const set = runCli(["host", "rules", "local-b.example.com", "--write", "deny", "--local", "--no-reload"]);
+    expect((await runCli(["service", "enable", "user-rules-project", "--no-reload"])).status).toBe(0);
+    expect((await runCli(["service", "enable", "user-rules-local", "--local", "--no-reload"])).status).toBe(0);
+    const set = await runCli(["host", "rules", "local-b.example.com", "--write", "deny", "--local", "--no-reload"]);
     expect(set.status, set.stderr).toBe(0);
     selectCurrentDesiredControlsForTsCliProject();
     hostRuleService("user-rules-project", 2, ["project.example.com", "project-new.example.com"]);
@@ -141,7 +145,7 @@ describe("installable runfree CLI: admin policy", () => {
     const projectBefore = fs.readFileSync(projectPath, "utf8");
     const localBefore = fs.readFileSync(localPath, "utf8");
 
-    const applied = runTsCli(["service", "diff", "--apply", "--no-reload"]);
+    const applied = await runTsCli(["service", "diff", "--apply", "--no-reload"]);
 
     expect(applied.status).toBe(1);
     expect(applied.stderr).toContain(
@@ -151,22 +155,22 @@ describe("installable runfree CLI: admin policy", () => {
     expect(fs.readFileSync(localPath, "utf8")).toBe(localBefore);
 
     // Reclaim: clearing the setting lets the same batch apply.
-    const cleared = runTsCli(["host", "rules", "local-b.example.com", "--clear", "--service", "user-rules-local", "--local", "--no-reload"]);
+    const cleared = await runTsCli(["host", "rules", "local-b.example.com", "--clear", "--service", "user-rules-local", "--local", "--no-reload"]);
     expect(cleared.status, cleared.stderr).toBe(0);
-    const retried = runTsCli(["service", "diff", "--apply", "--no-reload"]);
+    const retried = await runTsCli(["service", "diff", "--apply", "--no-reload"]);
     expect(retried.status, retried.stderr).toBe(0);
     expect(JSON.parse(fs.readFileSync(projectPath, "utf8")).services["user-rules-project"].revision).toBe(2);
     expect(JSON.parse(fs.readFileSync(localPath, "utf8")).services["user-rules-local"].revision).toBe(2);
   });
 
-  test("service enable refuses policy drift before writing host credential or parameter state", () => {
-    expect(runCli(["init"]).status).toBe(0);
+  test("service enable refuses policy drift before writing host credential or parameter state", async () => {
+    expect((await runCli(["init"])).status).toBe(0);
     const policyPath = path.join(tmp, ".runfree/network-policy.json");
     const policy = JSON.parse(fs.readFileSync(policyPath, "utf8"));
     policy.hosts.push("unapproved.example.com");
     fs.writeFileSync(policyPath, JSON.stringify(policy));
     const paths = projectInfo(tmp, tsCliEnv()).paths;
-    const result = runTsCli([
+    const result = await runTsCli([
       "service", "enable", "apple-ads", "--from-env", "APPLE_REVIEW_SEED",
       "--param", "client-id=SEARCHADS.12345678-1234-1234-1234-123456789012", "--no-reload",
     ], { APPLE_REVIEW_SEED: "test-seed" });
@@ -175,7 +179,7 @@ describe("installable runfree CLI: admin policy", () => {
     expect(fs.existsSync(paths.tokenConfigPath)).toBe(false);
   });
 
-  test("honors project runtime network overrides", () => {
+  test("honors project runtime network overrides", async () => {
     fs.mkdirSync(path.join(tmp, ".runfree"), { recursive: true });
     fs.writeFileSync(path.join(tmp, ".runfree/runfree.json"), `${JSON.stringify({
       version: 4,
@@ -186,7 +190,7 @@ describe("installable runfree CLI: admin policy", () => {
       },
     }, null, 2)}\n`);
 
-    const result = runCliInProject(["init"]);
+    const result = await runCliInProject(["init"]);
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("runtime subnet: 172.31.0.0/24");
@@ -194,7 +198,7 @@ describe("installable runfree CLI: admin policy", () => {
     expect(result.stdout).toContain("runtime agent ip: 172.31.0.11");
   });
 
-  test("rejects invalid runtime network overrides", () => {
+  test("rejects invalid runtime network overrides", async () => {
     fs.mkdirSync(path.join(tmp, ".runfree"), { recursive: true });
     fs.writeFileSync(path.join(tmp, ".runfree/runfree.json"), `${JSON.stringify({
       version: 4,
@@ -203,23 +207,23 @@ describe("installable runfree CLI: admin policy", () => {
       },
     }, null, 2)}\n`);
 
-    const result = runCliInProject(["init"]);
+    const result = await runCliInProject(["init"]);
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("runtime.proxyIp must be a non-empty string");
   });
 
-  test("migrated admin commands accept literal --no-* flags (boolean-negation off)", () => {
-    const init = runCliInProject(["init"]);
+  test("migrated admin commands accept literal --no-* flags (boolean-negation off)", async () => {
+    const init = await runCliInProject(["init"]);
     expect(init.status, init.stderr).toBe(0);
 
     // Each --no-* flag must parse as its own option, not as a negation, so these
     // documented flags survive strict yargs parsing and reach enforcement.
-    const reload = runCliInProject(["host", "add", "no-neg.example", "--no-reload"]);
+    const reload = await runCliInProject(["host", "add", "no-neg.example", "--no-reload"]);
     expect(reload.status, reload.stderr).toBe(0);
     expect(reload.stderr).not.toContain("Unknown argument");
 
-    const addReload = runCliInProject(["host", "add", "no-neg2.example", "--read-only", "--no-reload"]);
+    const addReload = await runCliInProject(["host", "add", "no-neg2.example", "--read-only", "--no-reload"]);
     expect(addReload.status, addReload.stderr).toBe(0);
     expect(addReload.stderr).not.toContain("Unknown argument");
     selectCurrentDesiredControlsForTsCliProject();
@@ -227,10 +231,10 @@ describe("installable runfree CLI: admin policy", () => {
     // --no-reload must actually suppress effective-control activation (not just
     // be accepted). Without it the typed host path selects a new generation;
     // with it, the active generation remains unchanged.
-    const withReload = runCliInProject(["host", "add", "reload-on.example", "--read-only"]);
+    const withReload = await runCliInProject(["host", "add", "reload-on.example", "--read-only"]);
     const reloadMarker = `${withReload.stdout}${withReload.stderr}`;
     expect(reloadMarker).toContain("effective policy: saved; applies when the runtime starts (effective policy generation sha256:");
-    const suppressed = runCliInProject(["host", "add", "reload-off.example", "--read-only", "--no-reload"]);
+    const suppressed = await runCliInProject(["host", "add", "reload-off.example", "--read-only", "--no-reload"]);
     expect(`${suppressed.stdout}${suppressed.stderr}`).toContain("effective policy: unchanged (--no-reload)");
 
     // These reach legacy validation (not a yargs "Unknown argument" rejection),
@@ -240,25 +244,25 @@ describe("installable runfree CLI: admin policy", () => {
       ["token", "sync", "--no-cache-source-secrets"],
       ["service", "disable", "github", "--no-reload"],
     ]) {
-      const result = runCliInProject(args);
+      const result = await runCliInProject(args);
       expect(result.stderr, `for: ${args.join(" ")}`).not.toContain("Unknown argument");
     }
   });
 
-  test("service disable prunes the parameter and seed names it recorded in the host-owned agent env", () => {
-    const init = runCli(["init"]);
+  test("service disable prunes the parameter and seed names it recorded in the host-owned agent env", async () => {
+    const init = await runCli(["init"]);
     expect(init.status, init.stderr).toBe(0);
     const clientId = "SEARCHADS.12345678-1234-1234-1234-123456789012";
     const agentEnvPath = projectInfo(tmp, tsCliEnv()).paths.controlAgentEnvPath;
 
     // A missing parameter refuses before anything is recorded.
-    const refused = runTsCli(["service", "enable", "apple-ads", "--from-env", "APPLE_SEED", "--no-reload"], { APPLE_SEED: "seed-jwt" });
+    const refused = await runTsCli(["service", "enable", "apple-ads", "--from-env", "APPLE_SEED", "--no-reload"], { APPLE_SEED: "seed-jwt" });
     expect(refused.status).toBe(1);
     expect(refused.stderr).toContain("apple-ads needs 1 parameter before it can be enabled");
     expect(refused.stderr).toContain("--param client-id=<value>");
     expect(fs.existsSync(agentEnvPath)).toBe(false);
 
-    const enabled = runTsCli(
+    const enabled = await runTsCli(
       ["service", "enable", "apple-ads", "--from-env", "APPLE_SEED", "--param", `client-id=${clientId}`, "--no-reload"],
       { APPLE_SEED: "seed-jwt" },
     );
@@ -274,7 +278,9 @@ describe("installable runfree CLI: admin policy", () => {
     fs.mkdirSync(lockPath);
     fs.writeFileSync(path.join(lockPath, "pid"), String(process.pid));
     try {
-      const refused = runCli(["service", "disable", "apple-ads", "--no-reload"]);
+      // A real process: the lock names this worker's pid as its live holder,
+      // and an in-process run would have that same pid.
+      const refused = spawnRunCli(["service", "disable", "apple-ads", "--no-reload"]);
       expect(refused.status).toBe(1);
       expect(refused.stderr).toContain("token store lock");
       expect(fs.readFileSync(project.paths.policyPath, "utf8")).toBe(policyBefore);
@@ -282,22 +288,22 @@ describe("installable runfree CLI: admin policy", () => {
     } finally {
       fs.rmSync(lockPath, { recursive: true });
     }
-    const disabled = runCli(["service", "disable", "apple-ads", "--no-reload"]);
+    const disabled = await runCli(["service", "disable", "apple-ads", "--no-reload"]);
     expect(disabled.status, disabled.stderr).toBe(0);
     expect(disabled.stdout).toContain("host-owned agent env: removed APPLE_ADS_CLIENT_ID, APPLE_ADS_CLIENT_SECRET");
     expect(fs.readFileSync(agentEnvPath, "utf8")).not.toContain("APPLE_ADS");
   });
 
-  test("a policy mutation before the first start is saved once, reports it, exits 0, and is consumed at start", () => {
+  test("a policy mutation before the first start is saved once, reports it, exits 0, and is consumed at start", async () => {
     // Pre-`up` there is no approved control set, so activation cannot compile
     // a generation. The desired write is already durable at that point: the
     // command must say "saved; applies when the runtime starts" and exit 0
     // instead of crashing after printing success lines.
-    const init = runCliInProject(["init"]);
+    const init = await runCliInProject(["init"]);
     expect(init.status, init.stderr).toBe(0);
     const policyPath = path.join(tmp, ".runfree/network-policy.json");
 
-    const add = runCliInProject(["host", "add", "saved.example"]);
+    const add = await runCliInProject(["host", "add", "saved.example"]);
     expect(add.status, add.stderr).toBe(0);
     expect(add.stderr).not.toMatch(/^\s+at /m);
     expect(add.stderr).not.toContain("approvals are required");
@@ -314,7 +320,7 @@ describe("installable runfree CLI: admin policy", () => {
     expect(readActiveControlSelection(project)).toBeUndefined();
 
     // A second identical mutation is a no-op on the file.
-    const again = runCliInProject(["host", "add", "saved.example"]);
+    const again = await runCliInProject(["host", "add", "saved.example"]);
     expect(again.status, again.stderr).toBe(0);
     expect(again.stdout).toContain("saved.example unchanged");
     expect(fs.readFileSync(policyPath, "utf8")).toBe(written);
@@ -326,11 +332,11 @@ describe("installable runfree CLI: admin policy", () => {
     expect(active?.policy.hosts).toContain("saved.example");
   });
 
-  test("admin reads after init refuse without a stack trace and name a runnable next command", () => {
+  test("admin reads after init refuse without a stack trace and name a runnable next command", async () => {
     // The post-init "dead zone": desired policy exists, no effective policy
     // generation is selected. Every read must refuse as a typed CliError
     // (no stack frames) and name the command that closes the gap.
-    const init = runCliInProject(["init"]);
+    const init = await runCliInProject(["init"]);
     expect(init.status, init.stderr).toBe(0);
 
     for (const args of [
@@ -340,7 +346,7 @@ describe("installable runfree CLI: admin policy", () => {
       ["credential", "status"],
       ["runtime", "reload-policy"],
     ]) {
-      const result = runCliInProject(args);
+      const result = await runCliInProject(args);
       expect(result.status, `${args.join(" ")}\n${result.stderr}`).toBe(1);
       expect(result.stderr, args.join(" ")).not.toMatch(/^\s+at /m);
       expect(result.stderr, args.join(" ")).toContain("runfree up");
@@ -350,12 +356,12 @@ describe("installable runfree CLI: admin policy", () => {
 
     // `doctor` is a diagnosis, not a mutation: it reports the dead zone as a
     // finding with the same next command instead of refusing.
-    const doctor = runCliInProject(["doctor"]);
+    const doctor = await runCliInProject(["doctor"]);
     expect(doctor.stderr, doctor.stderr).not.toMatch(/^\s+at /m);
     expect(`${doctor.stdout}${doctor.stderr}`).toContain("runfree up");
 
     // A pre-start mutation is saved, says so, and exits 0.
-    const add = runCliInProject(["host", "add", "dead-zone.example"]);
+    const add = await runCliInProject(["host", "add", "dead-zone.example"]);
     expect(add.status, add.stderr).toBe(0);
     expect(add.stderr).not.toMatch(/^\s+at /m);
     expect(add.stdout).toContain("effective policy: saved; applies when the runtime starts");

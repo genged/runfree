@@ -26,13 +26,14 @@ export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 export const CLI_ENTRY_SOURCE = path.join(repoRoot, "src", "cli.ts");
 export const PROXY_SERVER_ENTRY_SOURCE = path.join(repoRoot, "packages", "proxy", "src", "server.ts");
 
-// The CLI bundle must sit exactly four directories below the repo root:
-// `admin/context.ts` falls back to resolving the package root four directories
-// above the executing module (its depth under `packages/cli/src/admin/`), and
-// after bundling the executing module is the bundle itself.
-export const CLI_BUNDLE_PATH = path.join(repoRoot, "node_modules", ".cache", "runfree-tests", "cli", "cli.mjs");
-/** The compiled CLI executable, beside where the bundle would be (same depth). */
-export const CLI_BINARY_PATH = path.join(path.dirname(CLI_BUNDLE_PATH), "runfree");
+// Bundles that import the CLI's modules must sit exactly four directories
+// below the repo root: `admin/context.ts` falls back to resolving the package
+// root four directories above the executing module (its depth under
+// `packages/cli/src/admin/`), and after bundling the executing module is the
+// bundle itself.
+export const CLI_BUILD_DIR = path.join(repoRoot, "node_modules", ".cache", "runfree-tests", "cli");
+/** The compiled CLI executable. */
+export const CLI_BINARY_PATH = path.join(CLI_BUILD_DIR, "runfree");
 
 // The proxy bundle must live under `packages/proxy/`: `mockttp-adapter.ts`
 // loads pinned mockttp internals through `createRequire(import.meta.url)`,
@@ -53,18 +54,30 @@ export const PROXY_SERVER_BUNDLE_PATH = path.join(
 // they sit beside the CLI bundle.
 export const SESSION_ADMISSION_CRASH_ENTRY_SOURCE = path.join(repoRoot, "tests", "runtime", "session-admission-crash.ts");
 export const SESSION_ADMISSION_MATRIX_ENTRY_SOURCE = path.join(repoRoot, "tests", "runtime", "session-admission-matrix.ts");
-export const SESSION_ADMISSION_CRASH_BUNDLE_PATH = path.join(path.dirname(CLI_BUNDLE_PATH), "session-admission-crash.mjs");
-export const SESSION_ADMISSION_MATRIX_BUNDLE_PATH = path.join(path.dirname(CLI_BUNDLE_PATH), "session-admission-matrix.mjs");
+export const SESSION_ADMISSION_CRASH_BUNDLE_PATH = path.join(CLI_BUILD_DIR, "session-admission-crash.mjs");
+export const SESSION_ADMISSION_MATRIX_BUNDLE_PATH = path.join(CLI_BUILD_DIR, "session-admission-matrix.mjs");
 
 // The credential watcher cancellation harness (scripts/credential-watch.test-harness.ts)
 // imports the CLI's admin and runtime modules, so it sits beside the CLI bundle too.
 export const CREDENTIAL_WATCH_HARNESS_ENTRY_SOURCE = path.join(repoRoot, "scripts", "credential-watch.test-harness.ts");
-export const CREDENTIAL_WATCH_HARNESS_BUNDLE_PATH = path.join(path.dirname(CLI_BUNDLE_PATH), "credential-watch-harness.mjs");
+export const CREDENTIAL_WATCH_HARNESS_BUNDLE_PATH = path.join(CLI_BUILD_DIR, "credential-watch-harness.mjs");
 
 function entryArgv(bundlePath: string, sourcePath: string): readonly string[] {
   return fs.existsSync(bundlePath)
     ? ["--enable-source-maps", bundlePath]
     : ["--import", "tsx", sourcePath];
+}
+
+/**
+ * The process a spawned CLI would see as its own, for the in-process runner
+ * (`in-process-cli.ts`): the compiled executable with Bun's virtual entry as
+ * `argv[1]`, exactly as the shipped binary runs, or Node with tsx when it was
+ * not built. The CLI starts itself again from these
+ * (`resolveRunfreeSelfInvocation`), so a self-start runs the CLI under test.
+ */
+export function cliProcessIdentity(): Readonly<{ execPath: string; entry: string; execArgv: readonly string[] }> {
+  if (fs.existsSync(CLI_BINARY_PATH)) return { execPath: CLI_BINARY_PATH, entry: "/$bunfs/root/runfree", execArgv: [] };
+  return { execPath: process.execPath, entry: CLI_ENTRY_SOURCE, execArgv: ["--import", "tsx"] };
 }
 
 export type CliCommand = Readonly<{ command: string; args: readonly string[] }>;

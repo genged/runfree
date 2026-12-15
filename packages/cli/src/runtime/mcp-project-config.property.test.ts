@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { propertyParameters } from "../../../../tests/support/property.ts";
 import { flushWarnings, setOutputWriterForTest } from "../warnings.ts";
 import { mcpApprovalPath, mcpInventory, prepareMcpRuntime, saveMcpApproval } from "./mcp.ts";
+import { withoutFsync } from "../../../../tests/support/without-fsync.ts";
 
 // Properties of reading project MCP config: every server written to
 // `.mcp.json` is an inventory entry however the JSON is formatted, a name
@@ -260,7 +261,8 @@ describe("project MCP config reading properties", () => {
         const { inventory } = read(content, toml);
         for (const entry of inventory.entries) {
           if (entry.source === "project" && (entry.decision.status === "unapproved" || entry.decision.status === "changed")) {
-            saveMcpApproval(projectRoot, approvalPath(), entry);
+            // Fixture state: the approvals the preparation under test reads.
+            withoutFsync(() => saveMcpApproval(projectRoot, approvalPath(), entry));
           }
         }
         takeOutput();
