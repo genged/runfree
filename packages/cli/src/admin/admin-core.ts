@@ -5719,17 +5719,31 @@ export async function convergeProxyPolicy(options: ProxyReloadOptions = {}): Pro
 // AdminExit handling. Yargs admin command modules (and the in-process runtime
 // admin) use this to invoke typed enforcement (intent -> host logic) after
 // parsing — it is the single execution wrapper for every admin mutation.
+/**
+ * Sets `process.exitCode`, clearing it for `undefined` under both runtimes.
+ *
+ * Under Bun (the compiled CLI) assigning `undefined` keeps the previous exit
+ * code, where Node clears it. A deferred sync's 75 then became the status of
+ * the successful sync after it, and a cold launch that took the unlocked
+ * fallback exited 75. Assigning 0 first clears it under Bun; the `undefined`
+ * after it restores Node's unset state. Either way the process exits 0.
+ */
+function setExitCode(value: typeof process.exitCode): void {
+  if (value === undefined) process.exitCode = 0;
+  process.exitCode = value;
+}
+
 export async function runAdminAction(state: AdminState, action: () => Promise<void> | void): Promise<number> {
   const previousExitCode = process.exitCode;
-  process.exitCode = undefined;
+  setExitCode(undefined);
   state.tokenResolutionReceipts = [];
   try {
     await adminStateStorage.run(state, action);
     const status = typeof process.exitCode === "number" ? process.exitCode : 0;
-    process.exitCode = previousExitCode;
+    setExitCode(previousExitCode);
     return status;
   } catch (error) {
-    process.exitCode = previousExitCode;
+    setExitCode(previousExitCode);
     if (error instanceof AdminExit) {
       // The warnings that explain a refusal render before it (contract D3).
       flushWarnings();

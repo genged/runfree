@@ -58,7 +58,13 @@ export async function startHeldPeers(
     // Kept so an early exit reports why the peer ended, not only that it did.
     let ended = "";
     void run.completion.then(
-      (result) => { exited = true; ended = ` (status ${String(result.status)}): ${describeOutput(result.output, 4000)}`; },
+      (result) => {
+        exited = true;
+        // Timeline lines (`RUNFREE_TIMINGS=1`) fill the kept tail; the cause of an
+        // early exit is in the other lines.
+        const reasons = result.output.split("\n").filter((line) => !line.includes(" timing: timeline ")).join("\n");
+        ended = ` (status ${String(result.status)}): ${describeOutput(reasons, 4000)}`;
+      },
       (error: unknown) => { exited = true; ended = `: ${error instanceof Error ? error.message : String(error)}`; },
     );
     const container = await waitFor(() => {
