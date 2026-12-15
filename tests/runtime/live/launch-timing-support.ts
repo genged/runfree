@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { expect } from "vitest";
 
-import { cliEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand } from "../../support/prebuilt-entry.ts";
 import { composeProjectName, docker } from "./docker.ts";
 import { describeOutput, type CaptureResult, type LiveFixture } from "./fixture.ts";
 
@@ -49,7 +49,7 @@ export function milliseconds(output: string, phase: string): number | undefined 
 
 /** A real launch with `RUNFREE_TIMINGS=1`, so its stdout/stderr carries the startup phase lines. */
 export function runfreeTimed(target: LiveFixture, args: readonly string[]): CaptureResult {
-  const result = childProcess.spawnSync(process.execPath, [...cliEntryArgv(), "--workspace", target.projectRoot, ...args], {
+  const result = childProcess.spawnSync(cliCommand().command, [...cliCommand().args, "--workspace", target.projectRoot, ...args], {
     cwd: REPO_ROOT,
     encoding: "utf8",
     env: { ...target.env, RUNFREE_TIMINGS: "1", RUNFREE_INVOCATION_CWD: REPO_ROOT, RUNFREE_PROJECT_ROOT: REPO_ROOT },

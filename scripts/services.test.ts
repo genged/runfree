@@ -75,7 +75,7 @@ import { RUNFREE_RUNTIME_DIGEST } from "../packages/cli/src/embedded-assets.gene
 import { loadUserServiceCatalog, validateUserServiceDefinitionObject } from "../packages/cli/src/user-services.ts";
 import { flushWarnings } from "../packages/cli/src/warnings.ts";
 import { ProxyPolicyDenialError, beforeAllowedRequest, classifyWrite, hostFromUrl } from "../packages/proxy/src/policy.ts";
-import { cliEntryArgv } from "../tests/support/prebuilt-entry.ts";
+import { cliCommand } from "../tests/support/prebuilt-entry.ts";
 
 const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
 
@@ -1168,7 +1168,7 @@ function runAdminCli(
 ): AdminRunResult {
   fs.mkdirSync(home, { recursive: true });
   const env = adminTestEnv(options.extraEnv);
-  const result = childProcess.spawnSync(process.execPath, [...cliEntryArgv(), "--workspace", tmp, ...args], {
+  const result = childProcess.spawnSync(cliCommand().command, [...cliCommand().args, "--workspace", tmp, ...args], {
     cwd: repoRoot,
     encoding: "utf8",
     input: options.input,
@@ -1918,7 +1918,7 @@ describe("CLI smoke: init --yes + service enable node", () => {
       PATH: `${installEmptyRuntimeDockerFake()}${path.delimiter}${process.env.PATH ?? ""}`,
     };
 
-    const init = childProcess.spawnSync(process.execPath, [...cliEntryArgv(), "--workspace", project, "init", "--yes"], {
+    const init = childProcess.spawnSync(cliCommand().command, [...cliCommand().args, "--workspace", project, "init", "--yes"], {
       cwd: repoRoot,
       encoding: "utf8",
       env,
@@ -1927,8 +1927,8 @@ describe("CLI smoke: init --yes + service enable node", () => {
     expect(init.stdout).toContain("network policy:");
 
     const enable = childProcess.spawnSync(
-      process.execPath,
-      [...cliEntryArgv(), "--workspace", project, "service", "enable", "node", "--no-reload"],
+      cliCommand().command,
+      [...cliCommand().args, "--workspace", project, "service", "enable", "node", "--no-reload"],
       { cwd: repoRoot, encoding: "utf8", env },
     );
     expect(enable.status, enable.stderr).toBe(0);

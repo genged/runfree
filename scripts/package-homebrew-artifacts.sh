@@ -92,8 +92,9 @@ for target in "${targets[@]}"; do
   if ! (
     cd "${bun_cwd}"
     # bunw runs the Bun in .bun-version and refuses any other.
+    # The same flags as scripts/bun-compile-flags.ts.
     "${repo_root}/bunw" build "${repo_root}/packages/cli/src/cli.ts" \
-      --compile \
+      --compile --bytecode --format=esm \
       --target "bun-${target}" \
       --outfile "${binary}"
   ); then

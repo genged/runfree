@@ -32,7 +32,7 @@ import {
   credentialSetSourceIntent,
 } from "../packages/cli/src/admin/options.ts";
 import { flushWarnings } from "../packages/cli/src/warnings.ts";
-import { cliEntryArgv, } from "../tests/support/prebuilt-entry.ts";
+import { cliCommand, } from "../tests/support/prebuilt-entry.ts";
 
 export const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
 
@@ -232,8 +232,8 @@ export function runAdminCli(args: string[], options: { input?: string; extraEnv?
     ...options.extraEnv,
   };
   const result = childProcess.spawnSync(
-    process.execPath,
-    [...cliEntryArgv(), "--workspace", tmp, ...args],
+    cliCommand().command,
+    [...cliCommand().args, "--workspace", tmp, ...args],
     { cwd: repoRoot, encoding: "utf8", env, input: options.input },
   );
   return {

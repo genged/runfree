@@ -92,7 +92,7 @@ export type CredentialLifetimeOptions = Readonly<{
   /**
    * The inherited read end of the session's lifetime pipe; the parent never
    * writes. Under Node its end of file stops the lifetime at the next
-   * event-loop turn. Under Bun (1.3.14) a socket on an inherited pipe emits
+   * event-loop turn. Under Bun (still in 1.4.5) a socket on an inherited pipe emits
    * no end, close or error, so there the parent poll below is the wake-up.
    * It is never read synchronously: under Bun the descriptor stays blocking,
    * and a read would wait for the end of file.

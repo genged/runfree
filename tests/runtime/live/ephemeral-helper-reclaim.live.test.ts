@@ -70,7 +70,7 @@ import {
 import { EPHEMERAL_HELPER_HOSTS } from "../../../packages/cli/src/runtime/session-container-reconciliation.ts";
 import { failClosedSpawnStatus } from "../../../packages/cli/src/runtime/spawn-status.ts";
 import type { CaptureResult as RuntimeCaptureResult } from "../../../packages/cli/src/runtime/types.ts";
-import { cliEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand } from "../../support/prebuilt-entry.ts";
 import {
   composeProjectName,
   docker,
@@ -201,8 +201,8 @@ type RunningRunfree = Readonly<{
  */
 function spawnRunfree(fixture: LiveFixture, args: readonly string[], extraEnv: NodeJS.ProcessEnv = {}): RunningRunfree {
   const child = childProcess.spawn(
-    process.execPath,
-    [...cliEntryArgv(), "--workspace", fixture.projectRoot, ...args],
+    cliCommand().command,
+    [...cliCommand().args, "--workspace", fixture.projectRoot, ...args],
     {
       cwd: REPO_ROOT,
       detached: true,

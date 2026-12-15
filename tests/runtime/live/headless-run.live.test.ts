@@ -55,7 +55,7 @@ import { RUNTIME_ADMISSION_CONTRACT_EPOCH } from "../../../packages/cli/src/runt
 import { HEADLESS_RUN_LOCK_DIRNAME } from "../../../packages/cli/src/runtime/headless-run-lock.ts";
 import type { HeadlessRunJson } from "../../../packages/cli/src/runtime/headless-run-record.ts";
 import { SESSION_CONTAINER_LABELS } from "../../../packages/cli/src/runtime/session-containers.ts";
-import { cliEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand } from "../../support/prebuilt-entry.ts";
 import { composeProjectName, composeServiceContainerId, docker, dockerOrThrow } from "./docker.ts";
 import {
   assertFilesPathExercised,
@@ -316,8 +316,8 @@ function startRun(
   env: NodeJS.ProcessEnv = {},
 ): StartedRun {
   const child = childProcess.spawn(
-    process.execPath,
-    [...cliEntryArgv(), "--workspace", fixture.projectRoot, "run", "claude", "--prompt-file", promptFile, ...flags],
+    cliCommand().command,
+    [...cliCommand().args, "--workspace", fixture.projectRoot, "run", "claude", "--prompt-file", promptFile, ...flags],
     {
       cwd: REPO_ROOT,
       env: { ...fixture.env, RUNFREE_INVOCATION_CWD: REPO_ROOT, RUNFREE_PROJECT_ROOT: REPO_ROOT, ...env },
@@ -558,8 +558,8 @@ type Watcher = Readonly<{ output: () => string; stop: () => Promise<void> }>;
 
 async function startApprovalsWatcher(fixture: LiveFixture): Promise<Watcher> {
   const child = childProcess.spawn(
-    process.execPath,
-    [...cliEntryArgv(), "--workspace", fixture.projectRoot, "approvals", "--watch", "--no-bell"],
+    cliCommand().command,
+    [...cliCommand().args, "--workspace", fixture.projectRoot, "approvals", "--watch", "--no-bell"],
     {
       cwd: REPO_ROOT,
       env: { ...fixture.env, RUNFREE_INVOCATION_CWD: REPO_ROOT, RUNFREE_PROJECT_ROOT: REPO_ROOT },

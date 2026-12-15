@@ -19,7 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { cliEntryArgv, sessionAdmissionCrashEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand, sessionAdmissionCrashEntryArgv } from "../../support/prebuilt-entry.ts";
 import { LIVE_RUNTIME_BACKENDS, type LiveRuntimeBackend } from "./backends.ts";
 import { liveRunToken } from "./run-token.ts";
 
@@ -317,7 +317,7 @@ export function provisionLiveFixture(options: ProvisionLiveFixtureOptions): Live
       // wrapper would; `--workspace` names the project either way.
       const finishPhase = startLivePhase(`fixture: runfree ${args.slice(0, 2).join(" ")}`);
       try {
-        return capture(process.execPath, [...cliEntryArgv(), "--workspace", projectRoot, ...args], {
+        return capture(cliCommand().command, [...cliCommand().args, "--workspace", projectRoot, ...args], {
           cwd: options.repoRoot,
           env: { ...env, RUNFREE_INVOCATION_CWD: options.repoRoot, RUNFREE_PROJECT_ROOT: options.repoRoot },
         });

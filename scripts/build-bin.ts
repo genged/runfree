@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { BUN_COMPILE_FLAGS } from "./bun-compile-flags.ts";
+
 const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
 const binary = path.join(repoRoot, "dist", "runfree");
 const signingScript = path.join(repoRoot, "scripts", "macos-code-signing.sh");
@@ -21,7 +23,7 @@ function build(): number {
     // fails rather than fall back to whatever Bun is on PATH.
     const status = run(
       path.join(repoRoot, "bunw"),
-      ["build", path.join(repoRoot, "packages", "cli", "src", "cli.ts"), "--compile", "--outfile", binary],
+      ["build", path.join(repoRoot, "packages", "cli", "src", "cli.ts"), ...BUN_COMPILE_FLAGS, "--outfile", binary],
       { cwd: buildCwd },
     );
     if (status !== 0) return status;

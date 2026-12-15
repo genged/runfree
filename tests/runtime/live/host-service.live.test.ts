@@ -160,7 +160,7 @@ import { DEFAULT_EFFECTIVE_PROXY_ROOT } from "../../../packages/runtime-contract
 import { refusedHostServicePortReason } from "../../../packages/runtime-contracts/src/host-services.ts";
 import { isIpLiteralHostname, type PolicyJson } from "../../../packages/runtime-contracts/src/network-policy.ts";
 import { parseGenerationStatusLine, requestProxyStatusPath } from "../../../packages/runtime-contracts/src/proxy-status.ts";
-import { cliEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand } from "../../support/prebuilt-entry.ts";
 import {
   composeProjectName,
   composeServiceContainerId,
@@ -1557,7 +1557,7 @@ describe("approved host services", () => {
     fs.mkdirSync(other);
     fs.writeFileSync(path.join(other, "package.json"), `${JSON.stringify({ name: "runfree-host-service-other", private: true })}\n`);
     const runfreeOther = (args: readonly string[]): CaptureResult => {
-      const result = childProcess.spawnSync(process.execPath, [...cliEntryArgv(), "--workspace", other, ...args], {
+      const result = childProcess.spawnSync(cliCommand().command, [...cliCommand().args, "--workspace", other, ...args], {
         cwd: REPO_ROOT,
         encoding: "utf8",
         env: { ...fixture.env, RUNFREE_INVOCATION_CWD: REPO_ROOT, RUNFREE_PROJECT_ROOT: REPO_ROOT },

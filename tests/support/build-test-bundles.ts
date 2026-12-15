@@ -16,8 +16,9 @@ import path from "node:path";
 
 import type { TestProject } from "vitest/node";
 
+import { BUN_COMPILE_FLAGS } from "../../scripts/bun-compile-flags.ts";
 import {
-  CLI_BUNDLE_PATH,
+  CLI_BINARY_PATH,
   CREDENTIAL_WATCH_HARNESS_BUNDLE_PATH,
   CREDENTIAL_WATCH_HARNESS_ENTRY_SOURCE,
   PROXY_SERVER_BUNDLE_PATH,
@@ -33,12 +34,17 @@ import {
 const CLI_BUNDLE_ENTRY = path.join(repoRoot, "packages", "cli", "src", "cli.ts");
 const PROXY_SERVER_BUNDLE_ENTRY = path.join(repoRoot, "packages", "proxy", "src", "server.ts");
 
-export type BundleSpec = Readonly<{ entry: string; outfile: string; external: readonly string[] }>;
+export type BundleSpec = Readonly<{
+  entry: string;
+  outfile: string;
+  external: readonly string[];
+  /** Compile an executable with the release flags instead of a Node bundle. */
+  compile?: boolean;
+}>;
 
-// Fully bundled, mirroring the shipped binary. Workspace package exports
-// point at TypeScript sources, so the CLI's dependencies cannot be
-// externalized anyway.
-const CLI_BUNDLE: BundleSpec = { entry: CLI_BUNDLE_ENTRY, outfile: CLI_BUNDLE_PATH, external: [] };
+// The executable `pnpm build:bin` ships, built with the same flags, so the
+// suites spawn the CLI users run.
+const CLI_BUNDLE: BundleSpec = { entry: CLI_BUNDLE_ENTRY, outfile: CLI_BINARY_PATH, external: [], compile: true };
 
 /**
  * A package's third-party dependencies, as `bun build --external` patterns.
@@ -100,7 +106,7 @@ export function resolveDeclaredBun(bunw: string = BUNW_PATH): BunResolution {
   return { unavailable: firstLine?.trim() ?? String(probe.error ?? `exit ${probe.status}`) };
 }
 
-function buildBundle(bun: string, entry: string, outfile: string, external: readonly string[]): void {
+function buildBundle(bun: string, { entry, outfile, external, compile }: BundleSpec): void {
   fs.mkdirSync(path.dirname(outfile), { recursive: true });
   // Build to a temporary name and rename into place: a concurrently running
   // Vitest invocation spawning the bundle must see the previous complete file
@@ -108,15 +114,17 @@ function buildBundle(bun: string, entry: string, outfile: string, external: read
   const staging = `${outfile}.building-${process.pid}`;
   const result = childProcess.spawnSync(
     bun,
-    [
-      "build",
-      entry,
-      "--target=node",
-      "--packages=bundle",
-      ...external.map((pattern) => `--external=${pattern}`),
-      "--sourcemap=inline",
-      `--outfile=${staging}`,
-    ],
+    compile
+      ? ["build", entry, ...BUN_COMPILE_FLAGS, `--outfile=${staging}`]
+      : [
+        "build",
+        entry,
+        "--target=node",
+        "--packages=bundle",
+        ...external.map((pattern) => `--external=${pattern}`),
+        "--sourcemap=inline",
+        `--outfile=${staging}`,
+      ],
     { cwd: repoRoot, encoding: "utf8" },
   );
   if (result.error || result.status !== 0) {
@@ -142,7 +150,7 @@ export function buildAll(bundles: readonly BundleSpec[], bunw: string = BUNW_PAT
     );
     return;
   }
-  for (const { entry, outfile, external } of bundles) buildBundle(resolution.bun, entry, outfile, external);
+  for (const spec of bundles) buildBundle(resolution.bun, spec);
 }
 
 const builtThisInvocation = new Set<string>();

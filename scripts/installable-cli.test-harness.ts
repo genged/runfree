@@ -27,7 +27,7 @@ import {
 import type { ActiveRuntimePlan } from "../packages/cli/src/runtime/plan.ts";
 import { selectEffectiveRuntimeGenerationForTest } from "../packages/cli/src/runtime/effective-generation.test-harness.ts";
 import { createRuntimeSecurityContract } from "../packages/cli/src/runtime/security-contract.ts";
-import { cliEntryArgv } from "../tests/support/prebuilt-entry.ts";
+import { cliCommand } from "../tests/support/prebuilt-entry.ts";
 
 export const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
 export const cliPath = path.join(repoRoot, "bin/runfree.js");
@@ -50,7 +50,7 @@ export function runCli(args: string[]): childProcess.SpawnSyncReturns<string> {
   // The bin wrapper would run the CLI with cwd=repoRoot and both wrapper env
   // vars set to its own invocation cwd (also repoRoot here); replicate that
   // contract exactly around the prebuilt entry.
-  return childProcess.spawnSync(process.execPath, [...cliEntryArgv(), "--workspace", tmp, ...args], {
+  return childProcess.spawnSync(cliCommand().command, [...cliCommand().args, "--workspace", tmp, ...args], {
     cwd: repoRoot,
     encoding: "utf8",
     env: {
@@ -67,7 +67,7 @@ export function runCli(args: string[]): childProcess.SpawnSyncReturns<string> {
 }
 
 export function runTsCli(args: string[], extraEnv: NodeJS.ProcessEnv = {}): childProcess.SpawnSyncReturns<string> {
-  return childProcess.spawnSync(process.execPath, [...cliEntryArgv(), "--workspace", tmp, ...args], {
+  return childProcess.spawnSync(cliCommand().command, [...cliCommand().args, "--workspace", tmp, ...args], {
     cwd: repoRoot,
     encoding: "utf8",
     env: {
@@ -86,7 +86,7 @@ export function runCliInProject(args: string[]): childProcess.SpawnSyncReturns<s
   // Exactly what bin/runfree.js does when invoked from the project directory:
   // the child runs with cwd=repoRoot while both wrapper env vars carry the
   // invocation directory.
-  return childProcess.spawnSync(process.execPath, [...cliEntryArgv(), ...args], {
+  return childProcess.spawnSync(cliCommand().command, [...cliCommand().args, ...args], {
     cwd: repoRoot,
     encoding: "utf8",
     env: {

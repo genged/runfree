@@ -5,7 +5,7 @@
 // not host planner output, proves coexistence, proxy stability, image retention,
 // cleanup after the final reference, and the absence of a Compose agent.
 
-import { cliEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand } from "../../support/prebuilt-entry.ts";
 import { startLivePhase } from "./timing.ts";
 import childProcess from "node:child_process";
 import fs from "node:fs";
@@ -94,8 +94,8 @@ async function startAttachedSession(
 ): Promise<RunningSession> {
   const finishPhase = startLivePhase("rolling: public launch through attachment");
   const child = childProcess.spawn(
-    process.execPath,
-    [...cliEntryArgv(), "--workspace", fixture.projectRoot, "claude"],
+    cliCommand().command,
+    [...cliCommand().args, "--workspace", fixture.projectRoot, "claude"],
     { cwd: REPO_ROOT, env: { ...fixture.env, RUNFREE_INVOCATION_CWD: REPO_ROOT, RUNFREE_PROJECT_ROOT: REPO_ROOT }, stdio: ["ignore", "pipe", "pipe"] },
   );
   let output = "";
