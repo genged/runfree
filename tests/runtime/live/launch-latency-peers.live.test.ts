@@ -8,9 +8,10 @@
 //
 //   - a warm launch beside a held live peer takes the warm peer path (no full
 //     validation, no restore) while the peer's requests keep being answered;
-//     a peer whose owner died, or whose session file lapsed while its owner
-//     was stopped (a host sleep), is a miss that validates fully, and the warm
-//     path comes back once the residue is repaired or the owner wakes;
+//     a peer whose session file lapsed while its owner was stopped (a host
+//     sleep) is a miss that validates fully, and the warm path comes back once
+//     the owner wakes (a peer whose owner died is the same miss, proved
+//     against a really killed owner in `runtime.test.ts`);
 //   - one session's exit while its credential watcher is mid-read stops that
 //     read without touching the shared proxy credential: a peer session's
 //     value, status, watcher, and requests to the credential's host carry on
@@ -248,34 +249,6 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
         "neither concurrent launch took the warm peer path").toBe(true);
     } finally {
       if (launches) await endHeldLaunches(launches);
-      releaseHoldMarker(fixture);
-      await endHeldPeers(peers);
-      await forceCleanSessions(fixture);
-    }
-  }, TEST_TIMEOUT_MS);
-
-  coreTest("a peer whose owner died is a warm peer miss: the launch validates fully, reconciles it away, and the warm path comes back", async () => {
-    let peers: HeldPeer[] = [];
-    try {
-      peers = await startHeldPeers(fixture, 1);
-      releaseHoldMarker(fixture);
-      const [dead] = peers as [HeldPeer];
-      // SIGKILL the owner's whole process group: its session container keeps
-      // running, its record and session file stay, and nothing tidies them.
-      dead.run.cancel();
-      await dead.run.completion;
-      const launched = launchClaudeTimed(fixture);
-      expect(timing(launched.output, "validation:warm-peer"), describeOutput(launched.output)).toContain("miss:peer-owner-dead");
-      expect(milliseconds(launched.output, "runtime-validation"), describeOutput(launched.output)).toBeGreaterThan(0);
-      // The dead peer lost its authority to the reconcile the full path ran.
-      expect(sessionContainers(fixture)).not.toContain(dead.container);
-      // That reconcile repaired residue, so it recorded nothing: the next
-      // launch validates fully and records, and the one after is warm.
-      const recorded = launchClaudeTimed(fixture);
-      expect(timing(recorded.output, "validation:warm-proof"), describeOutput(recorded.output)).toContain("recorded");
-      const warm = launchClaudeTimed(fixture);
-      expect(timing(warm.output, "validation:warm-proof"), describeOutput(warm.output)).toContain("match");
-    } finally {
       releaseHoldMarker(fixture);
       await endHeldPeers(peers);
       await forceCleanSessions(fixture);
