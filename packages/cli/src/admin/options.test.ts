@@ -360,6 +360,7 @@ function dockerSecurityContractProbeShell(): string {
 
 test("runAdminWithState executes against a prebuilt admin state", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-admin-state-"));
+  onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
   const projectRoot = path.join(root, "project");
   const home = path.join(root, "home");
   const stateDir = path.join(root, "state");
@@ -530,6 +531,7 @@ exit 0
 
 test("startup token receipts use the marker generation imported by detached watch", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-admin-receipt-handoff-"));
+  onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
   const projectRoot = path.join(root, "project");
   const fakeBin = path.join(root, "fake-bin");
   const home = path.join(root, "home");
@@ -715,6 +717,7 @@ exit 0
 // The refused reload must leave state that a clean reload then accepts.
 test("policy reload rejects source drift before restart, then preserves receipts once the drift is gone", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-admin-reload-receipts-"));
+  onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
   const projectRoot = path.join(root, "project");
   const fakeBin = path.join(root, "fake-bin");
   const home = path.join(root, "home");
@@ -865,6 +868,7 @@ exit 0
 
 test("direct token sync rejects a stale runtime security contract before writing proxy tokens", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-admin-stale-contract-"));
+  onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
   const projectRoot = path.join(root, "project");
   const fakeBin = path.join(root, "fake-bin");
   const home = path.join(root, "home");
