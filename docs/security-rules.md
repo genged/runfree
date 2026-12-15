@@ -822,8 +822,13 @@ Tests: [session-files.test.ts](../packages/proxy/src/session-files.test.ts)
 Reconcile acts only on a record whose owner process is dead. If the owner's
 state is unknown, it keeps the record.
 
-Enforced: [session-reconcile.ts](../packages/cli/src/runtime/session-reconcile.ts) `reconcileSessions`  
-Tests: [session-reconcile.test.ts](../packages/cli/src/runtime/session-reconcile.test.ts)
+If the owner is surely alive and its container has stopped, admission keeps
+the record and its address and leaves the container to the owner. A stopped
+container has no network endpoint. Any other difference between the record
+and the container still refuses the launch.
+
+Enforced: [session-reconcile.ts](../packages/cli/src/runtime/session-reconcile.ts) `reconcileSessions`, [session-container-reconciliation.ts](../packages/cli/src/runtime/session-container-reconciliation.ts) `classifySessionContainerReconciliation`  
+Tests: [session-reconcile.test.ts](../packages/cli/src/runtime/session-reconcile.test.ts), [session-container-reconciliation.test.ts](../packages/cli/src/runtime/session-container-reconciliation.test.ts), [session-internal-network-baseline.test.ts](../packages/cli/src/runtime/session-internal-network-baseline.test.ts)
 
 ### SESS-8. Teardown deletes the session file first and the record last.
 

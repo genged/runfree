@@ -503,7 +503,9 @@ every launch preflight (or in the startup that handed over the lock) and at
 `runfree up`. It deletes proxy files no lifecycle record claims, tears down
 records whose owner is provably dead, removes session containers no record
 claims, keeps records whose owner cannot be proved either way (reported, with
-`runfree destroy --force` as the remedy), and republishes eligibility from
+`runfree destroy --force` as the remedy), keeps the record and address of a
+live owner whose container has stopped (that owner removes the container once
+it gets the lock), and republishes eligibility from
 what survived. A file listing the host could not read refuses the launch
 rather than allocating over files it cannot see. `runfree sessions` runs the
 same observation in report mode: no lock, no writes, no Docker effects.

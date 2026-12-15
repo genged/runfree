@@ -298,6 +298,47 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
     }
   }, TEST_TIMEOUT_MS);
 
+  // Todo 194. The owner is alive but cannot take the lock yet (here: suspended,
+  // the same window as an agent that exits while another launch holds the
+  // lock), and its container has stopped. Its record still says `attached`.
+  // The launch beside it must be admitted, leave that container and record for
+  // their owner, and the owner, once it runs again, must clean both up.
+  coreTest("a live owner's stopped session container does not block the next launch, and its owner still cleans it up", async () => {
+    let peers: HeldPeer[] = [];
+    let stoppedOwner: number | undefined;
+    try {
+      peers = await startHeldPeers(fixture, 1);
+      releaseHoldMarker(fixture);
+      const [owner] = peers as [HeldPeer];
+      if (owner.run.pid === undefined) throw new Error("the peer's owner has no pid");
+      // Only the owner is stopped, as in the sleeping-owner case above.
+      stoppedOwner = owner.run.pid;
+      process.kill(stoppedOwner, "SIGSTOP");
+      dockerOrThrow("stop the suspended owner's session container", ["kill", owner.container]);
+      await waitUntil(() => (
+        dockerOrThrow("owner container state", ["inspect", "-f", "{{.State.Running}}", owner.container]) === "false" ? true : undefined
+      ), 60_000, "the owner's session container to stop");
+
+      const beside = launchClaudeTimed(fixture);
+      expect(describeOutput(beside.output)).not.toContain("reconciliation refused");
+      // Left for its owner: admission neither removed the container nor took
+      // over its teardown.
+      expect(docker(["inspect", "-f", "{{.State.Running}}", owner.container]).stdout.trim()).toBe("false");
+
+      process.kill(stoppedOwner, "SIGCONT");
+      stoppedOwner = undefined;
+      await owner.run.completion;
+      expect(docker(["inspect", owner.container]).status, "the woken owner removes its stopped container").not.toBe(0);
+      // Nothing is left behind for the next launch to refuse over.
+      launchClaudeTimed(fixture);
+    } finally {
+      if (stoppedOwner !== undefined) process.kill(stoppedOwner, "SIGCONT");
+      releaseHoldMarker(fixture);
+      await endHeldPeers(peers);
+      await forceCleanSessions(fixture);
+    }
+  }, TEST_TIMEOUT_MS);
+
   // The default steps are 10 peers and the stress count. Beside no peer and
   // beside one are the warm cases of `launch-latency.live.test.ts` and the
   // first case here; `LAUNCH_PEER_COUNTS=0,1,10` measures them for a report.

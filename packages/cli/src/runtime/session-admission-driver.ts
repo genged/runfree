@@ -121,6 +121,7 @@ import {
   classifySessionContainerReconciliation,
   inspectSessionContainerInventory,
   type SessionReconciliationClassification,
+  type StoppedLiveOwnerSessionClassification,
 } from "./session-container-reconciliation.ts";
 import { assertSessionContainerNarrowRunningInspect } from "./session-container-narrow-liveness.ts";
 import { waitForRunningSessionContainerProof } from "./session-container-running-proof.ts";
@@ -1344,10 +1345,14 @@ class InternalBuiltinAdmissionProbeSteps implements SessionAdmissionProbeSteps {
       preflight.expectedProject,
       this.#dockerOptions(),
     );
+    const env = this.#input.context.env;
     return classifySessionContainerReconciliation({
       expectedProject: preflight.expectedProject,
       records,
       containers,
+      // A stopped container whose owner is proved alive is that owner's to
+      // tear down, not an uncertainty to refuse over.
+      ownerLiveness: (record) => sessionRecordOwnerLiveness(record, env),
     }).filter((classification) => {
       if (classification.kind !== "untrusted-container") return true;
       const container = classification.container;
@@ -1719,11 +1724,33 @@ class InternalBuiltinAdmissionProbeSteps implements SessionAdmissionProbeSteps {
       "Docker failed to inspect the exact internal network",
       this.#captureCommand(sessionNetworkInspectCommand(authority.networkId)),
     );
-    this.#baseline = validateExactInternalNetworkParticipantBaseline({
-      participantAuthority: authority,
-      networkInspectJson: networkResult.stdout,
-      records,
-    });
+    try {
+      this.#baseline = validateExactInternalNetworkParticipantBaseline({
+        participantAuthority: authority,
+        networkInspectJson: networkResult.stdout,
+        records,
+      });
+    } catch (refusal) {
+      // A live session whose agent exited while this launch held the lock has
+      // a stopped container and no endpoint, until its owner gets the lock to
+      // tear it down. Only on that refusal, and only for an owner proved
+      // alive, take one exact inventory after the network inspection above
+      // and judge the same inspection again. A container that stops never
+      // starts again (restart policy "no"), so a container this inventory
+      // sees stopped had no endpoint in that inspection either.
+      this.#lock();
+      const stoppedLiveOwner = this.#inventoryClassifications(records)
+        .filter((classification): classification is StoppedLiveOwnerSessionClassification => (
+          classification.kind === "stopped-live-owner"
+        ));
+      if (stoppedLiveOwner.length === 0) throw refusal;
+      this.#baseline = validateExactInternalNetworkParticipantBaseline({
+        participantAuthority: authority,
+        networkInspectJson: networkResult.stdout,
+        records,
+        stoppedLiveOwner,
+      });
+    }
   };
 
   /**

@@ -15,8 +15,10 @@ import { INGRESS_FORWARDER_IMAGE, ingressHostNetworkName, inspectIngressHostNetw
 import { validateIngressForwarderTeardownCandidate, validateInternalNetworkParticipants } from "./utility-containers.ts";
 import {
   allocateSessionSourceIp,
+  assertExactStoppedLiveOwnerClassification,
   parseSessionNetworkAttachments,
   type SessionNetworkAttachment,
+  type StoppedLiveOwnerSessionClassification,
 } from "./session-container-reconciliation.ts";
 import {
   assertSessionContainerRecordProject,
@@ -91,6 +93,7 @@ const baselineBindings = new WeakMap<object, Readonly<{
   authority: ControlPlaneInternalParticipantAuthority;
   controlPlaneParticipants: readonly ExactNetworkParticipant[];
   records: readonly SessionContainerRecordV2[];
+  stoppedSessionIds: readonly string[];
 }>>();
 const participantAuthorities = new WeakSet<object>();
 const participantAuthorityBindings = new WeakMap<object, Readonly<{
@@ -468,6 +471,12 @@ export function validateExactInternalNetworkParticipantBaseline(input: Readonly<
   participantAuthority: ControlPlaneInternalParticipantAuthority;
   networkInspectJson: string;
   records: readonly SessionContainerRecordV2[];
+  /**
+   * Records whose exact container an inventory taken after this network
+   * inspection proved stopped under a live owner. Such a record has no
+   * endpoint to bind; it stays in the baseline so its address stays reserved.
+   */
+  stoppedLiveOwner?: readonly StoppedLiveOwnerSessionClassification[];
 }>): ExactInternalNetworkParticipantBaseline {
   const authorityBinding = participantAuthorityBinding(input.participantAuthority);
   const selection = authorityBinding.selection;
@@ -494,6 +503,13 @@ export function validateExactInternalNetworkParticipantBaseline(input: Readonly<
     if (expected.has(attachment.containerId)) throw new Error("ingress participant reuses a container identity");
     expected.set(attachment.containerId, attachment);
   }
+  const stopped = new Map<string, StoppedLiveOwnerSessionClassification>();
+  const stoppedSessionIds: string[] = [];
+  for (const classification of input.stoppedLiveOwner ?? []) {
+    assertExactStoppedLiveOwnerClassification(classification, selection);
+    if (stopped.has(classification.record.sessionId)) throw new Error("stopped session is named twice");
+    stopped.set(classification.record.sessionId, classification);
+  }
   const records = input.records.map((record) => {
     const parsed = parseSessionContainerRecordV2(record);
     if (!parsed) throw new Error("internal-network baseline has an invalid lifecycle record");
@@ -501,6 +517,20 @@ export function validateExactInternalNetworkParticipantBaseline(input: Readonly<
     if (parsed.controlPlaneGenerationDigest !== selection.controlPlaneGenerationDigest
       || parsed.admissionContractEpoch !== selection.admissionContractEpoch) {
       throw new Error("internal-network baseline lifecycle record belongs to another control plane");
+    }
+    const stoppedProof = stopped.get(parsed.sessionId);
+    if (stoppedProof) {
+      stopped.delete(parsed.sessionId);
+      if (stableJson(stoppedProof.record) !== stableJson(parsed)) {
+        throw new Error(`stopped session ${parsed.sessionId} proof names a different lifecycle record`);
+      }
+    }
+    if (parsed.containerId && stoppedProof
+      && !attachments.some((attachment) => attachment.containerId === parsed.containerId)) {
+      // No endpoint, and none may hold its address: an attachment at this
+      // record's address is left unclaimed and refused as unknown below.
+      stoppedSessionIds.push(parsed.sessionId);
+      return parsed;
     }
     if (parsed.containerId) {
       const attachment = exactParticipant(attachments, {
@@ -515,6 +545,7 @@ export function validateExactInternalNetworkParticipantBaseline(input: Readonly<
     }
     return parsed;
   });
+  if (stopped.size > 0) throw new Error("stopped session proof names a record the baseline does not hold");
   if (expected.size !== attachments.length) {
     throw new Error("Docker internal network contains an unknown participant");
   }
@@ -534,6 +565,7 @@ export function validateExactInternalNetworkParticipantBaseline(input: Readonly<
     authority: input.participantAuthority,
     controlPlaneParticipants: Object.freeze(controlPlaneAttachments),
     records: Object.freeze(records),
+    stoppedSessionIds: Object.freeze(stoppedSessionIds),
   }));
   return baseline;
 }
@@ -558,6 +590,7 @@ export function allocateSessionSourceIpFromExactInternalNetworkBaseline(input: R
     ],
     records: binding.records,
     attachments: input.baseline.participants,
+    stoppedSessionIds: binding.stoppedSessionIds,
     ...(input.cap === undefined ? {} : { cap: input.cap }),
   });
 }

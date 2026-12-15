@@ -19,6 +19,7 @@ import {
 } from "./session-containers.ts";
 import {
   accountSessionAgentImageReferences,
+  assertExactStoppedLiveOwnerClassification,
   assertSessionContainersAbsent,
   observeSessionContainersAbsent,
   SESSION_CONTAINER_ABSENCE_FORMAT,
@@ -950,5 +951,157 @@ describe("the session-container absence listing", () => {
     });
 
     expect(observeSessionContainersAbsent(executor, PROJECT).kind).toBe("unreadable");
+  });
+});
+
+describe("a stopped container under a live owner (todo 194)", () => {
+  // The race: the agent exits, its owner waits for the lifecycle lock, and a
+  // second launch takes the lock first. The owner is alive and its record is
+  // still `attached`, but Docker reports the container stopped with no
+  // endpoint. Shapes come from the inventory parser, not hand-built snapshots.
+  function stoppedInventory(record: SessionContainerRecordV2, overrides: Record<string, unknown> = {}) {
+    const inspect = {
+      Id: record.containerId,
+      Name: `/${record.containerName}`,
+      Image: record.selectedAgentImageId,
+      State: { Running: false },
+      Config: {
+        Labels: {
+          ...sessionContainerLabels(record, "0.3.0"),
+          [RUNFREE_IMAGE_ROLE_LABEL]: AGENT_PROJECT_IMAGE_ROLE,
+          [RUNFREE_DIGEST_SCHEMA_LABEL]: RUNFREE_DIGEST_SCHEMA_VERSION,
+          [RUNFREE_IMAGE_INPUT_DIGEST_LABEL]: record.selectedAgentImageInputDigest,
+        },
+      },
+      // What `docker kill` leaves: the network config stays, the endpoint goes.
+      NetworkSettings: { Networks: { [`${PROJECT.composeProject}_agent_internal`]: {
+        IPAMConfig: { IPv4Address: record.sourceIp },
+        NetworkID: NETWORK_ID,
+        EndpointID: "",
+        IPAddress: "",
+        IPPrefixLen: 0,
+      } } },
+      ...overrides,
+    };
+    return inspectSessionContainerInventory((_executable, args) => (
+      args[0] === "ps"
+        ? { status: 0, stdout: `${record.containerId}\n`, stderr: "" }
+        : { status: 0, stdout: JSON.stringify([inspect]), stderr: "" }
+    ), PROJECT);
+  }
+
+  function attached(): SessionContainerRecordV2 {
+    return { ...provisioning(), state: "attached" };
+  }
+
+  test.each(["attached", "provisioning-running"] as const)(
+    "keeps a %s record whose exact container stopped while its owner is alive",
+    (state) => {
+      const record = { ...provisioning(), state };
+      const containers = stoppedInventory(record);
+      expect(containers[0]).toMatchObject({ running: false });
+      expect(containers[0]?.sourceIp).toBeUndefined();
+      const liveness = vi.fn(() => "alive" as const);
+      const [classification] = classifySessionContainerReconciliation({
+        expectedProject: PROJECT,
+        records: [record],
+        containers,
+        ownerLiveness: liveness,
+      });
+      expect(classification?.kind).toBe("stopped-live-owner");
+      expect(liveness).toHaveBeenCalledWith(record);
+      if (!classification) throw new Error("expected a classification");
+      expect(() => assertExactStoppedLiveOwnerClassification(classification, PROJECT)).not.toThrow();
+      // It is never cleanup authority: the container is its owner's to remove.
+      expect(exactSessionContainerCleanupTarget(classification)).toBeUndefined();
+    },
+  );
+
+  test.each(["dead", "unknown"] as const)("still refuses when the owner is %s", (owner) => {
+    const record = attached();
+    const [classification] = classifySessionContainerReconciliation({
+      expectedProject: PROJECT,
+      records: [record],
+      containers: stoppedInventory(record),
+      ownerLiveness: () => owner,
+    });
+    expect(classification?.kind).toBe("mismatch");
+  });
+
+  test("still refuses when the caller passes no owner liveness", () => {
+    const record = attached();
+    const [classification] = classifySessionContainerReconciliation({
+      expectedProject: PROJECT,
+      records: [record],
+      containers: stoppedInventory(record),
+    });
+    expect(classification?.kind).toBe("mismatch");
+  });
+
+  test("still refuses a stopped container whose identity differs from the record", () => {
+    const record = attached();
+    for (const [label, container] of [
+      ["image", stoppedInventory(record, { Image: digest("f") })],
+      ["incarnation", stoppedInventory({ ...record, sessionIncarnation: "f".repeat(64) })],
+      ["container id", stoppedInventory({ ...record, containerId: "5".repeat(64) })],
+    ] as const) {
+      const [classification] = classifySessionContainerReconciliation({
+        expectedProject: PROJECT,
+        records: [record],
+        containers: container,
+        ownerLiveness: () => "alive",
+      });
+      expect(classification?.kind, label).toBe("mismatch");
+    }
+  });
+
+  test("still refuses a stopped container that keeps an endpoint, and an allocated or revoking record is unchanged", () => {
+    const record = attached();
+    const [withEndpoint] = classifySessionContainerReconciliation({
+      expectedProject: PROJECT,
+      records: [record],
+      containers: [snapshot(record, { running: false, sourceIp: record.sourceIp })],
+      ownerLiveness: () => "alive",
+    });
+    expect(withEndpoint?.kind).toBe("mismatch");
+    for (const [state, other] of [
+      ["allocated", bound()],
+      ["revoking", { ...record, state: "revoking" as const }],
+    ] as const) {
+      const [classification] = classifySessionContainerReconciliation({
+        expectedProject: PROJECT,
+        records: [other],
+        containers: stoppedInventory(other),
+        ownerLiveness: () => "alive",
+      });
+      expect(classification?.kind, state).not.toBe("stopped-live-owner");
+    }
+  });
+
+  test("grants no authority to a copy or to a classification from hand-built snapshots", () => {
+    const record = attached();
+    const [exact] = classifySessionContainerReconciliation({
+      expectedProject: PROJECT,
+      records: [record],
+      containers: stoppedInventory(record),
+      ownerLiveness: () => "alive",
+    });
+    if (!exact) throw new Error("expected a classification");
+    expect(() => assertExactStoppedLiveOwnerClassification({ ...exact }, PROJECT))
+      .toThrow("was not minted from exact reconciliation");
+    expect(() => assertExactStoppedLiveOwnerClassification(exact, {
+      projectId: "fedcba987654",
+      composeProject: "runfree-fedcba987654",
+    })).toThrow("belongs to another identity");
+    const [unproved] = classifySessionContainerReconciliation({
+      expectedProject: PROJECT,
+      records: [record],
+      containers: [snapshot(record, { running: false, sourceIp: undefined })],
+      ownerLiveness: () => "alive",
+    });
+    expect(unproved?.kind).toBe("stopped-live-owner");
+    if (!unproved) throw new Error("expected a classification");
+    expect(() => assertExactStoppedLiveOwnerClassification(unproved, PROJECT))
+      .toThrow("was not minted from exact reconciliation");
   });
 });

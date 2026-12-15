@@ -18,10 +18,25 @@ import {
 } from "./ingress-forwarder.test-harness.ts";
 import { ingressHostNetworkName } from "./ingress-forwarder.ts";
 import {
+  AGENT_PROJECT_IMAGE_ROLE,
+  RUNFREE_DIGEST_SCHEMA_LABEL,
+  RUNFREE_DIGEST_SCHEMA_VERSION,
+  RUNFREE_IMAGE_INPUT_DIGEST_LABEL,
+  RUNFREE_IMAGE_ROLE_LABEL,
+} from "./constants.ts";
+import {
   controlPlaneMaterializationFixture,
   effectiveControlPlaneFixture,
+  sessionContainerRecordFixture,
   sessionGenerationFixture,
+  SESSION_TEST_PROJECT,
 } from "./session-container.test-harness.ts";
+import {
+  classifySessionContainerReconciliation,
+  inspectSessionContainerInventory,
+  type StoppedLiveOwnerSessionClassification,
+} from "./session-container-reconciliation.ts";
+import { sessionContainerLabels, type SessionContainerRecordV2 } from "./session-containers.ts";
 import {
   allocateSessionSourceIpFromExactInternalNetworkBaseline,
   assertControlPlaneInternalParticipantAuthority,
@@ -546,5 +561,143 @@ describe("exact internal-network participant baseline", () => {
     expect(() => allocateSessionSourceIpFromExactInternalNetworkBaseline({
       baseline: { ...exactBaseline } as typeof exactBaseline,
     })).toThrow("was not minted");
+  });
+});
+
+describe("a session whose container stopped under a live owner (todo 194)", () => {
+  const SESSION_CONTAINER_ID = "3".repeat(64);
+
+  function attachedRecord(): SessionContainerRecordV2 {
+    return {
+      ...sessionContainerRecordFixture({ containerId: SESSION_CONTAINER_ID }),
+      state: "attached",
+      admittedAt: "2026-08-08T12:00:10.000Z",
+      leaseGeneration: "4".repeat(32),
+      leaseExpiresAt: "2026-08-08T12:01:10.000Z",
+    };
+  }
+
+  function sessionEndpoint(record: SessionContainerRecordV2): NetworkParticipant {
+    return {
+      containerId: SESSION_CONTAINER_ID,
+      containerName: record.containerName,
+      sourceIp: record.sourceIp,
+      endpointId: "6".repeat(64),
+    };
+  }
+
+  /** The classification admission takes, from parsed `docker inspect` of a killed container. */
+  function stoppedProof(
+    record: SessionContainerRecordV2,
+    owner: "alive" | "dead" | "unknown" = "alive",
+  ): StoppedLiveOwnerSessionClassification {
+    const inspect = {
+      Id: SESSION_CONTAINER_ID,
+      Name: `/${record.containerName}`,
+      Image: record.selectedAgentImageId,
+      State: { Running: false },
+      Config: { Labels: {
+        ...sessionContainerLabels(record, "0.3.0"),
+        [RUNFREE_IMAGE_ROLE_LABEL]: AGENT_PROJECT_IMAGE_ROLE,
+        [RUNFREE_DIGEST_SCHEMA_LABEL]: RUNFREE_DIGEST_SCHEMA_VERSION,
+        [RUNFREE_IMAGE_INPUT_DIGEST_LABEL]: record.selectedAgentImageInputDigest,
+      } },
+      NetworkSettings: { Networks: { [`${SESSION_TEST_PROJECT.composeProject}_agent_internal`]: {
+        NetworkID: INTERNAL_NETWORK_ID,
+        EndpointID: "",
+        IPAddress: "",
+      } } },
+    };
+    const containers = inspectSessionContainerInventory((_executable, args) => (
+      args[0] === "ps"
+        ? { status: 0, stdout: `${SESSION_CONTAINER_ID}\n`, stderr: "" }
+        : { status: 0, stdout: JSON.stringify([inspect]), stderr: "" }
+    ), SESSION_TEST_PROJECT);
+    const [classification] = classifySessionContainerReconciliation({
+      expectedProject: SESSION_TEST_PROJECT,
+      records: [record],
+      containers,
+      ownerLiveness: () => owner,
+    });
+    if (classification?.kind !== "stopped-live-owner") {
+      throw new Error(`expected stopped-live-owner, got ${classification?.kind}`);
+    }
+    return classification;
+  }
+
+  test("refuses a record without its endpoint when nothing proves it stopped under a live owner", () => {
+    const authority = authorityFixture().mint();
+    const record = attachedRecord();
+    expect(() => validateExactInternalNetworkParticipantBaseline({
+      participantAuthority: authority,
+      networkInspectJson: inspectForAuthority(authority),
+      records: [record],
+    })).toThrow(`session-container ${record.sessionId} does not have its exact Docker internal-network endpoint`);
+  });
+
+  test("keeps the proved record without an endpoint and still reserves its address", () => {
+    const authority = authorityFixture().mint();
+    const record = attachedRecord();
+    const observed = validateExactInternalNetworkParticipantBaseline({
+      participantAuthority: authority,
+      networkInspectJson: inspectForAuthority(authority),
+      records: [record],
+      stoppedLiveOwner: [stoppedProof(record)],
+    });
+    expect(record.sourceIp).toBe("172.31.90.20");
+    expect(allocateSessionSourceIpFromExactInternalNetworkBaseline({ baseline: observed }))
+      .toBe("172.31.90.21");
+  });
+
+  test("still binds the endpoint when the proved container is attached after all", () => {
+    const authority = authorityFixture().mint();
+    const record = attachedRecord();
+    const proof = stoppedProof(record);
+    expect(() => validateExactInternalNetworkParticipantBaseline({
+      participantAuthority: authority,
+      networkInspectJson: inspectForAuthority(authority, [sessionEndpoint(record)]),
+      records: [record],
+      stoppedLiveOwner: [proof],
+    })).not.toThrow();
+    expect(() => validateExactInternalNetworkParticipantBaseline({
+      participantAuthority: authority,
+      networkInspectJson: inspectForAuthority(authority, [{ ...sessionEndpoint(record), sourceIp: "172.31.90.30" }]),
+      records: [record],
+      stoppedLiveOwner: [proof],
+    })).toThrow("does not have its exact Docker internal-network endpoint");
+  });
+
+  test("refuses another container holding the stopped session's address", () => {
+    const authority = authorityFixture().mint();
+    const record = attachedRecord();
+    expect(() => validateExactInternalNetworkParticipantBaseline({
+      participantAuthority: authority,
+      networkInspectJson: inspectForAuthority(authority, [{
+        ...sessionEndpoint(record),
+        containerId: "e".repeat(64),
+        containerName: "squatter",
+      }]),
+      records: [record],
+      stoppedLiveOwner: [stoppedProof(record)],
+    })).toThrow("unknown participant");
+  });
+
+  test("refuses a copied proof, a proof for a different record, and a proof for no record", () => {
+    const authority = authorityFixture().mint();
+    const record = attachedRecord();
+    const proof = stoppedProof(record);
+    const validate = (
+      records: readonly SessionContainerRecordV2[],
+      stoppedLiveOwner: readonly StoppedLiveOwnerSessionClassification[],
+    ) => validateExactInternalNetworkParticipantBaseline({
+      participantAuthority: authority,
+      networkInspectJson: inspectForAuthority(authority),
+      records,
+      stoppedLiveOwner,
+    });
+    expect(() => validate([record], [{ ...proof }])).toThrow("was not minted from exact reconciliation");
+    expect(() => validate([{ ...record, leaseExpiresAt: "2026-08-08T12:02:10.000Z" }], [proof]))
+      .toThrow("proof names a different lifecycle record");
+    expect(() => validate([], [proof])).toThrow("names a record the baseline does not hold");
   });
 });
