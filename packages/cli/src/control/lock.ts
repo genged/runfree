@@ -164,12 +164,68 @@ export class ControlLockBusyError extends Error {
   }
 }
 
+/**
+ * How long `withControlLock` waits for a live holder before it refuses.
+ *
+ * Every live session's credential watcher takes the control lock for one
+ * sync: a proxy observation and the credential source reads, normally well
+ * under a second. A typed command that refused on that moment ("run the
+ * command again") failed at random whenever sessions were live. The wait
+ * retries only the acquisition, so nothing the caller does runs twice, and a
+ * holder still running past the bound gets the same refusal as before. A lock
+ * left by a dead owner is not waited on: `tryAcquireControlLock` reclaims it.
+ */
+export const CONTROL_LOCK_BUSY_WAIT_MS = 15_000;
+const CONTROL_LOCK_BUSY_POLL_MS = 100;
+const CONTROL_LOCK_BUSY_NOTICE_AFTER_MS = 2_000;
+
+type ControlLockBusyWait = Readonly<{
+  waitMs: number;
+  now: () => number;
+  sleep: (ms: number) => void;
+  log: (line: string) => void;
+}>;
+
+const DEFAULT_BUSY_WAIT: ControlLockBusyWait = Object.freeze({
+  waitMs: CONTROL_LOCK_BUSY_WAIT_MS,
+  now: () => Date.now(),
+  // Synchronous on purpose: every caller is a short-lived host command or a
+  // startup step, and none runs a session heartbeat in the same process.
+  sleep: (ms: number) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); },
+  log: (line: string) => runfreeLog(line),
+});
+let busyWait: ControlLockBusyWait = DEFAULT_BUSY_WAIT;
+
+/** Test seam: replaces parts of the busy wait; `undefined` restores the default. */
+export function setControlLockBusyWaitForTest(override: Partial<ControlLockBusyWait> | undefined): void {
+  busyWait = override === undefined ? DEFAULT_BUSY_WAIT : Object.freeze({ ...DEFAULT_BUSY_WAIT, ...override });
+}
+
+function acquireControlLockWaiting(project: ProjectInfo, env: NodeJS.ProcessEnv): ControlLock | undefined {
+  const first = tryAcquireControlLock(project, env);
+  if (first || busyWait.waitMs <= 0) return first;
+  const { now, sleep, log, waitMs } = busyWait;
+  const started = now();
+  let noticed = false;
+  for (;;) {
+    const waited = now() - started;
+    if (waited >= waitMs) return undefined;
+    if (!noticed && waited >= CONTROL_LOCK_BUSY_NOTICE_AFTER_MS) {
+      noticed = true;
+      log(`waiting for the project control lock (another control operation is in progress; lock: ${controlLockPath(project)})`);
+    }
+    sleep(Math.min(CONTROL_LOCK_BUSY_POLL_MS, waitMs - waited));
+    const lock = tryAcquireControlLock(project, env);
+    if (lock) return lock;
+  }
+}
+
 export function withControlLock<T>(
   project: ProjectInfo,
   action: () => T,
   env: NodeJS.ProcessEnv = process.env,
 ): T {
-  const lock = tryAcquireControlLock(project, env);
+  const lock = acquireControlLockWaiting(project, env);
   if (!lock) throw new ControlLockBusyError(controlLockPath(project));
   try {
     return action();
