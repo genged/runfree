@@ -151,6 +151,10 @@ import {
 import { readSessionHostStatus } from "./session-host-status.ts";
 import { sessionTeardownInFlight } from "./session-teardown-in-flight.ts";
 import { sessionRecordLiveUnderSessionFiles, sessionRecordOwnerLiveness } from "./session-record-liveness.ts";
+import {
+  classifySessionContainerReconciliation,
+  inspectSessionContainerInventory,
+} from "./session-container-reconciliation.ts";
 import { planRuntimeUpgradeV2 } from "./upgrade-plan-v2.ts";
 import {
   assertControlPlaneRebindReceiptForTokenSync,
@@ -2738,6 +2742,17 @@ export async function restoreSameProxySessionAdmission(input: {
     stateDir: plan.paths.stateDir, expectedProject, effectiveControlPlane: effective.selection,
     records, candidate: retained.manifest,
   });
+  const stoppedUnderLiveOwner = (record: SessionContainerRecordV2): boolean => classifySessionContainerReconciliation({
+    expectedProject,
+    records,
+    containers: inspectSessionContainerInventory(
+      (executable, args, options) => io.capture(executable, [...args], options ?? {}),
+      expectedProject,
+      dockerClientEnvOptions(context),
+    ),
+    ownerLiveness: (candidate) => sessionRecordOwnerLiveness(candidate, context.env),
+  }).some((classification) => classification.kind === "stopped-live-owner"
+    && classification.record.sessionId === record.sessionId);
   for (const record of records) {
     if (record.state !== "attached" && record.state !== "provisioning-running" || !restorableAuthority(record)) continue;
     lifecycleLock.assertHeld();
@@ -2748,7 +2763,23 @@ export async function restoreSameProxySessionAdmission(input: {
     });
     const inspected = createDockerClient(io, dockerClientEnvOptions(context)).inspect([record.containerId as string], { type: "container" });
     if (inspected.status !== 0) throw new Error(`session ${record.sessionId} cannot be inspected; restart admission remains incomplete`);
-    validateSessionContainerInspect(inspected.stdout, proofPlan, { kind: "active-running" });
+    try {
+      validateSessionContainerInspect(inspected.stdout, proofPlan, { kind: "active-running" });
+    } catch (refusal) {
+      // A live session whose agent exited while this launch held the lock has
+      // a stopped container until its owner gets the lock to tear it down.
+      // There is nothing running to restore; its record keeps its address.
+      // Only on this refusal, only for an owner proved alive, and only on an
+      // exact inventory that binds the record to that stopped container.
+      lifecycleLock.assertHeld();
+      let stopped = false;
+      try {
+        stopped = stoppedUnderLiveOwner(record);
+      } catch {
+        // An inventory that cannot be read or judged explains nothing.
+      }
+      if (!stopped) throw refusal;
+    }
   }
   // There is no snapshot to republish and no consumer pointer to advance: the
   // eligibility was published above and the per-session heartbeats refill the

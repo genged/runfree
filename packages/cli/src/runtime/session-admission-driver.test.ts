@@ -1082,6 +1082,57 @@ describe("internal session admission driver", () => {
     );
   });
 
+  // Todo 194: the owner is alive but still waiting for the lock this launch
+  // holds, and its agent has exited. The record is untouched, the container is
+  // the owner's to remove, and only the baseline's endpoint refusal is answered,
+  // by judging the same network inspection with an inventory proof.
+  test("admits beside a live owner's stopped container by re-judging the baseline with its proof", async () => {
+    const existing = record("attached", CONTAINER_ID);
+    const stopped = { kind: "stopped-live-owner", record: existing, container: { containerId: CONTAINER_ID } };
+    mocks.listRecords.mockReturnValue([existing]);
+    mocks.classify.mockReturnValue([stopped]);
+    const refusal = new Error(`session-container ${existing.sessionId} does not have its exact Docker internal-network endpoint`);
+    mocks.validateBaseline.mockImplementationOnce(() => {
+      mocks.events.push("baseline-refused");
+      throw refusal;
+    });
+    const driver = createInternalSessionAdmissionDriver({
+      ...fixture(),
+      nowEpochMs: () => Date.parse("2026-08-09T00:00:00.000Z"),
+    });
+
+    await driver.probeBuiltin("codex");
+
+    expect(mocks.validateBaseline).toHaveBeenCalledTimes(2);
+    const [first, second] = mocks.validateBaseline.mock.calls.map(([input]) => input as Record<string, unknown>);
+    expect(first).not.toHaveProperty("stoppedLiveOwner");
+    expect(second).toMatchObject({ networkInspectJson: first?.networkInspectJson, records: [existing] });
+    expect(second?.stoppedLiveOwner).toEqual([stopped]);
+    // Admission judged with owner liveness, which only it passes.
+    expect(mocks.classify).toHaveBeenCalledWith(expect.objectContaining({ ownerLiveness: expect.any(Function) }));
+    expect(mocks.events.indexOf("baseline-refused")).toBeLessThan(mocks.events.indexOf("allocate"));
+    expect(mocks.transitionRevoking).not.toHaveBeenCalled();
+    expect(mocks.events).not.toContain("authorize-container-only");
+  });
+
+  test("keeps the baseline refusal when no stopped container under a live owner explains it", async () => {
+    const existing = record("attached", CONTAINER_ID);
+    mocks.listRecords.mockReturnValue([existing]);
+    mocks.classify.mockReturnValue([{ kind: "record-only", record: existing }]);
+    const refusal = new Error("Docker internal network contains an unknown participant");
+    mocks.validateBaseline.mockImplementationOnce(() => { throw refusal; });
+    const driver = createInternalSessionAdmissionDriver({
+      ...fixture(),
+      nowEpochMs: () => Date.parse("2026-08-09T00:00:00.000Z"),
+    });
+
+    await expect(driver.probeBuiltin("codex")).rejects.toThrow("unknown participant");
+
+    expect(mocks.validateBaseline).toHaveBeenCalledTimes(1);
+    expect(mocks.events).not.toContain("allocate");
+    expect(mocks.createContainer).not.toHaveBeenCalled();
+  });
+
   // `revoking` is terminal in the state machine, so re-marking it is an illegal
   // transition, and the record is already the drain's business: it is the exact
   // unjournaled cue the residual path recognises. Reclamation must step over it
