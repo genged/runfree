@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-// Only `getLocal` is replaced, so the adapter's calls into mockttp's rule
-// builders can be recorded; the internals it patches stay real.
+// Only the server class is replaced, so the adapter's calls into mockttp's
+// rule builders can be recorded; the internals it patches stay real. The
+// module object (the adapter's one-copy check) names the same stand-in.
 const fakeMockttp = vi.hoisted(() => ({ calls: [] as Array<{ rule: string; args: unknown[] }> }));
-vi.mock("mockttp", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("mockttp")>();
+vi.mock("mockttp/dist/server/mockttp-server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("mockttp/dist/server/mockttp-server")>();
   const builder = (rule: string) => {
     const self: Record<string, unknown> = {
       matching: () => self,
@@ -16,13 +17,11 @@ vi.mock("mockttp", async (importOriginal) => {
     };
     return self;
   };
-  return {
-    ...actual,
-    getLocal: () => ({
-      forAnyRequest: () => builder("request"),
-      forAnyWebSocket: () => builder("websocket"),
-    }),
-  };
+  class FakeMockttpServer {
+    forAnyRequest() { return builder("request"); }
+    forAnyWebSocket() { return builder("websocket"); }
+  }
+  return { ...actual, MockttpServer: FakeMockttpServer, default: { ...actual, MockttpServer: FakeMockttpServer } };
 });
 
 import { AdmissionRegistry } from "./admission.ts";

@@ -6,7 +6,8 @@ import { describe, expect, test } from "vitest";
 
 import type { RuntimeContext } from "../runtime/types.ts";
 import type { ProjectdReply } from "./projectd/client.ts";
-import { vmCountHeadlessDenials } from "./vm-session-backend.ts";
+import { vmCountHeadlessDenials, vmHeadlessRunDeps } from "./vm-session-backend.ts";
+import { VmSessionPrepareHookRefusal } from "./vm-session-prepare.ts";
 
 const SESSION = "rf-20261125-abc123";
 const context = {} as RuntimeContext;
@@ -59,5 +60,50 @@ describe("vmCountHeadlessDenials", () => {
     // The event log rotated past the run's start (the daemon says so): no count.
     expect(vmCountHeadlessDenials(deps({ ok: true, complete: false, lines: [event(SESSION)] }).deps, context, "x", SESSION)).toBeNull();
     expect(vmCountHeadlessDenials(deps({ ok: true, lines: [event(SESSION)] }).deps, context, "x", SESSION)).toBeNull();
+  });
+});
+
+describe("vmHeadlessRunDeps runtime: afterControlSelection", () => {
+  const io = {} as never;
+  function headlessRuntime(prepare: (options: Record<string, unknown>) => Promise<unknown>) {
+    const runtime = {
+      reviewHeadlessAgentLaunch: async () => undefined,
+      withTokenAutoRefresh: async (_c: unknown, _io: unknown, _o: unknown, run: () => Promise<number>) => run(),
+    };
+    const run = vmHeadlessRunDeps({ runtime: async () => runtime, prepare: (_c: unknown, _io: unknown, options: Record<string, unknown>) => prepare(options) } as never, false).runtime;
+    if (!run) throw new Error("vmHeadlessRunDeps has no runtime");
+    return run;
+  }
+
+  test("prepare gets the run's hook, so the prompt copy and second preflight run before the launch", async () => {
+    const order: string[] = [];
+    const run = headlessRuntime(async (options) => {
+      expect(await (options.afterControlSelection as () => Promise<number>)()).toBe(0);
+      order.push("image work");
+      return { context };
+    });
+    const result = await run(context, io, "claude", {}, {
+      afterControlSelection: async () => { order.push("after selection"); return 0; },
+      beforeLaunch: () => { order.push("before launch"); return undefined; },
+      launch: async () => { order.push("launch"); return "launched"; },
+    });
+    expect(result).toEqual({ kind: "launched", value: "launched" });
+    expect(order).toEqual(["after selection", "image work", "before launch", "launch"]);
+  });
+
+  test("a hook refusal ends the run with its status and never launches", async () => {
+    const launched: string[] = [];
+    const run = headlessRuntime(async (options) => {
+      const status = await (options.afterControlSelection as () => Promise<number>)();
+      if (status !== 0) throw new VmSessionPrepareHookRefusal("refused after selection", status);
+      return { context };
+    });
+    const result = await run(context, io, "claude", {}, {
+      afterControlSelection: async () => 7,
+      beforeLaunch: () => { launched.push("before launch"); return undefined; },
+      launch: async () => { launched.push("launch"); return "launched"; },
+    });
+    expect(result).toEqual({ kind: "refused", status: 7 });
+    expect(launched).toEqual([]);
   });
 });

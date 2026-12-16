@@ -14,7 +14,9 @@ import {
   OBSERVER_ACTIVE_MARKER,
   readObservedReads,
 } from "./server-observe.test-harness.ts";
-import { startProxy, tmp } from "./server.test-harness.ts";
+import { startProxy, tmp, installProxyServerTestFixture } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 const policy = { hosts: ["api.github.com"], tokens: {} };
 

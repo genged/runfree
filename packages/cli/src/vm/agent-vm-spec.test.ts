@@ -78,7 +78,7 @@ function projectInfo(projectRoot: string): ProjectInfo {
     sessionsDir: path.join(state, "sessions"),
     stateDir: state,
   };
-  for (const dir of ["claude", "claude-json", "codex", "pi", "inbox", "mounts/project-codex-mask", "proxy-ca/public", "proxy-ca/private", "control"]) fs.mkdirSync(path.join(state, dir), { recursive: true });
+  for (const dir of ["claude", "claude-json", "codex", "pi", "antigravity-config", "antigravity-gemini", "inbox", "mounts/project-codex-mask", "proxy-ca/public", "proxy-ca/private", "control"]) fs.mkdirSync(path.join(state, dir), { recursive: true });
   for (const file of [paths.claudeConfigPath, paths.claudeMcpConfigPath, paths.gitConfigPath]) fs.writeFileSync(file, "{}\n", { mode: 0o600 });
   return { config: { version: 4, project: {}, agents: {}, runtime: {} }, paths } as unknown as ProjectInfo;
 }

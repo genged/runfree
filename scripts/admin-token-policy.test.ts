@@ -3767,7 +3767,10 @@ describe("convergent proxy token store", () => {
         }, { ...opEnv(fakeDocker, hostOpBin), ...ackEnv, FAKE_DOCKER_FENCE: "timeout" }, launchState());
         expect(cut.status, `${cut.stdout}\n${cut.stderr}`).toBe(TOKEN_SYNC_DEFERRED_STATUS);
         expect(cut.stdout).toContain("credential sync deferred to a source-truth sync: ");
-        expect(cut.stdout).toContain("could not be re-observed");
+        // Cut by its own per-call bound ("could not be re-observed"), or by the
+        // sync's total first (the spawn wrapper's "used its time budget"): the
+        // same deferral before any write.
+        expect(cut.stdout).toMatch(/could not be re-observed|used its time budget/);
         expect(tokenWrites(fakeDocker.dockerLog)).toBe(writesBefore);
         expect(tokenRemovalCount(fakeDocker.dockerLog)).toBe(0);
         expect(fs.readFileSync(receiptsFilePath(), "utf8")).toBe(staleReceipts);

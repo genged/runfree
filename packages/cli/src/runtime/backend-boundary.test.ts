@@ -35,6 +35,8 @@ const DOCKER_IMPORT_ALLOWLIST: readonly string[] = [
   "runtime/backend-docker.ts",
   "runtime/control-plane-effective-proof.ts",
   "runtime/control-plane-rebind-docker.ts",
+  // Docker startup: reclaims a dead Compose topology (startup.ts).
+  "runtime/dead-topology-reclaim.ts",
   "runtime/denial-summary.ts",
   "runtime/dependency-overlays.ts",
   "runtime/destroy.ts",

@@ -41,10 +41,20 @@ export type VmSessionPrepareOptions = Readonly<{
   useApprovedPolicy?: boolean;
   /** `runfree rebuild`: Docker rebuilds the project image even when a cached one matches. */
   forceImageBuild?: boolean;
+  /**
+   * Runs right after the effective policy generation is selected, before any
+   * image work, as the Docker start's `afterControlSelection` does. A nonzero
+   * status ends the prepare with `VmSessionPrepareHookRefusal`; the hook
+   * prints its own refusal.
+   */
+  afterControlSelection?: () => Promise<number>;
 }>;
 
 /** A refusal with the exit status today's startup gives it (a declined review, a failed build). */
 export class VmSessionPrepareStatus extends CliError {}
+
+/** `afterControlSelection` refused with this status; its message is already printed. */
+export class VmSessionPrepareHookRefusal extends CliError {}
 
 // Host-service registry refresh (today's `refreshHostServicesAtLaunch`
 // without the Docker published-port probe): keeps the host-global registry
@@ -111,6 +121,10 @@ export async function prepareVmSession(context: RuntimeContext, io: RuntimeIO, o
   } catch (error) {
     const status = error && typeof error === "object" && "status" in error && typeof error.status === "number" ? error.status : 1;
     throw new VmSessionPrepareStatus(error instanceof Error ? error.message : String(error), status);
+  }
+  if (options.afterControlSelection) {
+    const status = await options.afterControlSelection();
+    if (status !== 0) throw new VmSessionPrepareHookRefusal("the start was refused after its policy generation was selected", status);
   }
   const initialPlan = createRuntimePlan({ ...context, dependencyOverlayPlan: emptyDependencyOverlayPlan(context.projectRoot) }, { dockerSubnets: [], persistNetwork: false });
   const gitLayout = prepareGitRepositoryLayoutResult(runtimeContextFromPlan(initialPlan), hostGit);

@@ -5,7 +5,9 @@
 import net from "node:net";
 import { describe, expect, test } from "vitest";
 
-import { httpsViaProxy, startHttpsUpstream, startProxy } from "./server.test-harness.ts";
+import { httpsViaProxy, startHttpsUpstream, startProxy, installProxyServerTestFixture } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 /** A minimal HTTP CONNECT proxy that records each CONNECT line and splices to 127.0.0.1. */
 async function startConnectProxy(): Promise<{ port: number; connects: string[]; stop: () => Promise<void> }> {

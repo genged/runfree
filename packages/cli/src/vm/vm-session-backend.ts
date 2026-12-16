@@ -37,7 +37,7 @@ import { inspectActiveSessions, inspectActiveSessionsRequest } from "./session-r
 import type { VmLifecycleDeps } from "./vm-lifecycle.ts";
 import { vmPrintSessionDenialSummary } from "./vm-lifecycle.ts";
 import { launchVmSession, type VmSessionLaunchDeps, type VmSessionLaunchResult, type VmSessionTarget } from "./vm-session.ts";
-import type { VmSessionPrepareOptions } from "./vm-session-prepare.ts";
+import { VmSessionPrepareHookRefusal, type VmSessionPrepareOptions } from "./vm-session-prepare.ts";
 import type { VmPreparedSession } from "./vm-session.ts";
 import type { ProjectdConnection } from "./projectd/client.ts";
 import type { VmDaemon } from "./vm-backend.ts";
@@ -127,8 +127,14 @@ export function vmHeadlessRunDeps(deps: VmSessionBackendDeps, verbose: boolean):
       if (refused !== undefined) return { kind: "refused", status: refused };
       let prepared: VmPreparedSession;
       try {
-        prepared = await deps.prepare(context, io, options.verbose === undefined ? {} : { verbose: options.verbose });
+        prepared = await deps.prepare(context, io, {
+          ...(options.verbose === undefined ? {} : { verbose: options.verbose }),
+          // The headless run's second credential preflight and its prompt
+          // copy, against the generation this start selected.
+          afterControlSelection: hooks.afterControlSelection,
+        });
       } catch (error) {
+        if (error instanceof VmSessionPrepareHookRefusal) return { kind: "refused", status: error.status };
         if (error instanceof CliError) {
           console.error(error.message);
           return { kind: "refused", status: error.status ?? 1 };

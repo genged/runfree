@@ -27,8 +27,17 @@ import path from "node:path";
 import { afterAll, describe, test } from "vitest";
 
 import { REQUEST_BODY_LIMIT_BYTES } from "../../../../packages/proxy/src/denial.ts";
-import { createUpstreamCertificate, openConnectTunnel, type RunningProxy, startProxy, tlsHandshakeOverTunnel } from "../../../../packages/proxy/src/server.test-harness.ts";
+import {
+  createUpstreamCertificate,
+  installProxyServerTestFixture,
+  openConnectTunnel,
+  type RunningProxy,
+  startProxy,
+  tlsHandshakeOverTunnel,
+} from "../../../../packages/proxy/src/server.test-harness.ts";
 import { BENCH_DEADLINE_MS, MIB, r1, record, RssSampler, rssMiB, sleep } from "./support.ts";
+
+installProxyServerTestFixture();
 
 const LIMIT_MIB = REQUEST_BODY_LIMIT_BYTES / MIB;
 

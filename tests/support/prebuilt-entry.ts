@@ -9,7 +9,9 @@
 //   - the CLI as the same bytecode-compiled executable `pnpm build:bin` ships
 //     (`scripts/bun-compile-flags.ts`), so the suites run the CLI users run,
 //     on Bun, and a start costs ~20 ms instead of ~180 ms for a Node bundle;
-//   - the proxy server and the test harnesses as bundles run under plain Node.
+//   - the proxy server as a compiled Bun executable of `server.test-entry.ts`,
+//     the runtime and bundle shape of the shipped `runfree-proxy`;
+//   - the test harnesses as bundles run under plain Node.
 //
 // When a build is absent (Bun not installed, or the globalSetup did not run),
 // the helpers fall back to the tsx invocation the harnesses always used, so

@@ -11,19 +11,20 @@ import { runInNewContext } from "node:vm";
 
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 
-// Only `getLocal` is wrapped, so the test can read the real instance's
-// traffic record and the options the adapter passed.
+// Only the server class is wrapped, so the test can read the real instance's
+// traffic record and the options the adapter passed. The adapter reads the
+// class both as a named import and from the module object (its one-copy
+// check), so both name the wrapper.
 const captured = vi.hoisted(() => ({ instances: [] as Array<{ options: Record<string, unknown>; instance: unknown }> }));
-vi.mock("mockttp", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("mockttp")>();
-  return {
-    ...actual,
-    getLocal: (options: Record<string, unknown>) => {
-      const instance = actual.getLocal(options);
-      captured.instances.push({ options, instance });
-      return instance;
-    },
-  };
+vi.mock("mockttp/dist/server/mockttp-server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("mockttp/dist/server/mockttp-server")>();
+  class CapturingMockttpServer extends actual.MockttpServer {
+    constructor(options: ConstructorParameters<typeof actual.MockttpServer>[0]) {
+      super(options);
+      captured.instances.push({ options: options as Record<string, unknown>, instance: this });
+    }
+  }
+  return { ...actual, MockttpServer: CapturingMockttpServer, default: { ...actual, MockttpServer: CapturingMockttpServer } };
 });
 
 import { AdmissionRegistry } from "./admission.ts";

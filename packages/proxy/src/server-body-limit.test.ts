@@ -29,7 +29,10 @@ import {
   servers,
   startProxy,
   tlsHandshakeOverTunnel,
+  installProxyServerTestFixture,
 } from "./server.test-harness.ts";
+
+installProxyServerTestFixture();
 
 const MIB = 1024 * 1024;
 const TOKEN = "placeholder-token-for-body-limit-test";
