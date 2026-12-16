@@ -49,7 +49,7 @@
       "dumb-init": "1.2.5-3build1",
       "git": "1:2.53.0-1ubuntu1.2",
       "iproute2": "6.19.0-1ubuntu1.1",
-      "jq": "1.8.1-4ubuntu2.1",
+      "jq": "1.8.1-4ubuntu2.2",
       "netcat-openbsd": "1.234-1",
       "nftables": "1.1.6-1",
       "nodejs": "22.22.1+dfsg+~cs22.19.15-1ubuntu1",
