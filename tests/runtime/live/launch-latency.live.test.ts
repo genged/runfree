@@ -133,7 +133,9 @@ describe("launch latency: sub-second launch plan Phase B", () => {
     dockerOrThrow("restart the proxy in place", ["restart", proxyId]);
     const restarted = launchClaudeTimed(fixture);
     const verdicts = timing(restarted.output, "validation:warm-proof");
-    expect(verdicts.some((verdict) => verdict.startsWith("mismatch:")), describeOutput(restarted.output)).toBe(true);
+    // The verdicts themselves in the failure: the launch output is long enough
+    // that a shortened description drops the line that names them.
+    expect(verdicts, describeOutput(restarted.output)).toContainEqual(expect.stringMatching(/^mismatch:/u));
     expect(milliseconds(restarted.output, "validation:topology")).toBeGreaterThan(0);
     // And the one after it is warm on the new incarnation.
     const warm = launchClaudeTimed(fixture);
