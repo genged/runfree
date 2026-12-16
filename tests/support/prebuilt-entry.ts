@@ -69,6 +69,17 @@ function entryArgv(bundlePath: string, sourcePath: string): readonly string[] {
 }
 
 /**
+ * `RUNFREE_TEST_CLI=node` runs the CLI under Node with tsx even when the
+ * compiled executable was built: an A/B switch for telling a Bun runtime
+ * difference from a test or product fault.
+ */
+export const TEST_CLI_RUNTIME_ENV = "RUNFREE_TEST_CLI";
+
+function compiledCliSelected(): boolean {
+  return process.env[TEST_CLI_RUNTIME_ENV] !== "node" && fs.existsSync(CLI_BINARY_PATH);
+}
+
+/**
  * The process a spawned CLI would see as its own, for the in-process runner
  * (`in-process-cli.ts`): the compiled executable with Bun's virtual entry as
  * `argv[1]`, exactly as the shipped binary runs, or Node with tsx when it was
@@ -76,7 +87,7 @@ function entryArgv(bundlePath: string, sourcePath: string): readonly string[] {
  * (`resolveRunfreeSelfInvocation`), so a self-start runs the CLI under test.
  */
 export function cliProcessIdentity(): Readonly<{ execPath: string; entry: string; execArgv: readonly string[] }> {
-  if (fs.existsSync(CLI_BINARY_PATH)) return { execPath: CLI_BINARY_PATH, entry: "/$bunfs/root/runfree", execArgv: [] };
+  if (compiledCliSelected()) return { execPath: CLI_BINARY_PATH, entry: "/$bunfs/root/runfree", execArgv: [] };
   return { execPath: process.execPath, entry: CLI_ENTRY_SOURCE, execArgv: ["--import", "tsx"] };
 }
 
@@ -87,7 +98,7 @@ export type CliCommand = Readonly<{ command: string; args: readonly string[] }>;
  * test: the compiled executable, or Node with tsx when it was not built.
  */
 export function cliCommand(): CliCommand {
-  if (fs.existsSync(CLI_BINARY_PATH)) return { command: CLI_BINARY_PATH, args: [] };
+  if (compiledCliSelected()) return { command: CLI_BINARY_PATH, args: [] };
   return cliNodeCommand();
 }
 
