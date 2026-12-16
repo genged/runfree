@@ -80,13 +80,14 @@ const cliE2eTests = ["e2e/**/*.test.ts"];
 const cliE2eLiveTests = ["e2e/**/*.live.test.ts"];
 // How many live files run at once, before the Docker memory cap
 // (`tests/runtime/live/workers.ts`).
-// Eight is the most the daemon's networks allow, not a memory figure: each
-// file holds three Docker networks, and Docker's default address pools give
-// out about thirty. Memory is the cap's job, so a small Docker VM still runs
-// one to four files. The core tier once ran two at a time because four
-// dropped a Docker Desktop daemon under memory pressure (2026-09-25); that
-// was before the cap, which now lowers both tiers the same way.
-const DEFAULT_LIVE_RUNTIME_WORKERS = 8;
+// Four, not the eight the daemon's networks allow (each file holds three
+// Docker networks; Docker's default address pools give out about thirty).
+// Memory is not the limit either; the cap handles that. The first full run at
+// eight on Docker Desktop (2026-12-16) failed 9 cases, mostly because the
+// 12 s MCP OAuth callback budget, the headless 30 s run timeout, and lifecycle
+// lock waits ran out under Docker contention. Set TEST_RUNTIME_WORKERS to
+// try more on a host that keeps up.
+const DEFAULT_LIVE_RUNTIME_WORKERS = 4;
 
 // Which live files the selected tier runs (`tests/runtime/live/tiers.ts`).
 // Core: the core files plus the mixed files, whose extended cases skip.
