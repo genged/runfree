@@ -54,7 +54,7 @@ describe("AGENT_SESSION_ID_CONTRACT_SCRIPT", () => {
         // image lacks; this sandbox may itself be a session that has it.
         'config="${RUNFREE_CLAUDE_MCP_CONFIG:-/nonexistent/runfree/mcp/claude.json}"',
         '[ -f "$config" ] || { echo "MCP config file not found: $config" >&2; exit 1; }',
-        'for a in "$@"; do [ "$a" = "--resume" ] && { echo "--session-id can only be used with --continue or --resume" >&2; exit 1; }; done',
+        'for a in "$@"; do [ "$a" = "--resume" ] && { echo "Error: --session-id with --continue or --resume also needs --fork-session." >&2; exit 1; }; done',
         'id=""; prev=""; for a in "$@"; do [ "$prev" = "--session-id" ] && id="$a"; prev="$a"; done',
         'mkdir -p "$CLAUDE_CONFIG_DIR/projects/work" && : > "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"',
         "sleep 30",

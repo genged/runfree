@@ -61,7 +61,10 @@ done
 [ "$i" -lt 200 ] || echo "claude-transcript=missing"
 kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 run claude --session-id "$U" --resume "$U" -p x >"$T/c2" 2>&1
-grep -q -- "--session-id can only be used" "$T/c2" && echo "claude-resume-refused=ok" || echo "claude-resume-refused=missing"
+# Match the flag names, not the wording: 2.1.347 reworded the 2.1.322
+# message ("can only be used ... if --fork-session is also specified" became
+# "... also needs --fork-session") without changing the refusal.
+grep -q -- "--session-id" "$T/c2" && grep -q -- "--fork-session" "$T/c2" && echo "claude-resume-refused=ok" || echo "claude-resume-refused=missing"
 # Pi: the flag is accepted and names the id. Pi writes no session without a model.
 run pi --session-id "$U" -p contract-probe >"$T/pi.out" 2>&1
 grep -q "creating a new session with that id" "$T/pi.out" && grep -q "$U" "$T/pi.out" && echo "pi-session-id=ok" || echo "pi-session-id=missing"

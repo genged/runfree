@@ -20,7 +20,7 @@ help:
 		'  make test-cli-e2e         Build dist/runfree and run packaged CLI scenarios' \
 		'  make test-cli-e2e-live    Build dist/runfree and run its real-Docker lifecycle scenario' \
 		'  make test-runtime         Release gate: the whole live suite, core and extended (TEST_RUNTIME_BACKEND, default docker-engine on Linux, else docker-desktop)' \
-		'                            Up to 8 files at a time, fewer when Docker has little memory; TEST_RUNTIME_WORKERS overrides' \
+		'                            Up to 4 files at a time, fewer when Docker has little memory; TEST_RUNTIME_WORKERS overrides' \
 		'  make test-runtime-core    Per-change live gate: trust-boundary proofs only (tests/runtime/live/tiers.ts), same file count' \
 		'  make test-runtime-extended  The rest of the live suite: recovery, upgrades, load, helper cleanup, audit mode' \
 		'  make test-runtime-stress  The live scale proofs at full size: launches beside 10 and 24 held peers, 24 sessions across a proxy replacement (by hand)' \
@@ -189,10 +189,11 @@ test-cli-e2e-live: test-cli-e2e-build
 # `agent` service). Each describe block provisions and destroys its own runtime.
 # Use the narrower targets below to iterate on one tranche.
 #
-# Files run up to eight at a time: each concurrent runtime is a proxy and its
+# Files run up to four at a time: each concurrent runtime is a proxy and its
 # sessions, about 1.5 GiB, so the default drops to what the Docker daemon's
-# memory holds (tests/runtime/live/workers.ts). Docker Desktop needs about
-# 13 GiB (Settings, Resources) to run all eight. On a host loaded by other work, or one
+# memory holds (tests/runtime/live/workers.ts). More files at once overload
+# Docker before memory runs out (see vitest.config.ts). On a host loaded by
+# other work, or one
 # already swapping, run
 # `make test-runtime TEST_RUNTIME_WORKERS=1` for the one-at-a-time behaviour
 # every live measurement before 2026-09-21 was taken under.

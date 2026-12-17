@@ -23,6 +23,7 @@
 // validation, reconcile/restore, lock hold, handoff/preflight, readiness and
 // exit phases to `LAUNCH_PEER_SCALING_REPORT` when set.
 
+import childProcess from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -154,6 +155,24 @@ function writePeerProbeProvider(dir: string): string {
     "",
   ].join("\n"), { mode: 0o755 });
   return script;
+}
+
+// What a missing watcher read leaves to go on: the provider's reads, the live
+// watcher processes, and the end of each project's watcher log.
+function watcherEvidence(fixture: LiveFixture, providerDir: string, peerWatcher: number): string {
+  const readsFile = path.join(providerDir, "reads");
+  const reads = fs.existsSync(readsFile) ? fs.readFileSync(readsFile, "utf8").trim() : "<none>";
+  const ps = childProcess.spawnSync("ps", ["-axo", "pid=,ppid=,args="], { encoding: "utf8" });
+  const watchers = (ps.stdout ?? "").split("\n").filter((line) => line.includes("credential sync --watch")).map((line) => line.trim());
+  const projects = path.join(fixture.env.XDG_STATE_HOME ?? "", "runfree", "projects");
+  const logs = (fs.existsSync(projects) ? fs.readdirSync(projects) : []).flatMap((id) => {
+    const log = path.join(projects, id, "token-auto-refresh.log");
+    return fs.existsSync(log) ? [`${id}: ${fs.readFileSync(log, "utf8").slice(-4000)}`] : [];
+  });
+  return describeOutput(
+    `peer watcher ${peerWatcher}; reads: ${reads}; watcher processes: ${watchers.join(" | ") || "<none>"}; watcher logs: ${logs.join(" || ") || "<none>"}`,
+    8000,
+  );
 }
 
 function peerProbeReads(dir: string): Array<Readonly<{ event: string; watcher: number; provider: number }>> {
@@ -452,7 +471,10 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
       const exiting = startRunfree(fixture, ["claude"]);
       runs.push(exiting);
       const exitingContainer = await waitForLaunchContainer(exiting, () => sessionContainers(fixture).find((id) => !idle.has(id) && id !== peerContainer), "the exiting session");
-      const hung = await waitUntil(() => peerProbeReads(providerDir).find((read) => read.event === "watch-hang" && read.watcher !== peerWatcher), PEER_PROBE_WAIT_MS, "the exiting watcher's read");
+      const hung = await waitUntil(() => peerProbeReads(providerDir).find((read) => read.event === "watch-hang" && read.watcher !== peerWatcher), PEER_PROBE_WAIT_MS, "the exiting watcher's read")
+        .catch((error: unknown) => {
+          throw new Error(`${error instanceof Error ? error.message : String(error)}: ${watcherEvidence(fixture, providerDir, peerWatcher)}`);
+        });
       const peerReadsBefore = peerProbeReads(providerDir).filter((read) => read.event === "watch-done" && read.watcher === peerWatcher).length;
       const killed = docker(["kill", exitingContainer]);
       if (killed.status !== 0) {
