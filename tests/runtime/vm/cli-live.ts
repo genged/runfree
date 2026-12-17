@@ -54,7 +54,10 @@ export const STAND_IN_DIR = ".rf";
  *                    output to .rf/run.out, then prints a Claude stream-json
  *                    success result
  *   interactive      writes the Claude session registry entry `resume` reads
- *                    (~/.claude/sessions/<pid>.json); with .rf/hold present,
+ *                    (~/.claude/sessions/<pid>.json) and, as the real CLI
+ *                    does after the first message, the saved conversation
+ *                    (~/.claude/projects/<cwd>/<id>.jsonl) that `resume`
+ *                    requires before it offers a row; with .rf/hold present,
  *                    serves 127.0.0.1:3000 (HTTP) and :5901 (an RFB banner),
  *                    records its conversation id in .rf/held, and runs each
  *                    .rf/s/<conversation id>/cmd/<name>.sh it finds, output to
@@ -82,6 +85,9 @@ if [ -n "$sid" ]; then
   mkdir -p "$HOME/.claude/sessions"
   now=$(date +%s%3N)
   printf '{"pid":%s,"sessionId":"%s","cwd":"/workspace","procStart":"%s","startedAt":%s,"updatedAt":%s}\\n' "$$" "$sid" "$(cut -d' ' -f22 /proc/$$/stat)" "$now" "$now" > "$HOME/.claude/sessions/$$.json"
+  transcript_dir="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf '%s' "$PWD" | sed 's/[^A-Za-z0-9]/-/g')"
+  mkdir -p "$transcript_dir"
+  printf '{"type":"user","sessionId":"%s"}\\n' "$sid" > "$transcript_dir/$sid.jsonl"
 fi
 echo standin-interactive
 if [ -e "$rf/hold" ]; then
