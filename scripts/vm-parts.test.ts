@@ -101,7 +101,7 @@ describe("VM part inputs in runtime-inputs.lock.json", () => {
     ["an arm64 deb", (l) => (l.vm.debs.libc6.filename = l.vm.debs.libc6.filename.replace("_amd64", "_arm64")), /archive pool file/],
     ["kernel modules of another ABI", (l) => {
       l.vm.debs.kernelModules.package = "linux-modules-6.8.0-150-generic";
-      l.vm.debs.kernelModules.filename = l.vm.debs.kernelModules.filename.replace("6.8.0-151-generic", "6.8.0-150-generic");
+      l.vm.debs.kernelModules.filename = l.vm.debs.kernelModules.filename.replace(/linux-modules-[0-9.]+-[0-9]+-generic/, "linux-modules-6.8.0-150-generic");
     }, /same kernel ABI/],
     ["a non-generic kernel flavour", (l) => (l.vm.debs.kernelImage.package = "linux-image-6.8.0-151-lowlatency"), /linux-image-<abi>-generic/],
     ["a virtiofsd newer than 1.10", (l) => {

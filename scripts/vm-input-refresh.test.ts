@@ -115,8 +115,8 @@ describe("VM deb refresh (review S13)", () => {
   test("a newer kernel ABI moves image and modules together; newer library revisions are taken", async () => {
     const l = lock();
     const others = Object.entries(l.vm.debs).filter(([role]) => !role.startsWith("kernel")).map(([, d]) => d);
-    const libc = { package: "libc6", version: "2.39-0ubuntu8.13", filename: "pool/main/g/glibc/libc6_2.39-0ubuntu8.13_amd64.deb", sha256: sha("3") };
-    const index = archive([...others, ...kernel("6.8.0-151", "151"), ...kernel("6.8.0-160", "160"), libc], "6.8.0-160", "6.8.0-160.160");
+    const libc = { package: "libc6", version: "2.39-0ubuntu8.14", filename: "pool/main/g/glibc/libc6_2.39-0ubuntu8.14_amd64.deb", sha256: sha("3") };
+    const index = archive([...others, ...kernel("6.8.0-155", "155"), ...kernel("6.8.0-160", "160"), libc], "6.8.0-160", "6.8.0-160.160");
     const result = await refreshVmDebs(l as never, index, fakeVerify);
     expect(l.vm.debs.kernelImage?.package).toBe("linux-image-6.8.0-160-generic");
     expect(l.vm.debs.kernelModules?.package).toBe("linux-modules-6.8.0-160-generic");
@@ -125,7 +125,7 @@ describe("VM deb refresh (review S13)", () => {
     expect(result.changed).toEqual([
       "vm deb kernelImage linux-image-6.8.0-160-generic 6.8.0-160.160",
       "vm deb kernelModules linux-modules-6.8.0-160-generic 6.8.0-160.160",
-      "vm deb libc6 libc6 2.39-0ubuntu8.13",
+      "vm deb libc6 libc6 2.39-0ubuntu8.14",
     ]);
     expect(index.urls.every((u) => u.startsWith("https://archive.ubuntu.com/ubuntu/dists/noble"))).toBe(true);
   });
@@ -133,10 +133,10 @@ describe("VM deb refresh (review S13)", () => {
   test("the proxy image's inputs move with the index too (WP2.8, S13)", async () => {
     const l = lock();
     const abi = /^linux-image-(.+)-generic$/.exec(l.vm.debs.kernelImage?.package ?? "")?.[1] as string;
-    const newer = { package: "util-linux", version: "2.39.3-9ubuntu6.7", filename: "pool/main/u/util-linux/util-linux_2.39.3-9ubuntu6.7_amd64.deb", sha256: sha("5") };
+    const newer = { package: "util-linux", version: "2.39.3-9ubuntu6.8", filename: "pool/main/u/util-linux/util-linux_2.39.3-9ubuntu6.8_amd64.deb", sha256: sha("5") };
     const result = await refreshVmDebs(l as never, archive([...Object.values(l.vm.debs), newer], abi, l.vm.debs.kernelImage?.version as string), fakeVerify);
     expect(l.vm.debs.utilLinux).toEqual(newer);
-    expect(result.changed).toEqual(["vm deb utilLinux util-linux 2.39.3-9ubuntu6.7"]);
+    expect(result.changed).toEqual(["vm deb utilLinux util-linux 2.39.3-9ubuntu6.8"]);
   });
 
   test("a newer virtiofsd upstream is reported, not taken (review S12)", async () => {
