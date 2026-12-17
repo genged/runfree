@@ -792,6 +792,10 @@ describe("credential watcher cancellation (F08)", () => {
       expect(await waitUntil(() => fs.existsSync(`${parent.configPath}.done`), 30_000)).toBe(true);
       const parentPid = parent.child.pid;
       parent.send("stop");
+      // `.done` is no proof the log is complete: Bun buffers console output
+      // to a file, so the stop line can land after it. The watcher's exit
+      // flushes it; wait for that event, not for time.
+      expect(await waitUntil(() => processGone(parent.watcherPid), 30_000)).toBe(true);
 
       expect(tokenWriteCount(fakeDocker.dockerLog, "github")).toBeGreaterThan(writesBefore);
       expect(watcherLogLines()).toEqual([
@@ -805,24 +809,27 @@ describe("credential watcher cancellation (F08)", () => {
 
   // The session exits while its watcher sleeps: a clean exit and a crash, under
   // both runtimes. Under Node the pipe's end of file wakes the watcher; under
-  // Bun the parent poll does, within about a second.
+  // Bun the parent poll does, within about a second. The proof is causal, not
+  // a wall-clock bound (which failed on a loaded host): the watcher sleeps
+  // 120 s between passes, so stopping with a stop cause and no new provider
+  // read shows the session's end woke it. The 60 s wait only guards a hang.
   for (const runtime of WATCH_RUNTIMES) {
     for (const ending of ["exit", "crash"] as const) {
-      test(`a sleeping ${runtime} watcher stops within one tick of its session's ${ending} and writes nothing after it`, async () => {
+      test(`a sleeping ${runtime} watcher stops on its session's ${ending} before its next pass and writes nothing after it`, async () => {
         const { fakeDocker, op } = await oneTokenFixture({ refreshEverySeconds: 60 });
         await seed(fakeDocker, [op.bin]);
         const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
         const writesBefore = tokenWriteCount(fakeDocker.dockerLog, "github");
 
         // The first, source-truth pass writes; the watcher then sleeps far
-        // longer than the bound below.
-        const env = harnessEnv(fakeDocker, socketPath, [op.bin], { RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "30000" });
+        // longer than the hang guard below.
+        const env = harnessEnv(fakeDocker, socketPath, [op.bin], { RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "120000" });
         delete env.RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS;
         const parent = await startWatchParent({ launch: "runtime", initialSourceTruth: true }, env, runtime);
         expect(await waitUntil(() => tokenWriteCount(fakeDocker.dockerLog, "github") === writesBefore + 1, 30_000)).toBe(true);
         const readsAtEnd = op.events().filter((event) => event.kind === "start" && event.ppid === parent.watcherPid).length;
         parent.send(ending);
-        const gone = await waitUntil(() => processGone(parent.watcherPid), 5_000);
+        const gone = await waitUntil(() => processGone(parent.watcherPid), 60_000);
 
         expect({
           gone,
@@ -832,7 +839,7 @@ describe("credential watcher cancellation (F08)", () => {
         // Under Bun the pipe wakes nothing, so only the parent check can stop it.
         const stopCauses = runtime === "bun" ? ["parent-gone"] : ["parent-gone", "lifetime-closed"];
         expect(stopCauses.map((cause) => `credential sync watch stopped: ${cause}`)).toContain(watcherLogLines().at(-1));
-      }, 60_000);
+      }, 120_000);
     }
   }
 
