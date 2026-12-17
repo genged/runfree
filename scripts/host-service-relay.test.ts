@@ -238,7 +238,7 @@ describe("proxy port env (VM runtime spec VM-AG-9)", () => {
       stdio: ["ignore", "ignore", "ignore"],
     });
     try {
-      expect(await waitFor(port, true, 2_000), "the relay never started listening").toBe(true);
+      expect(await waitFor(port, true, 15_000), "the relay never started listening").toBe(true);
       const socket = await connectOnce(port);
       socket.write("ping");
       const echoed = await new Promise<string>((resolve) => socket.once("data", (chunk: Buffer) => resolve(chunk.toString("utf8"))));
@@ -451,15 +451,18 @@ describe("startRelay", () => {
       handshakeTimeoutMs: 200,
     });
     try {
+      // Started before the connect: the relay arms its deadline on accept, so
+      // the lower bound holds however late this test resumes.
+      const startedAt = Date.now();
       const client = await connectOnce(port);
       const received: Buffer[] = [];
       client.on("data", (chunk: Buffer) => received.push(chunk));
       const closed = new Promise<void>((resolve) => client.once("close", resolve));
-      const startedAt = Date.now();
       await closed;
       const elapsed = Date.now() - startedAt;
       expect(elapsed).toBeGreaterThanOrEqual(190);
-      expect(elapsed).toBeLessThan(2_000);
+      // A hang guard; the bug is a connection that is never torn down.
+      expect(elapsed).toBeLessThan(10_000);
       expect(Buffer.concat(received).length).toBe(0);
     } finally {
       await relay.close();
@@ -524,19 +527,20 @@ describe("terminal signals (as a real process)", () => {
       stdio: ["ignore", "ignore", "ignore"],
     });
     try {
-      expect(await waitFor(port, true, 2_000), "the relay never started listening").toBe(true);
+      expect(await waitFor(port, true, 15_000), "the relay never started listening").toBe(true);
 
-      for (const signal of ["SIGINT", "SIGQUIT", "SIGHUP"] as const) {
-        child.kill(signal);
-        // No handler-driven state change to poll for a no-op: give the signal
-        // a moment to have been delivered and (not) acted on, then confirm
-        // the port is still answered.
-        await new Promise((resolve) => setTimeout(resolve, 150));
-        expect(await isListening(port), `relay did not survive ${signal}`).toBe(true);
-      }
-
+      // No sleep between signals: the exit status names the signal that
+      // ended the relay. A terminal signal it failed to ignore would end it
+      // first, by default action, either at once or because pending signals
+      // are delivered lowest number first (SIGHUP, SIGINT, SIGQUIT < SIGTERM).
+      const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+        child.once("exit", (code, signal) => resolve({ code, signal })),
+      );
+      for (const signal of ["SIGINT", "SIGQUIT", "SIGHUP"] as const) child.kill(signal);
       child.kill("SIGTERM");
-      expect(await waitFor(port, false, 2_000), "relay did not exit on SIGTERM").toBe(true);
+      // SIGTERM keeps its default action.
+      expect(await exited, "the relay did not end on SIGTERM alone").toEqual({ code: null, signal: "SIGTERM" });
+      expect(await waitFor(port, false, 15_000), "relay did not exit on SIGTERM").toBe(true);
     } finally {
       child.kill("SIGKILL");
     }

@@ -127,10 +127,20 @@ describe("proxy resolved host lookup", () => {
     });
 
     // Enforce mode: the audit snapshot is absent, so failures surface
-    // immediately as before (no retry window).
-    const started = Date.now();
-    await expect(lookupOne(lookup, "observed.example")).rejects.toMatchObject({ code: "ENOTFOUND" });
-    expect(Date.now() - started).toBeLessThan(200);
+    // immediately as before (no retry window). Proved by the timers, not a
+    // stopwatch: the answer settles with no retry timer ever armed.
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const enforced = lookupOne(lookup, "observed.example").then(
+        () => "resolved",
+        (error: NodeJS.ErrnoException) => error.code,
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(enforced).resolves.toBe("ENOTFOUND");
+    } finally {
+      vi.useRealTimers();
+    }
 
     // Audit mode: the supervisor installs the host on its next fast tick;
     // the bounded retry picks it up instead of erroring.

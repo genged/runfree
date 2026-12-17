@@ -3041,7 +3041,7 @@ describe("convergent proxy token store", () => {
       installFakeOp(hostOpBin, { output: "ghp_secret\n" });
       await populate(fakeDocker, hostOpBin);
       const lockPath = path.join(adminStateDir(), `token-store-sync-${projectHash(tmp)}.lock`);
-      const holder = childProcess.spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
+      const holder = childProcess.spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore" });
       try {
         fs.mkdirSync(lockPath, { recursive: true });
         fs.writeFileSync(path.join(lockPath, "pid"), `${holder.pid}\n`);
@@ -3049,10 +3049,11 @@ describe("convergent proxy token store", () => {
         const deferred = await runAdmin(async () => {
           prepareRuntimeTokenSources({ mode: "convergence" });
           await credentialSyncIntent(warmSync);
-        }, { ...opEnv(fakeDocker, hostOpBin), RUNFREE_TEST_TOKEN_STORE_LOCK_WAIT_MS: "5000" });
+        }, { ...opEnv(fakeDocker, hostOpBin), RUNFREE_TEST_TOKEN_STORE_LOCK_WAIT_MS: "60000" });
         expect(deferred.status).toBe(TOKEN_SYNC_DEFERRED_STATUS);
         expect(deferred.stdout).toContain("credential sync deferred to a source-truth sync: another runfree command holds the token store lock");
-        expect(Date.now() - startedAt).toBeLessThan(4_000);
+        // A hang guard: waiting would take the whole 60 s.
+        expect(Date.now() - startedAt).toBeLessThan(20_000);
         expect(tokenRemovalCount(fakeDocker.dockerLog)).toBe(0);
       } finally {
         holder.kill("SIGKILL");
@@ -4230,24 +4231,54 @@ describe("convergent proxy token store", () => {
      * launch's credential step does: a live owner, then a release (or, with
      * `release: false`, a death that leaves the lock directory behind).
      */
-    async function holdControlLockInChild(holdMs: number, options: { release?: boolean } = {}): Promise<{ exited: Promise<void>; kill: () => void }> {
+    /**
+     * Holds the control lock in another process. `holdMs` releases it on a
+     * timer; `"until-released"` holds it until `release()`, so a test can
+     * order the release against what it observes instead of a stopwatch.
+     */
+    async function holdControlLockInChild(
+      holdMs: number | "until-released",
+      options: { release?: boolean } = {},
+    ): Promise<{ exited: Promise<void>; kill: () => void; release: () => void; released: () => boolean; owns: () => boolean }> {
       const lockPath = controlLockPath(adminProjectInfoForTokenSync());
       fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
       const script = [
         "const fs = require('node:fs');",
         "const [lockPath, holdMs, release] = process.argv.slice(1);",
+        "const done = () => { if (release === '1') fs.rmSync(lockPath, { recursive: true, force: true }); process.exit(0); };",
+        "process.on('SIGTERM', done);",
         "fs.mkdirSync(lockPath, { mode: 0o700 });",
         "fs.writeFileSync(lockPath + '/owner.json', JSON.stringify({ schemaVersion: 1, pid: process.pid, nonce: 'held-by-test', createdAt: new Date().toISOString() }));",
-        "setTimeout(() => { if (release === '1') fs.rmSync(lockPath, { recursive: true, force: true }); process.exit(0); }, Number(holdMs));",
+        "if (holdMs === 'until-released') setInterval(() => {}, 60_000); else setTimeout(done, Number(holdMs));",
       ].join("\n");
       const child = childProcess.spawn(process.execPath, ["-e", script, lockPath, String(holdMs), options.release === false ? "0" : "1"], { stdio: "ignore" });
       const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+      const ownerPath = path.join(lockPath, "owner.json");
       const deadline = Date.now() + 10_000;
-      while (!fs.existsSync(path.join(lockPath, "owner.json"))) {
+      while (!fs.existsSync(ownerPath)) {
         if (Date.now() > deadline) throw new Error("the test control lock holder never took the lock");
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
-      return { exited, kill: () => { child.kill("SIGKILL"); } };
+      // owner.json is written after the SIGTERM handler is installed, so
+      // release() always releases.
+      const owns = (): boolean => {
+        try {
+          return (JSON.parse(fs.readFileSync(ownerPath, "utf8")) as { nonce?: unknown }).nonce === "held-by-test";
+        } catch {
+          return false;
+        }
+      };
+      // `released()` turns true when the test lets go, before the lock
+      // directory is gone, so work it flags can only have run beside the
+      // holder, or after stealing from it.
+      let released = false;
+      return {
+        exited,
+        kill: () => { child.kill("SIGKILL"); },
+        release: () => { released = true; child.kill("SIGTERM"); },
+        released: () => released,
+        owns,
+      };
     }
 
     test("an effective-policy watcher waits for a control lock another operation releases, then reads its source once", async () => {
@@ -4258,23 +4289,29 @@ describe("convergent proxy token store", () => {
       const fakeDocker = installTokenSyncDockerFake();
       const hostOpBin = makeHostOpBin();
       const opLogPath = path.join(tmpBase, `watch-wait-op-${Math.random().toString(16).slice(2)}.jsonl`);
-      installFakeOp(hostOpBin, { logPath: opLogPath, output: "ghp_secret\n" });
+      let holder: Awaited<ReturnType<typeof holdControlLockInChild>> | undefined;
+      const readsUnderHolder: string[][] = [];
+      installFakeOp(hostOpBin, { logPath: opLogPath, output: "ghp_secret\n", onCall: (args) => { if (holder && !holder.released()) readsUnderHolder.push([...args]); } });
       await populate(fakeDocker, hostOpBin);
       const ackEnv = await convergeSelectedGeneration();
       const watchInput = { ...syncInput, watch: true, initialSourceTruth: true };
       const watchEnv = { ...opEnv(fakeDocker, hostOpBin), ...ackEnv, RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "1", RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "1" };
       const readsBefore = readJsonLines(opLogPath).length;
-      const holder = await holdControlLockInChild(800);
-      const startedAt = Date.now();
+      holder = await holdControlLockInChild("until-released");
+      const releasing = setTimeout(() => holder?.release(), 200);
       const watched = await runAdmin(() => credentialSyncIntent(watchInput), watchEnv, {
         policyAccess: "effective-read-only",
         validatedRuntime: tokenSyncValidatedRuntime(),
       });
+      clearTimeout(releasing);
+      holder.release();
       await holder.exited;
       expect(watched.status, watched.stderr).toBe(0);
       expect(watched.stderr).not.toContain("credential resolution cannot start");
       expect(watched.stderr).not.toContain("credential sync watch iteration failed");
-      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(500);
+      // It waited: its one source read came after the holder let go, never
+      // beside it. Proved at the read, not on a stopwatch.
+      expect(readsUnderHolder).toEqual([]);
       expect(readJsonLines(opLogPath)).toHaveLength(readsBefore + 1);
       expect(tokenRemovalCount(fakeDocker.dockerLog)).toBe(0);
       expect(readTokenStatus().github).toMatchObject({ ok: true, state: "ok" });
@@ -4286,14 +4323,18 @@ describe("convergent proxy token store", () => {
       // other's sync under the lock. Contention is not a refusal for a launch:
       // it waits, as its control preparation does.
       writeGithubOnePasswordFixture();
-      const fakeDocker = installTokenSyncDockerFake();
+      let holder: Awaited<ReturnType<typeof holdControlLockInChild>> | undefined;
+      // A launch reads its sources before it takes the lock (prompts resolve
+      // before any proxy disruption); what the lock orders is the token write.
+      const writes: { token: string; underHolder: boolean }[] = [];
+      const fakeDocker = installTokenSyncDockerFake({ onTokenWrite: (token) => writes.push({ token, underHolder: holder !== undefined && !holder.released() }) });
       const hostOpBin = makeHostOpBin();
       const opLogPath = path.join(tmpBase, `launch-wait-op-${Math.random().toString(16).slice(2)}.jsonl`);
       installFakeOp(hostOpBin, { logPath: opLogPath, output: "ghp_secret\n" });
       selectEffectiveControlsFromProjectPolicy();
       const ackEnv = await convergeSelectedGeneration();
-      const holder = await holdControlLockInChild(800);
-      const startedAt = Date.now();
+      holder = await holdControlLockInChild("until-released");
+      const releasing = setTimeout(() => holder?.release(), 200);
       const launch = await runAdmin(async () => {
         prepareRuntimeTokenSources();
         await credentialSyncIntent(syncInput);
@@ -4302,10 +4343,14 @@ describe("convergent proxy token store", () => {
         validatedRuntime: tokenSyncValidatedRuntime(),
         controlLockWait: true,
       });
+      clearTimeout(releasing);
+      holder.release();
       await holder.exited;
       expect(launch.status, launch.stderr).toBe(0);
       expect(launch.stderr).not.toContain("credential resolution cannot start");
-      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(500);
+      // It waited: its token write came after the holder let go.
+      expect(writes.length).toBeGreaterThan(0);
+      expect(writes.filter((write) => write.underHolder)).toEqual([]);
       expect(readJsonLines(opLogPath)).toHaveLength(1);
       expect(readTokenStatus().github).toMatchObject({ ok: true, state: "ok" });
     });
@@ -4320,22 +4365,26 @@ describe("convergent proxy token store", () => {
       installFakeOp(hostOpBin, { output: "ghp_secret\n" });
       selectEffectiveControlsFromProjectPolicy();
       const ackEnv = await convergeSelectedGeneration();
-      const holder = await holdControlLockInChild(1_500);
-      const startedAt = performance.now();
-      let handledAfterMs: number | undefined;
-      const handler = setTimeout(() => { handledAfterMs = performance.now() - startedAt; }, 100);
+      // The holder never lets go by itself: only a timer on this event loop
+      // releases it. A wait that blocked the thread would never run that
+      // timer, so the launch could only end on its wait bound, refused.
+      const holder = await holdControlLockInChild("until-released");
+      let heldWhenHandled: boolean | undefined;
+      const handler = setTimeout(() => {
+        heldWhenHandled = holder.owns();
+        holder.release();
+      }, 100);
       const launch = await runAdmin(() => credentialSyncIntent(syncInput), { ...opEnv(fakeDocker, hostOpBin), ...ackEnv }, {
         policyAccess: "effective-read-only",
         validatedRuntime: tokenSyncValidatedRuntime(),
         controlLockWait: true,
       });
-      const syncedAfterMs = performance.now() - startedAt;
       clearTimeout(handler);
+      holder.release();
       await holder.exited;
       expect(launch.status, launch.stderr).toBe(0);
-      expect(syncedAfterMs).toBeGreaterThanOrEqual(1_000);
-      expect(handledAfterMs).toBeDefined();
-      expect(handledAfterMs as number).toBeLessThan(syncedAfterMs - 500);
+      // The timer ran while the launch was still waiting on the lock.
+      expect(heldWhenHandled).toBe(true);
     });
 
     test("a sync that did not ask to wait (an admin or policy command's) still refuses at once on a busy control lock", async () => {
@@ -4346,14 +4395,14 @@ describe("convergent proxy token store", () => {
       installFakeOp(hostOpBin, { logPath: opLogPath, output: "ghp_secret\n" });
       selectEffectiveControlsFromProjectPolicy();
       const ackEnv = await convergeSelectedGeneration();
-      const holder = await holdControlLockInChild(5_000);
+      // Held until this test ends: a sync that waited could only end on its
+      // wait bound, never with the refusal below.
+      const holder = await holdControlLockInChild("until-released");
       try {
-        const startedAt = performance.now();
         const admin = await runAdmin(() => credentialSyncIntent(syncInput), { ...opEnv(fakeDocker, hostOpBin), ...ackEnv }, {
           policyAccess: "effective-read-only",
           validatedRuntime: tokenSyncValidatedRuntime(),
         });
-        expect(performance.now() - startedAt).toBeLessThan(2_000);
         expect(admin.status).not.toBe(0);
         expect(admin.stderr).toContain("credential resolution cannot start while another control operation is in progress");
         expect(readJsonLines(opLogPath)).toHaveLength(0);

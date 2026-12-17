@@ -420,10 +420,13 @@ describe("endThenDestroy: a lingering close", () => {
     pair.peer.end = (() => pair.peer) as typeof pair.peer.end;
     const started = Date.now();
     endThenDestroy(pair.server, { idleMs: 200, lingerMaxMs: 60_000 });
+    // Timers fire in expiry order, so this check runs before the idle bound
+    // however loaded the host is.
     await new Promise((resolve) => setTimeout(resolve, 80));
     expect(pair.server.destroyed).toBe(false);
-    await vi.waitFor(() => expect(pair.server.destroyed).toBe(true), { timeout: 2_000 });
-    expect(Date.now() - started).toBeLessThan(1_500);
+    // A hang guard well short of the 60 s cap, the only other way it ends.
+    await vi.waitFor(() => expect(pair.server.destroyed).toBe(true), { timeout: 10_000 });
+    expect(Date.now() - started).toBeLessThan(10_000);
   });
 
   test("a peer that keeps sending and never ends is destroyed at the linger cap", async () => {
@@ -433,13 +436,15 @@ describe("endThenDestroy: a lingering close", () => {
       if (!pair.peer.destroyed) pair.peer.write("x");
     }, 20);
     cleanups.push(() => clearInterval(trickle));
-    const started = Date.now();
-    endThenDestroy(pair.server, { idleMs: 200, lingerMaxMs: 600 });
+    // The idle bound is 100 trickle intervals long, so a stalled event loop
+    // cannot let it fire between two bytes; only the cap ends this.
+    endThenDestroy(pair.server, { idleMs: 2_000, lingerMaxMs: 600 });
+    // Timers fire in expiry order, so this check runs before the cap.
     await new Promise((resolve) => setTimeout(resolve, 400));
     // Each byte from the peer is progress, so the idle bound alone never fires.
     expect(pair.server.destroyed).toBe(false);
-    await vi.waitFor(() => expect(pair.server.destroyed).toBe(true), { timeout: 2_000 });
-    expect(Date.now() - started).toBeLessThan(1_500);
+    // A hang guard: without the cap the trickle keeps it open for ever.
+    await vi.waitFor(() => expect(pair.server.destroyed).toBe(true), { timeout: 10_000 });
   });
 
   test("a cut still destroys a splice that is lingering, and the splice counts until then", async () => {

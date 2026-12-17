@@ -830,8 +830,12 @@ export function installTokenSyncDockerFake(options: {
   return { dockerLog, fakeBin, heldTokens: fakeProxySecretStore };
 }
 
-export function installFakeOp(fakeBin: string, options: { exitCode?: number; logPath?: string; output?: string; stderr?: string } = {}): void {
+export function installFakeOp(
+  fakeBin: string,
+  options: { exitCode?: number; logPath?: string; output?: string; stderr?: string; onCall?: (args: readonly string[]) => void } = {},
+): void {
   registerFakeCommand(path.join(fakeBin, "op"), (args, spawnOptions) => {
+    options.onCall?.(args);
     if (options.logPath !== undefined) fs.appendFileSync(options.logPath, `${JSON.stringify({ args })}\n`);
     const env = envFromSpawnOptions(spawnOptions);
     if (args[0] !== "read") return spawnResult({ status: 2 });

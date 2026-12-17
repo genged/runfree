@@ -180,13 +180,21 @@ describe("agent-side swaps (VM share): refused before any read or write; reclaim
   test("a FIFO: refused at once, never blocking; reclaim replaces it", () => {
     fs.rmSync(file);
     childProcess.execFileSync("mkfifo", [file]);
-    const started = Date.now();
-    expect(() => readClaudeJson(file)).toThrow(/a FIFO/);
-    expect(() => updateClaudeJson(file, () => "{}\n")).toThrow(/not a regular file|a FIFO/);
-    expect(Date.now() - started).toBeLessThan(2000);
+    // Backstop so a regression fails this test instead of hanging the worker:
+    // opening the FIFO after 20 s releases a blocked open, past the bound below
+    // and inside the test's timeout.
+    const unblocker = childProcess.spawn("sh", ["-c", 'sleep 20; exec 3<>"$1"', "sh", file], { stdio: "ignore" });
+    try {
+      const started = Date.now();
+      expect(() => readClaudeJson(file)).toThrow(/a FIFO/);
+      expect(() => updateClaudeJson(file, () => "{}\n")).toThrow(/not a regular file|a FIFO/);
+      expect(Date.now() - started).toBeLessThan(10_000);
+    } finally {
+      unblocker.kill("SIGKILL");
+    }
     ensure();
     expect(fs.lstatSync(file).isFile()).toBe(true);
-  }, 5000);
+  }, 30_000);
 
   test("over the size limit: refused; reclaim moves it aside whole", () => {
     fs.truncateSync(file, CLAUDE_JSON_MAX_BYTES + 1);

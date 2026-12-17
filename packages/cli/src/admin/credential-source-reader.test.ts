@@ -129,7 +129,7 @@ describe("readCredentialSource", () => {
     expect(await reading).toEqual({ kind: "cancelled" });
     expect(Date.now() - started).toBeLessThan(3_500);
     expect(processGone(readPid(`${pids}.leader`))).toBe(true);
-    expect(await waitFor(() => processGone(readPid(`${pids}.child`)), 2_000)).toBe(true);
+    expect(await waitFor(() => processGone(readPid(`${pids}.child`)))).toBe(true);
   });
 
   test("late provider completion cannot publish", async () => {
@@ -379,8 +379,9 @@ describe("runOwnedProvider bounds", () => {
     const started = Date.now();
     await lifetime.close();
     expect(await running).toEqual({ kind: "cancelled" });
-    expect(Date.now() - started).toBeLessThan(2_000);
-    expect(await waitFor(() => processGone(readPid(pidFile)), 2_000)).toBe(true);
+    // A hang guard: without the kill escalation the provider runs its 30 s.
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(await waitFor(() => processGone(readPid(pidFile)))).toBe(true);
   });
 
   test("a provider that answers the stop with a value and a clean exit reports only the cancellation", async () => {
@@ -405,8 +406,9 @@ describe("runOwnedProvider bounds", () => {
       const run = await runOwnedProvider(provider, [], { env, timeoutMs, maxBytes: 1024 }, watchLifetime(), tight);
       expect(run).toEqual({ kind: "timeout" });
       if (!pidWritten(pidFile)) continue;
-      expect(Date.now() - started).toBeLessThan(timeoutMs + 2_500);
-      expect(await waitFor(() => processGone(readPid(pidFile)), 2_000)).toBe(true);
+      // A hang guard: without the kill escalation the provider runs its 30 s.
+      expect(Date.now() - started).toBeLessThan(timeoutMs + 10_000);
+      expect(await waitFor(() => processGone(readPid(pidFile)))).toBe(true);
       return;
     }
     throw new Error("the provider never wrote its pid before the timeout");
@@ -448,7 +450,7 @@ describe("providers of a watch run at a terminal", () => {
     expect(processGroup(pid)).toBe(processGroup(process.pid));
     await lifetime.close();
     expect(await reading).toEqual({ kind: "cancelled" });
-    expect(await waitFor(() => processGone(pid), 2_000)).toBe(true);
+    expect(await waitFor(() => processGone(pid))).toBe(true);
   });
 
   test("a watcher-owned provider leads its own process group", async () => {

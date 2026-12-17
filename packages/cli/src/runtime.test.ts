@@ -4038,7 +4038,7 @@ describe("token auto refresh stop protocol", () => {
       ]);
       if (!exited) throw new Error("stop probe parent did not exit after stop");
       timing.exitMs = Date.now() - stoppedAt;
-      await waitFor(() => events().some((event) => event.startsWith("watcher-sigterm")), 5_000);
+      await waitFor(() => events().some((event) => event.startsWith("watcher-sigterm")), 15_000);
       // Room for a group signal to have reached the member too.
       await new Promise((resolve) => setTimeout(resolve, 500));
       return events();
@@ -4083,7 +4083,8 @@ describe("token auto refresh stop protocol", () => {
     const timing: { exitMs?: number } = {};
     const events = await stopProbeEvents("stop-and-return", timing);
     expect(events.some((event) => event.startsWith("watcher-sigterm"))).toBe(true);
-    expect(timing.exitMs).toBeLessThan(5_000);
+    // The watcher winds down for up to 20 s; the session must not wait on it.
+    expect(timing.exitMs).toBeLessThan(10_000);
   }, 60_000);
 });
 

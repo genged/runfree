@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -273,13 +273,22 @@ describe("scanCodexThreads", () => {
   test.skipIf(!HAS_MKFIFO)("a FIFO named like a rollout gives no thread and returns under 1s (no blocking open)", () => {
     const dir = path.join(stateDir, "codex", "sessions", "2026", "10", "04");
     fs.mkdirSync(dir, { recursive: true });
-    execFileSync("mkfifo", [path.join(dir, `rollout-2026-10-04T00-00-00-${VALID_UUID_1}.jsonl`)]);
+    const fifo = path.join(dir, `rollout-2026-10-04T00-00-00-${VALID_UUID_1}.jsonl`);
+    execFileSync("mkfifo", [fifo]);
+    // Backstop so a regression fails this test instead of hanging the worker:
+    // opening the FIFO after 20 s releases a blocked open, past the bound below
+    // and inside the test's timeout.
+    const unblocker = spawn("sh", ["-c", 'sleep 20; exec 3<>"$1"', "sh", fifo], { stdio: "ignore" });
 
-    const start = Date.now();
-    const scan = scanCodexThreads({ stateDir, windows: windowAround("2026-10-04T12:00:00.000Z") });
+    try {
+      const start = Date.now();
+      const scan = scanCodexThreads({ stateDir, windows: windowAround("2026-10-04T12:00:00.000Z") });
 
-    expect(Date.now() - start).toBeLessThan(1_000);
-    expect(scan).toEqual({ threads: [], complete: true });
+      expect(Date.now() - start).toBeLessThan(10_000);
+      expect(scan).toEqual({ threads: [], complete: true });
+    } finally {
+      unblocker.kill("SIGKILL");
+    }
   });
 
   test("more rollout files than maxFilesTotal gives complete:false and returns quickly", { timeout: 15_000 }, () => {

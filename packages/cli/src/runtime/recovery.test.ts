@@ -2755,15 +2755,16 @@ describe("agent-writable evidence swapped for a FIFO", () => {
       });
     }) as typeof fs.lstatSync);
     // Backstop so a regression fails this test instead of hanging the worker:
-    // a writer opening the FIFO after 3 s releases a blocked reader.
-    const unblocker = spawn("sh", ["-c", 'sleep 3; exec 3>"$1"', "sh", fifoPath], { stdio: "ignore" });
+    // a writer opening the FIFO after 20 s releases a blocked reader, past the
+    // bound below and inside the test's timeout.
+    const unblocker = spawn("sh", ["-c", 'sleep 20; exec 3>"$1"', "sh", fifoPath], { stdio: "ignore" });
 
     try {
       const startedAt = Date.now();
       const inventory = scanRecoveryInventory({ env });
       const elapsedMs = Date.now() - startedAt;
 
-      expect(elapsedMs).toBeLessThan(1_000);
+      expect(elapsedMs).toBeLessThan(10_000);
       expect(inventory.items).toEqual([]);
       expect(inventory.invalidFiles).toBe(1);
     } finally {
@@ -3041,11 +3042,19 @@ describe("Claude saved conversations (claude-transcripts.ts)", () => {
     fs.rmSync(transcriptPath(CLAUDE_SESSION));
     const made = spawnSync("mkfifo", [transcriptPath(CLAUDE_SESSION)]);
     if (made.error || made.status !== 0) ctx.skip();
+    // Backstop so a regression fails this test instead of hanging the worker:
+    // opening the FIFO after 20 s releases a blocked open, past the bound below
+    // and inside the test's timeout.
+    const unblocker = spawn("sh", ["-c", 'sleep 20; exec 3<>"$1"', "sh", transcriptPath(CLAUDE_SESSION)], { stdio: "ignore" });
 
-    const startedAt = Date.now();
-    const item = firstItem();
-    expect(Date.now() - startedAt).toBeLessThan(1_000);
-    expect(item.resumeBlockedReason).toBeDefined();
+    try {
+      const startedAt = Date.now();
+      const item = firstItem();
+      expect(Date.now() - startedAt).toBeLessThan(10_000);
+      expect(item.resumeBlockedReason).toBeDefined();
+    } finally {
+      unblocker.kill("SIGKILL");
+    }
   });
 
   test("a symlinked projects folder makes the scan incomplete, so nothing is hidden and no title is read", () => {

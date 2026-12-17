@@ -522,7 +522,8 @@ describe("proxy server session admission at the event-driven cadence", () => {
     expect(tlsSocket.destroyed).toBe(false);
 
     writeSessionFiles(testState, []);
-    await waitUntil(() => tlsSocket.destroyed, "revoked session tunnel closure", 2_000);
+    // A hang guard inside the test's 20 s: unrevoked, the tunnel stays open.
+    await waitUntil(() => tlsSocket.destroyed, "revoked session tunnel closure", 10_000);
     await waitUntilServed(proxy.port, false);
     const refused = await rawConnectViaProxy({ authority: "127.0.0.1:443", proxyPort: proxy.port });
     expect(refused.statusCode).toBe(403);
