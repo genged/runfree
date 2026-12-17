@@ -3,6 +3,8 @@ import path from "node:path";
 
 import { describe, expect, test } from "vitest";
 
+import { BUILTIN_AGENT_DESCRIPTORS } from "../agents.ts";
+
 import {
   assertAuthoritySocketRule,
   assertPathsOutsideAuthority,
@@ -163,8 +165,13 @@ describe("authority-socket rule (S1, VM-CF-2)", () => {
       expect(fsProfile(p), p).toThrow(/is inside the state folder .* but is not one of Runfree's own shares/);
       expect(() => assertStateSharesAreRunfreeOwn([p], SESSION_SIDE, FOLDERS), p).toThrow(/not one of Runfree's own shares/);
     }
-    for (const p of ["claude", "codex", "pi", "claude-json", "inbox", "proxy-ca/public", "mounts/project-codex-mask", "vm-volumes/runfree-0123456789ab_deps"].map((r) => `${STATE}/${r}`)) {
+    for (const p of ["claude", "codex", "pi", "claude-json", "antigravity-config", "antigravity-gemini", "inbox", "proxy-ca/public", "mounts/project-codex-mask", "vm-volumes/runfree-0123456789ab_deps"].map((r) => `${STATE}/${r}`)) {
       expect(fsProfile(p), p).not.toThrow();
+    }
+    // Every built-in agent's state is shareable: a folder mount as itself, a file mount by its folder.
+    for (const mount of BUILTIN_AGENT_DESCRIPTORS.flatMap((a) => a.stateMounts)) {
+      const p = `${STATE}/${mount.kind === "file" ? path.posix.dirname(mount.hostSubdir) : mount.hostSubdir}`;
+      expect(() => assertStateSharesAreRunfreeOwn([p], SESSION_SIDE, FOLDERS), p).not.toThrow();
     }
     // A read-only file's copy in the session's own folder, and anything outside the state folder.
     expect(() => assertStateSharesAreRunfreeOwn([`${SESSION}/file-shares/m1`, "/home/u/work"], SESSION_SIDE, FOLDERS)).not.toThrow();

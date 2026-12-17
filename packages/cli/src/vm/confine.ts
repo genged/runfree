@@ -31,6 +31,7 @@
 
 import path from "node:path";
 
+import { BUILTIN_AGENT_DESCRIPTORS } from "../agents.ts";
 import { CliError } from "../errors.ts";
 import type { VmAccelerator } from "./accel.ts";
 import { KVM_DEVICE } from "./accel.ts";
@@ -193,11 +194,20 @@ export function assertAuthoritySocketRule(profile: ConfineProfile, side: Confine
 }
 
 /**
- * The state folder's own shares, relative to it: the agents' state folders,
- * the read-write claude.json's own folder, the inbox and the CA's public half.
- * `mounts/<name>` and `vm-volumes/<name>` are one level below their folder.
+ * The state folder's own shares, relative to it: every built-in agent's
+ * state mounts (a folder mount as itself, a file mount by the folder that
+ * holds it, as `claude-json/` for claude.json), the inbox and the CA's
+ * public half. Taken from the agent registry so a new agent's state is
+ * shareable without a second list. `mounts/<name>` and `vm-volumes/<name>`
+ * are one level below their folder.
  */
-const STATE_SHARES = new Set(["claude", "codex", "pi", "claude-json", "inbox", "proxy-ca/public"]);
+const STATE_SHARES = new Set([
+  ...BUILTIN_AGENT_DESCRIPTORS.flatMap((agent) =>
+    agent.stateMounts.map((mount) => (mount.kind === "file" ? path.posix.dirname(mount.hostSubdir) : mount.hostSubdir)),
+  ),
+  "inbox",
+  "proxy-ca/public",
+]);
 const STATE_SHARE_FOLDERS = new Set(["mounts", "vm-volumes"]);
 
 /**
