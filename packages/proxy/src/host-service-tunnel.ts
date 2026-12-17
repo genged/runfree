@@ -19,6 +19,12 @@
 //   the splices of entries that left the effective policy, and
 //   `cutForGateway` cuts the splices whose pinned gateway was withdrawn or
 //   changed (Revocation, request-proxy consumer).
+// - When the host service closes its side, the client still gets every byte
+//   already queued for it: a lingering close (`endThenDestroy`) ends the
+//   client, drops what it still sends, and destroys it once it ends too, or
+//   once it makes no progress for `drainIdleMs`, or `DRAIN_LINGER_MAX_MS`
+//   after the end is written, so a client that never reads or never closes
+//   cannot hold the socket. The splice stays counted and cuttable until then.
 
 import net from "node:net";
 import type { HostServicesJson } from "@runfree/runtime-contracts/host-services";
@@ -51,10 +57,95 @@ export type HostServiceTunnelOptions = {
   maxGlobal: number;
   maxPendingDials: number;
   dialTimeoutMs: number;
+  // How long a client may go without write progress after the host service
+  // closed, before it is destroyed. Default `DRAIN_IDLE_MS`.
+  drainIdleMs?: number;
   connect?: typeof net.connect;
 };
 
 const KEEPALIVE_INITIAL_DELAY_MS = 30_000;
+// The same idle bound as the guard's lingering close (`GUARD_LINGER_IDLE_MS`).
+export const DRAIN_IDLE_MS = 5_000;
+// The longest a drained socket waits for its peer's end before it is destroyed.
+export const DRAIN_LINGER_MAX_MS = 30_000;
+
+export type DrainBounds = Readonly<{ idleMs: number; lingerMaxMs?: number }>;
+
+/**
+ * Lingering close of `socket` after the other side of its splice closed
+ * cleanly. It is ended, so the bytes still queued for it go out, and what
+ * the peer still sends is read and dropped (nothing would forward it). Once
+ * the end is written it waits for the peer's own end, then destroys it.
+ * Destroying a socket with unread bytes sends a reset, and a reset can make
+ * the peer drop the tail it has not read yet. Bounded: destroyed after
+ * `idleMs` without progress (the queued byte count not going down while
+ * draining, no byte from the peer while lingering), and `lingerMaxMs` after
+ * the end is written. Only the socket's own `close` ends its accounting, so
+ * callers that count it keep counting it until then; a cut still destroys it
+ * at once.
+ */
+export function endThenDestroy(socket: net.Socket, bounds: DrainBounds): void {
+  if (socket.destroyed) return;
+  const { idleMs, lingerMaxMs = DRAIN_LINGER_MAX_MS } = bounds;
+  let idle: NodeJS.Timeout | undefined;
+  let cap: NodeJS.Timeout | undefined;
+  const destroy = (): void => {
+    socket.destroy();
+  };
+  const arm = (fn: () => void): NodeJS.Timeout => {
+    const timer = setTimeout(fn, idleMs);
+    timer.unref();
+    return timer;
+  };
+  let lingering = false;
+  // Read and drop the peer's bytes from now on: the splice's other side is
+  // gone, and a peer blocked on a full window might never read our tail.
+  socket.unpipe();
+  socket.on("data", () => {
+    if (!lingering) return;
+    clearTimeout(idle);
+    idle = arm(destroy);
+  });
+  // A peer that half-closes while our tail is still queued gets the tail
+  // first: `linger` sees the end once the tail is written.
+  socket.once("end", () => {
+    if (lingering) destroy();
+  });
+  socket.once("close", () => {
+    clearTimeout(idle);
+    clearTimeout(cap);
+  });
+  socket.resume();
+  const linger = (): void => {
+    if (socket.destroyed) return;
+    lingering = true;
+    clearTimeout(idle);
+    if (socket.readableEnded) {
+      destroy();
+      return;
+    }
+    idle = arm(destroy);
+    cap = setTimeout(destroy, lingerMaxMs);
+    cap.unref();
+  };
+  socket.end();
+  if (socket.writableFinished) {
+    linger();
+    return;
+  }
+  let queued = socket.writableLength;
+  const check = (): void => {
+    if (socket.destroyed || lingering) return;
+    if (socket.writableLength >= queued) {
+      destroy();
+      return;
+    }
+    queued = socket.writableLength;
+    idle = arm(check);
+  };
+  idle = arm(check);
+  socket.once("finish", linger);
+}
 
 type Splice = {
   name: string;
@@ -70,6 +161,7 @@ type Splice = {
 
 export function createHostServiceTunnels(options: HostServiceTunnelOptions): HostServiceTunnels {
   const connect = options.connect ?? net.connect;
+  const drainIdleMs = options.drainIdleMs ?? DRAIN_IDLE_MS;
   const splices = new Set<Splice>();
   const perSession = new Map<string, number>();
   let pendingDials = 0;
@@ -161,9 +253,17 @@ export function createHostServiceTunnels(options: HostServiceTunnelOptions): Hos
       upstream.destroy();
     });
     upstream.once("close", () => {
-      untrack(splice);
       // After a refusal the reject callback owns the client's 403 and close.
-      if (!refused) clientSocket.destroy();
+      if (refused) return;
+      if (splice.pending) {
+        untrack(splice);
+        clientSocket.destroy();
+        return;
+      }
+      // Bytes from `upstream.pipe(clientSocket)` may still be queued: end
+      // the client and let them go out (bounded). The client's own `close`
+      // untracks the splice.
+      endThenDestroy(clientSocket, { idleMs: drainIdleMs });
     });
     upstream.once("connect", () => {
       if (!splices.has(splice) || clientSocket.destroyed) {

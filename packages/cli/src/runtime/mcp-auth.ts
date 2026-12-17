@@ -42,7 +42,7 @@ function shellSingleQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-function resolveMcpAuthEntry(input: McpAuthInput, context: RuntimeContext): McpInventoryEntry {
+export function resolveMcpAuthEntry(input: McpAuthInput, context: RuntimeContext): McpInventoryEntry {
   const inventory = mcpInventory({
     approvalPath: mcpApprovalPath(context.project.paths.stateDir),
     env: context.env ?? process.env,

@@ -41,7 +41,7 @@ function projectInfo(projectRoot: string): ProjectInfo {
     paths: {
       runfreeDir,
       agentEnvPath: path.join(runfreeDir, "config", "agent.env"),
-      claudeConfigPath: path.join(stateDir, "claude.json"),
+      claudeConfigPath: path.join(stateDir, "claude-json", "claude.json"),
       claudeMcpConfigPath: path.join(stateDir, "mounts", "claude-mcp.json"),
       claudeDir: path.join(stateDir, "claude"),
       codexDir: path.join(stateDir, "codex"),
@@ -75,6 +75,29 @@ test("ensureAgentState creates agent state directories, an empty Claude MCP conf
   expect(fs.statSync(context.project.paths.claudeMcpConfigPath).mode & 0o777).toBe(0o644);
   expect(fs.statSync(context.project.paths.projectCodexDirMaskPath).isDirectory()).toBe(true);
   expect(fs.statSync(context.project.paths.inboxDir).isDirectory()).toBe(true);
+  // Claude's ~/.claude.json alone in its own folder (claude-json.ts).
+  expect(fs.readdirSync(path.dirname(context.project.paths.claudeConfigPath))).toEqual(["claude.json"]);
+  expect(fs.readFileSync(context.project.paths.claudeConfigPath, "utf8")).toBe("{}\n");
+});
+
+test("ensureAgentState moves a swapped claude.json link aside without following it and starts a fresh file", () => {
+  const projectRoot = path.join(tmp, "project");
+  fs.mkdirSync(projectRoot, { recursive: true });
+  const context = { projectRoot, project: projectInfo(projectRoot), runtimeRoot: "/runtime" } as RuntimeContext;
+  ensureAgentState(context);
+  const outside = path.join(tmp, "outside.json");
+  fs.writeFileSync(outside, '{"mcpServers":{}}\n', { mode: 0o640 });
+  fs.rmSync(context.project.paths.claudeConfigPath);
+  fs.symlinkSync(outside, context.project.paths.claudeConfigPath);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+
+  ensureAgentState(context);
+  flushWarnings();
+
+  expect(fs.lstatSync(context.project.paths.claudeConfigPath).isFile()).toBe(true);
+  expect(fs.readFileSync(context.project.paths.claudeConfigPath, "utf8")).toBe("{}\n");
+  expect(fs.readFileSync(outside, "utf8")).toBe('{"mcpServers":{}}\n');
+  expect(fs.statSync(outside).mode & 0o777).toBe(0o640);
 });
 
 test("ensureAgentState skips an unsafe Codex config and continues other state setup", () => {

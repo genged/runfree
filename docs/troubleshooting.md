@@ -27,6 +27,22 @@ runfree logs proxy --verbose
 Before allowing a host, decide whether you want the agent to reach it. A blocked
 request is the boundary working.
 
+## An upload is refused as too large
+
+The agent gets a 413 with reason `request-body-too-large`, and `runfree
+doctor` prints:
+
+```text
+<host>: a request body over the proxy's per-request limit was refused with a 413 (1 request)
+```
+
+The proxy accepts at most 64 MiB per request body, on every backend, and
+refuses a larger one before it reaches the host: no credential was added and
+nothing was sent. The 413 body names the size the request declared. No policy
+setting raises the limit. Send a smaller body: split the upload into parts,
+or move the data another way. Nothing else is affected; the agent's next
+request on a new connection goes through.
+
 ## Policy edits had no effect
 
 Editing `.runfree/network-policy.json` changes *desired* policy. Nothing changes
@@ -429,6 +445,22 @@ source failed: run the source command yourself and check it prints a token.
 
 A native Claude or Codex login is a different thing and does not appear here.
 See the login steps in [the README](../README.md#3-run-an-agent).
+
+## Claude forgot its onboarding or trusted folders
+
+Runfree keeps each project's `~/.claude.json` for Claude between sessions. Two
+cases start it fresh:
+
+- Runfree found something other than a plain file in its place (a link, a hard
+  link, a special file, or an oversized file). The launch prints "moved ...
+  aside ... and started a fresh one". The old entry goes to the project's
+  `claude-json-refused` state folder and is never read again. The next launch
+  deletes it; a folder stays there until `runfree destroy`.
+- A session was running while you upgraded from a version that kept the file
+  directly in the project's state folder. The first launch after the upgrade
+  moves the file; changes the older session makes after that are not kept.
+
+In both cases, finish Claude's setup once more in the next session.
 
 ## Dependencies behave oddly inside the container
 

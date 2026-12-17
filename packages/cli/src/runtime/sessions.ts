@@ -122,6 +122,13 @@ export type RebuildOptions = {
    */
   launchHandoff?: boolean;
   /**
+   * The start is `runfree up`: like a session launch (`launch`), its
+   * source-truth credential sync waits out a control lock another launch
+   * holds instead of refusing at once. Policy, admin, and recovery starts
+   * leave it unset and keep failing fast.
+   */
+  controlLockWait?: boolean;
+  /**
    * Runs right after the start selects its effective policy generation, and
    * before any Docker work. A nonzero status ends the start with it. A
    * headless run checks its credential bindings here again, against the
@@ -1520,6 +1527,16 @@ function parseActiveAgentSessions(stdout: string, context: RuntimeContext): Acti
       processCount: processes.length,
     }];
   }).sort((left, right) => (left.sessionId ?? left.containerTty).localeCompare(right.sessionId ?? right.containerTty));
+}
+
+/** The inspector's output as today's rows, for a backend that runs the inspector itself (the VM backend, over exec). */
+export function parseActiveAgentSessionsOutput(stdout: string, context: RuntimeContext): ActiveAgentSession[] {
+  return parseActiveAgentSessions(stdout, context);
+}
+
+/** The bundled `inspect-active-sessions.sh` source, or the read error. */
+export function activeAgentSessionInspectorSource(context: RuntimeContext): { source?: string; error?: string } {
+  return activeAgentSessionProbeSource(context);
 }
 
 export function activeAgentSessions(project: string, context: RuntimeContext, io: RuntimeIO): ActiveAgentSession[] {

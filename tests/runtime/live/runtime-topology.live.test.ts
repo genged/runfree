@@ -531,7 +531,7 @@ describe("runtime topology and capability floor on real Docker", () => {
          uid="$(awk '/^Uid:/ { print $2 }' "$status" 2>/dev/null)" || continue
          [ "$uid" = "1001" ] || continue
          cmdline="$(tr '\\000' ' ' < "$proc/cmdline" 2>/dev/null)" || continue
-         case "$cmdline" in *"/app/proxy/server.js"*) ;; *) continue ;; esac
+         case "$cmdline" in "/app/proxy/runfree-proxy server "*) ;; *) continue ;; esac
          awk '/^(Uid|Gid|NoNewPrivs|CapAmb|CapInh|CapPrm|CapEff|CapBnd):/ { print }' "$status" 2>/dev/null
          exit 0
        done

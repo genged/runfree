@@ -1,3 +1,4 @@
+import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -53,7 +54,7 @@ import {
   readApprovedNarrowImageBuild,
 } from "../control/image-approval.ts";
 import { RUNFREE_RUNTIME_COMPONENTS, RUNFREE_VERSION } from "../embedded-assets.generated.ts";
-import { die } from "../errors.ts";
+import { CliError, die } from "../errors.ts";
 import { runtimeInputBuildArgFlags } from "../runtime-inputs.ts";
 import { flushWarnings, runfreeLog, warn } from "../warnings.ts";
 import {
@@ -89,8 +90,9 @@ import {
   sessionTemplateArtifactSha256,
 } from "./session-template-artifact.ts";
 import type { RuntimeContext, RuntimeIO } from "./types.ts";
-import { dockerClientEnvOptions, type RuntimeDocker } from "./docker.ts";
-import { createDockerClient } from "./docker-client.ts";
+import { createRuntimeDocker, dockerClientEnvOptions, type RuntimeDocker } from "./docker.ts";
+import { createDockerClient, type DockerIo, dockerExportCommand } from "./docker-client.ts";
+import type { ConverterDocker, ConverterContainer, ImageExport } from "../vm/image-convert.ts";
 import { inspectReusableManagedImage, reusableManagedImage } from "./image-identity.ts";
 import {
   accountSessionAgentImageReferences,
@@ -357,6 +359,23 @@ export function managedProjectAgentImageIds(
       && labels[PROJECT_ID_LABEL] === projectId
       && labels[RUNFREE_IMAGE_ROLE_LABEL] === AGENT_PROJECT_IMAGE_ROLE;
   });
+}
+
+/**
+ * The VM backend's destroy image step: removes every managed project-agent
+ * image of exactly this project. The Docker backend's destroy does the same
+ * through its own `RuntimeDocker` (`destroy.ts`). The caller holds the
+ * lifecycle lock and has already stopped every VM that could use them;
+ * `docker image rm` without force still refuses an image any container uses.
+ * Throws when the set cannot be proved or the removal fails, so a re-run of
+ * `runfree destroy` retries.
+ */
+export function removeProjectAgentImagesOfContext(context: RuntimeContext, io: RuntimeIO): number {
+  const ids = managedProjectAgentImageIds(context, io, projectHash(context.projectRoot));
+  if (ids.length === 0) return 0;
+  const status = createRuntimeDocker(context, io).removeImages(ids);
+  if (status !== 0) throw new Error(`docker image rm failed with status ${status}`);
+  return ids.length;
 }
 
 const MATERIALIZATION_DIRECTORY_PATTERN = /^sha256-([a-f0-9]{64})$/u;
@@ -968,6 +987,117 @@ function materializeDesiredControlPlane(
   return manifest;
 }
 
+type PreparedProjectAgentImageBuild = Readonly<{
+  projectNeedsBuild: boolean;
+  buildPaths: ReturnType<typeof narrowAgentBuildPaths> | ReturnType<typeof wideAgentBuildPaths> | undefined;
+}>;
+
+// Whether the project agent image needs a build, and its approved build
+// paths. Approval preparation is independent of whether Docker needs to build:
+// a cached image carries exactly the authority a built one does, and gating
+// preparation on the build is what let a cache hit reach final selection with
+// no approval and refuse there instead of prompting.
+function prepareProjectAgentImageBuild(
+  context: RuntimeContext,
+  plan: RuntimePlan,
+  docker: RuntimeDocker,
+  io: RuntimeIO,
+  force: boolean,
+  options: RuntimeImageOptions,
+): PreparedProjectAgentImageBuild {
+  const agentImage = plan.agentImage as NonNullable<RuntimePlan["agentImage"]>;
+  const build = agentImage.build;
+  const projectImage = agentImage.projectImage;
+  const projectNeedsBuild = force || !reusableManagedImage(docker, projectImage, {
+    inputDigest: agentImage.inputDigest,
+    projectId: plan.projectId,
+    roles: [AGENT_PROJECT_IMAGE_ROLE],
+  });
+  if (!projectNeedsBuild) verboseRuntimeImage(options, `project agent image present: ${projectImage}`);
+  const buildPaths = agentImage.contextKind === "narrow"
+    ? narrowAgentBuildPaths(
+      context,
+      build,
+      io,
+      agentImage.contextFingerprint as readonly BuildContextManifestEntry[],
+      { cached: !projectNeedsBuild },
+    )
+    : projectNeedsBuild ? wideAgentBuildPaths(context, build, io) : undefined;
+  return { projectNeedsBuild, buildPaths };
+}
+
+// The runtime base image (when the project image needs a build), then the
+// project agent image itself.
+function buildPreparedProjectAgentImage(
+  context: RuntimeContext,
+  plan: RuntimePlan,
+  sourceRuntimeRoot: string,
+  docker: RuntimeDocker,
+  prepared: PreparedProjectAgentImageBuild,
+  options: RuntimeImageOptions,
+): void {
+  const agentImage = plan.agentImage as NonNullable<RuntimePlan["agentImage"]>;
+  const build = agentImage.build;
+  const baseImage = agentImage.baseImage;
+  const projectImage = agentImage.projectImage;
+  const embeddedAgentInputDigest = RUNFREE_RUNTIME_COMPONENTS.agentImageInputDigest;
+  const { projectNeedsBuild, buildPaths } = prepared;
+  if (projectNeedsBuild) {
+    const runtimeStatus = buildRuntimeAgentImage(sourceRuntimeRoot, embeddedAgentInputDigest, docker, false, options);
+    if (runtimeStatus !== 0) {
+      throw new RuntimeImageBuildStatus(`runtime base image build failed with status ${runtimeStatus}`, runtimeStatus);
+    }
+  }
+
+  if (projectNeedsBuild) {
+    if (!buildPaths) {
+      die("internal error: project build paths were not prepared");
+    }
+    if (agentImage.contextKind === "narrow") {
+      if (!("manifest" in buildPaths)
+        || !("inputDigest" in buildPaths)
+        || buildPaths.inputDigest !== agentImage.inputDigest
+        || JSON.stringify(buildPaths.manifest) !== JSON.stringify(agentImage.contextFingerprint)) {
+        die("approved agent build input changed after runtime planning; retry the command");
+      }
+    } else {
+      const current = selectedAgentImageInput(plan.projectRoot, plan.project.config);
+      if (current.kind !== "project" || current.digest !== agentImage.inputDigest) {
+        die("agent Dockerfile changed after runtime planning; retry the command");
+      }
+    }
+    const projectBuildArgs = [
+      "--tag",
+      projectImage,
+      ...projectImageBuildLabels(context, agentImage.inputDigest),
+      "--file",
+      buildPaths.dockerfilePath,
+      "--build-arg",
+      `RUNFREE_BASE_IMAGE=${baseImage}`,
+      "--build-arg",
+      `RUNFREE_AGENT_IMAGE_DIGEST=${embeddedAgentInputDigest}`,
+    ];
+    for (const argument of agentImage.referencedLegacyInjectedArguments) {
+      warn(`project Dockerfile references legacy ${argument.name}; release changes will rebuild this image`);
+      projectBuildArgs.push("--build-arg", `${argument.name}=${argument.value}`);
+    }
+    if (build.target) {
+      projectBuildArgs.push("--target", build.target);
+    }
+    for (const [name, value] of sortedBuildArgs(build.args)) {
+      projectBuildArgs.push("--build-arg", `${name}=${value}`);
+    }
+    projectBuildArgs.push(buildPaths.contextPath);
+
+    verboseRuntimeImage(options, `building project agent image: ${projectImage}`);
+    const status = docker.buildImage(projectBuildArgs);
+    if (status !== 0) {
+      throw new RuntimeImageBuildStatus(`project agent image build failed with status ${status}`, status);
+    }
+  }
+
+}
+
 export function ensureRuntimeMaterialized(
   plan: RuntimePlan,
   options: { docker: RuntimeDocker; io: RuntimeIO; force: boolean; verbose?: boolean; deferSelection?: boolean },
@@ -1013,84 +1143,14 @@ export function ensureRuntimeMaterialized(
   console.log(`agent build: ${build.dockerfile}`);
   console.log(`agent image: ${projectImage}`);
 
-  const projectNeedsBuild = options.force || !reusableManagedImage(options.docker, projectImage, {
-    inputDigest: plan.agentImage.inputDigest,
-    projectId: plan.projectId,
-    roles: [AGENT_PROJECT_IMAGE_ROLE],
-  });
-  if (!projectNeedsBuild) verboseRuntimeImage(options, `project agent image present: ${projectImage}`);
-  // Approval preparation is independent of whether Docker needs to build: a
-  // cached image carries exactly the authority a built one does, and gating
-  // preparation on the build is what let a cache hit reach final selection with
-  // no approval and refuse there instead of prompting.
-  const buildPaths = plan.agentImage.contextKind === "narrow"
-    ? narrowAgentBuildPaths(
-      context,
-      build,
-      options.io,
-      plan.agentImage.contextFingerprint as readonly BuildContextManifestEntry[],
-      { cached: !projectNeedsBuild },
-    )
-    : projectNeedsBuild ? wideAgentBuildPaths(context, build, options.io) : undefined;
+  const prepared = prepareProjectAgentImageBuild(context, plan, options.docker, options.io, options.force, options);
 
   const proxyStatus = buildRuntimeProxyImage(sourceRuntimeRoot, proxyInputDigest, options.docker, false, options);
   if (proxyStatus !== 0) {
     throw new RuntimeImageBuildStatus(`runtime proxy image build failed with status ${proxyStatus}`, proxyStatus);
   }
 
-  if (projectNeedsBuild) {
-    const runtimeStatus = buildRuntimeAgentImage(sourceRuntimeRoot, embeddedAgentInputDigest, options.docker, false, options);
-    if (runtimeStatus !== 0) {
-      throw new RuntimeImageBuildStatus(`runtime base image build failed with status ${runtimeStatus}`, runtimeStatus);
-    }
-  }
-
-  if (projectNeedsBuild) {
-    if (!buildPaths) {
-      die("internal error: project build paths were not prepared");
-    }
-    if (plan.agentImage.contextKind === "narrow") {
-      if (!("manifest" in buildPaths)
-        || !("inputDigest" in buildPaths)
-        || buildPaths.inputDigest !== plan.agentImage.inputDigest
-        || JSON.stringify(buildPaths.manifest) !== JSON.stringify(plan.agentImage.contextFingerprint)) {
-        die("approved agent build input changed after runtime planning; retry the command");
-      }
-    } else {
-      const current = selectedAgentImageInput(plan.projectRoot, plan.project.config);
-      if (current.kind !== "project" || current.digest !== plan.agentImage.inputDigest) {
-        die("agent Dockerfile changed after runtime planning; retry the command");
-      }
-    }
-    const projectBuildArgs = [
-      "--tag",
-      projectImage,
-      ...projectImageBuildLabels(context, plan.agentImage.inputDigest),
-      "--file",
-      buildPaths.dockerfilePath,
-      "--build-arg",
-      `RUNFREE_BASE_IMAGE=${baseImage}`,
-      "--build-arg",
-      `RUNFREE_AGENT_IMAGE_DIGEST=${embeddedAgentInputDigest}`,
-    ];
-    for (const argument of plan.agentImage.referencedLegacyInjectedArguments) {
-      warn(`project Dockerfile references legacy ${argument.name}; release changes will rebuild this image`);
-      projectBuildArgs.push("--build-arg", `${argument.name}=${argument.value}`);
-    }
-    if (build.target) {
-      projectBuildArgs.push("--target", build.target);
-    }
-    for (const [name, value] of sortedBuildArgs(build.args)) {
-      projectBuildArgs.push("--build-arg", `${name}=${value}`);
-    }
-    projectBuildArgs.push(buildPaths.contextPath);
-
-    verboseRuntimeImage(options, `building project agent image: ${projectImage}`);
-    const status = options.docker.buildImage(projectBuildArgs);
-    if (status !== 0) {
-      throw new RuntimeImageBuildStatus(`project agent image build failed with status ${status}`, status);
-    }
-  }
+  buildPreparedProjectAgentImage(context, plan, sourceRuntimeRoot, options.docker, prepared, options);
 
   const materialization = materializeProjectRuntime(context, plan, sourceRuntimeRoot, {
     agentImage: projectImage,
@@ -1108,6 +1168,56 @@ export function ensureRuntimeMaterialized(
     controlPlaneMaterializationDigest: controlPlane.controlPlaneMaterializationDigest,
     preparedSessionAgent,
   });
+}
+
+/** The image a VM session converts and boots (VM runtime spec D6, D34). */
+export type VmSessionAgentImage = Readonly<{ ref: string; id: string; kind: "embedded" | "project"; inputDigest: string }>;
+
+/**
+ * The VM backend's one image step (spec D6, D34, plan WP6.5): Docker builds
+ * the session's agent image exactly as `ensureRuntimeMaterialized` does for
+ * a session container (the same approval of the build context, the same
+ * labels and build arguments; `force` is `runfree rebuild`), but no proxy
+ * image (the proxy VM is a shipped part, D23) and no Compose
+ * materialization. Returns the image's exact ID, read back by reference and
+ * then by ID, which is what the converter caches by (S14).
+ */
+export function ensureVmSessionAgentImage(
+  plan: RuntimePlan,
+  options: Readonly<{ io: RuntimeIO; force: boolean; verbose?: boolean; docker?: RuntimeDocker }>,
+): VmSessionAgentImage {
+  const context = runtimeContextFromPlan(plan);
+  const docker = options.docker ?? createRuntimeDocker(context, options.io);
+  const sourceRuntimeRoot = plan.baseRuntimeRoot;
+  const embeddedAgentInputDigest = RUNFREE_RUNTIME_COMPONENTS.agentImageInputDigest;
+  let ref: string;
+  let expected: Parameters<typeof inspectReusableManagedImage>[2];
+  let kind: VmSessionAgentImage["kind"];
+  let inputDigest: string;
+  if (!plan.agentImage) {
+    ref = agentRuntimeImageTag(embeddedAgentInputDigest);
+    const status = buildRuntimeAgentImage(sourceRuntimeRoot, embeddedAgentInputDigest, docker, options.force, options);
+    if (status !== 0) throw new RuntimeImageBuildStatus(`runtime agent image build failed with status ${status}`, status);
+    expected = { inputDigest: embeddedAgentInputDigest, roles: [AGENT_RUNTIME_IMAGE_ROLE] };
+    kind = "embedded";
+    inputDigest = embeddedAgentInputDigest;
+  } else {
+    ref = plan.agentImage.projectImage;
+    console.log(`agent base image: ${plan.agentImage.baseImage}`);
+    console.log(`agent build: ${plan.agentImage.build.dockerfile}`);
+    console.log(`agent image: ${ref}`);
+    const prepared = prepareProjectAgentImageBuild(context, plan, docker, options.io, options.force, options);
+    buildPreparedProjectAgentImage(context, plan, sourceRuntimeRoot, docker, prepared, options);
+    expected = { inputDigest: plan.agentImage.inputDigest, projectId: plan.projectId, roles: [AGENT_PROJECT_IMAGE_ROLE] };
+    kind = "project";
+    inputDigest = plan.agentImage.inputDigest;
+  }
+  // Ref-then-id cross-check, as the session-agent materialization does.
+  const byRef = inspectReusableManagedImage(docker, ref, expected, { fresh: true });
+  if (!byRef) throw new Error("the session agent image failed exact managed identity inspection");
+  const byId = inspectReusableManagedImage(docker, byRef.id, expected, { fresh: true });
+  if (!byId || byId.id !== byRef.id) throw new Error("the session agent image ID failed exact managed identity inspection");
+  return Object.freeze({ ref, id: byId.id, kind, inputDigest });
 }
 
 export function withActiveRuntime(plan: RuntimePlan, activeRuntime: RuntimeMaterialization): ActiveRuntimePlan {
@@ -1227,5 +1337,101 @@ export function projectAgentImageMissing(context: RuntimeContext, docker: Runtim
     inputDigest: selected.digest,
     projectId: projectHash(context.projectRoot),
     roles: [AGENT_PROJECT_IMAGE_ROLE],
+  });
+}
+
+// ---------------------------------------------------------------- VM image converter
+
+/** On every container the VM image converter creates (VM runtime spec VM-IC-2, plan WP2.2). */
+export const IMAGE_CONVERTER_LABEL = "runfree.image-converter";
+/** The converting process, `<pid>:<start time>`, so a later run can tell a leftover from a live run's container. */
+export const IMAGE_CONVERTER_OWNER_LABEL = "runfree.image-converter.owner";
+const CONTAINER_ID = /^[0-9a-f]{64}$/;
+
+function converterOutput(r: Readonly<{ status: number; stdout: string; stderr: string }>, what: string): string {
+  if (r.status !== 0) throw new CliError(`docker ${what} failed (exit ${r.status}): ${r.stderr.trim().slice(0, 500)}`);
+  return r.stdout.trim();
+}
+
+/**
+ * The Docker side of the VM image converter (D6, D23): inspect the image by
+ * ID, create (never start) a container from it, stream its export, remove it,
+ * and list leftovers. Image building is this module's job, so the converter
+ * reaches Docker here (backend import boundary, review S5). `base` is read
+ * per call: the Docker client env follows the process env.
+ */
+export function imageConverterDocker(
+  io: DockerIo,
+  base: () => childProcess.SpawnSyncOptions,
+  spawn: typeof childProcess.spawn = childProcess.spawn,
+): ConverterDocker {
+  const client = () => createDockerClient(io, base());
+  return Object.freeze({
+    inspectImage(imageId: string) {
+      // One line: `<id> <size> <Config as JSON>` (the JSON holds no newline).
+      const out = converterOutput(client().inspect([imageId], { type: "image", format: "{{.Id}} {{.Size}} {{json .Config}}" }), "image inspect");
+      const m = /^(\S+) (\S+) (.*)$/s.exec(out);
+      let config: unknown;
+      try {
+        config = JSON.parse(m?.[3] ?? "");
+      } catch {
+        throw new CliError(`docker image inspect gave no config JSON for ${imageId}`);
+      }
+      return { id: m?.[1] ?? "", size: Number(m?.[2]), config };
+    },
+    createContainer(imageId: string, owner: string) {
+      // Never started: the entrypoint only has to make `create` accept an image without a command.
+      return converterOutput(client().createContainer([
+        ["--network", "none"],
+        ["--label", `${IMAGE_CONVERTER_LABEL}=1`],
+        ["--label", `${IMAGE_CONVERTER_OWNER_LABEL}=${owner}`],
+        ["--entrypoint", "/runfree-export-only"],
+      ], imageId), "container create");
+    },
+    containerImage(containerId: string) {
+      return converterOutput(client().inspect([containerId], { type: "container", format: "{{.Image}}" }), "container inspect");
+    },
+    exportContainer(containerId: string): ImageExport {
+      const { command, args } = dockerExportCommand(containerId);
+      const child = spawn(command, [...args], { stdio: ["ignore", "pipe", "pipe"], env: base().env });
+      let stderr = "";
+      child.stderr?.on("data", (chunk: Buffer) => {
+        if (stderr.length < 2048) stderr += chunk.toString("utf8");
+      });
+      const stream = child.stdout;
+      if (stream === null) throw new CliError("docker container export has no output stream");
+      const done = new Promise<void>((resolve, reject) => {
+        child.once("error", reject);
+        child.once("close", (code, signal) => {
+          if (code === 0) resolve();
+          else reject(new CliError(`docker export exited ${code ?? signal}: ${stderr.trim().slice(0, 500)}`));
+        });
+      });
+      // Unobserved when the conversion already failed for another reason.
+      done.catch(() => undefined);
+      const destroy = stream.destroy.bind(stream);
+      stream.destroy = (error?: Error) => {
+        child.kill("SIGKILL");
+        return destroy(error);
+      };
+      return { stream, done };
+    },
+    removeContainer(containerId: string) {
+      converterOutput(client().removeContainers([containerId], { force: true }), "container rm");
+    },
+    listConverterContainers(): ConverterContainer[] {
+      const out = converterOutput(client().listContainers({
+        all: true,
+        noTrunc: true,
+        filters: [`label=${IMAGE_CONVERTER_LABEL}`],
+        format: `{{.ID}} {{.Label "${IMAGE_CONVERTER_OWNER_LABEL}"}}`,
+      }), "ps");
+      const found: ConverterContainer[] = [];
+      for (const line of out.split("\n")) {
+        const [id = "", owner = ""] = line.trim().split(" ");
+        if (CONTAINER_ID.test(id)) found.push({ id, owner });
+      }
+      return found;
+    },
   });
 }

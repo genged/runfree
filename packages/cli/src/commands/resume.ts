@@ -22,7 +22,8 @@ import {
   type ResumeSelection,
 } from "../runtime/resume-selection.ts";
 import type { RuntimeContext } from "../runtime/types.ts";
-import { nodeRuntimeIO, resumeRecoveryRuntime } from "../runtime.ts";
+import { nodeRuntimeIO } from "../runtime.ts";
+import { runtimeBackend } from "../runtime/backend.ts";
 import { currentTerminal, promptResumeSelection, type PromptApi } from "./resume-prompt.ts";
 import type { RunfreeCommandContext } from "./context.ts";
 import { withExamples } from "./examples.ts";
@@ -61,9 +62,15 @@ function runResume(
   argv: ArgumentsCamelCase<ResumeArgs>,
 ): Promise<number> {
   const runtimeContext = contextForRecoveryItem(context, item);
-  return resumeRecoveryRuntime(runtimeContext, nodeRuntimeIO, item, {
-    quiet: Boolean(argv.quiet),
-    verbose: Boolean(argv.verbose),
+  return runtimeBackend().startSession({
+    mode: "resume",
+    context: runtimeContext,
+    io: nodeRuntimeIO,
+    item,
+    options: {
+      quiet: Boolean(argv.quiet),
+      verbose: Boolean(argv.verbose),
+    },
   });
 }
 

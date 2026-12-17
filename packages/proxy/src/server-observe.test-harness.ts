@@ -1,8 +1,15 @@
 // Test-only read observer for the spawned proxy server. Never part of the
 // proxy build (`*.test-harness.ts` is excluded from the proxy tsconfig and the
-// runtime bundle). `startProxy({ observe: true })` loads OBSERVE_PRELOAD_SOURCE
-// with `--import` before the server module graph, so every later `node:fs`
-// read the server makes goes through the wrappers below.
+// runtime bundle). The compiled test build (`server.test-entry.ts`) calls
+// `installReadObserver()` before it loads the server module graph, so every
+// later `node:fs` read the server makes goes through the wrappers below.
+//
+// It used to be a `node --import data:` preload. Bun ignores Node preload
+// flags, so under the compiled proxy the observer silently vanished and every
+// "no secret read" test passed without observing anything (spec VM-T-7). The
+// observer is now built into the test binary, and it announces itself: its
+// first log line is OBSERVER_ACTIVE_MARKER, and `startProxy({ observe: true })`
+// fails when that line is absent (`assertObserverActive`).
 //
 // What it records: content reads (readFile/readFileSync, open/openSync,
 // createReadStream, readdir/readdirSync, and the fs/promises equivalents) of
@@ -19,6 +26,10 @@
 // sees the response: a negative assertion cannot pass because an event was
 // still in flight on a pipe.
 import fs from "node:fs";
+import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export type ObservedRead = {
   kind: "secret" | "resolved-hosts";
@@ -27,63 +38,63 @@ export type ObservedRead = {
 };
 
 export const OBSERVE_LOG_ENV = "RUNFREE_TEST_OBSERVE_LOG";
+export const OBSERVER_ACTIVE_MARKER = "observer-active";
+// Read by `server.test-entry.ts`: the umask the proxy under test runs with.
+export const TEST_UMASK_ENV = "RUNFREE_TEST_UMASK";
+export const TEST_EXIT_WITH_STDIN_ENV = "RUNFREE_TEST_EXIT_WITH_STDIN";
 
-export const OBSERVE_PRELOAD_SOURCE = `
-import fs from "node:fs";
-import fsp from "node:fs/promises";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { syncBuiltinESMExports } from "node:module";
+type ObservedOwner = Record<string, unknown>;
 
-const logPath = process.env.${OBSERVE_LOG_ENV};
-if (logPath) {
+/**
+ * Wraps the fs read functions when OBSERVE_LOG_ENV names a log file, after
+ * writing the active marker as that log's first line. A no-op otherwise.
+ */
+export function installReadObserver(env: NodeJS.ProcessEnv = process.env): void {
+  const logPath = env[OBSERVE_LOG_ENV];
+  if (!logPath) return;
   const append = fs.appendFileSync.bind(fs);
-  const toPath = (value) => {
+  const toPath = (value: unknown): string | undefined => {
     if (typeof value === "string") return value;
     if (value instanceof URL) return fileURLToPath(value);
     if (Buffer.isBuffer(value)) return value.toString("utf8");
     return undefined;
   };
-  const classify = (absolute) => {
-    const secretDir = process.env.PROXY_SECRET_DIR;
+  const classify = (absolute: string): ObservedRead["kind"] | undefined => {
+    const secretDir = env.PROXY_SECRET_DIR;
     if (secretDir) {
       const root = path.resolve(secretDir);
       if (absolute === root || absolute.startsWith(root + path.sep)) return "secret";
     }
-    const resolvedHosts = process.env.PROXY_RESOLVED_HOSTS_PATH;
+    const resolvedHosts = env.PROXY_RESOLVED_HOSTS_PATH;
     if (resolvedHosts && absolute === path.resolve(resolvedHosts)) return "resolved-hosts";
     return undefined;
   };
-  const record = (op, target) => {
+  const record = (op: string, target: unknown): void => {
     const raw = toPath(target);
     if (raw === undefined) return;
     const absolute = path.resolve(raw);
     const kind = classify(absolute);
-    if (kind) append(logPath, JSON.stringify({ kind, op, path: absolute }) + "\\n");
+    if (kind) append(logPath, `${JSON.stringify({ kind, op, path: absolute })}\n`);
   };
-  const wrap = (owner, name, op) => {
+  const wrap = (owner: ObservedOwner, name: string, op: string): void => {
     const original = owner[name];
     if (typeof original !== "function") return;
-    owner[name] = function observedRead(target, ...rest) {
+    owner[name] = function observedRead(this: unknown, target: unknown, ...rest: unknown[]) {
       record(op, target);
-      return original.call(this, target, ...rest);
+      return (original as (...args: unknown[]) => unknown).call(this, target, ...rest);
     };
   };
+  append(logPath, `${OBSERVER_ACTIVE_MARKER}\n`);
   for (const name of ["readFileSync", "readFile", "openSync", "open", "createReadStream", "readdirSync", "readdir"]) {
-    wrap(fs, name, "fs." + name);
+    wrap(fs as unknown as ObservedOwner, name, `fs.${name}`);
   }
   for (const name of ["readFile", "open", "readdir"]) {
-    wrap(fsp, name, "fs/promises." + name);
+    wrap(fsp as unknown as ObservedOwner, name, `fs/promises.${name}`);
   }
   syncBuiltinESMExports();
 }
-`;
 
-export function observePreloadArgs(): string[] {
-  return ["--import", `data:text/javascript,${encodeURIComponent(OBSERVE_PRELOAD_SOURCE)}`];
-}
-
-export function readObservedReads(logPath: string): ObservedRead[] {
+function readObserveLog(logPath: string): string[] {
   let raw: string;
   try {
     raw = fs.readFileSync(logPath, "utf8");
@@ -91,5 +102,26 @@ export function readObservedReads(logPath: string): ObservedRead[] {
     if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return [];
     throw error;
   }
-  return raw.split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as ObservedRead);
+  return raw.split("\n").filter((line) => line !== "");
+}
+
+/**
+ * Throws unless the observer reported itself active in `logPath`. Called by
+ * the harness once the proxy is listening, before any test can assert on
+ * reads: an observing test whose observer never loaded must fail, not pass.
+ */
+export function assertObserverActive(logPath: string): void {
+  if (readObserveLog(logPath)[0] !== OBSERVER_ACTIVE_MARKER) {
+    throw new Error(
+      `proxy read observer is not active (no "${OBSERVER_ACTIVE_MARKER}" line in ${logPath}); `
+        + "the proxy under test was not the observing test build. Rebuild it: rerun the proxy tests "
+        + "(the Vitest globalSetup compiles packages/proxy/src/server.test-entry.ts).",
+    );
+  }
+}
+
+export function readObservedReads(logPath: string): ObservedRead[] {
+  return readObserveLog(logPath)
+    .filter((line) => line !== OBSERVER_ACTIVE_MARKER)
+    .map((line) => JSON.parse(line) as ObservedRead);
 }

@@ -239,6 +239,19 @@ describe("domain diagnostics", () => {
     }]);
   });
 
+  test("a request body limit denial is its own diagnosis with no command: no host add, rule change, or reload", () => {
+    const logs = [
+      denialLine({ reason: "request-body-too-large", host: "uploads.example.com", method: "POST", path: "/upload" }),
+      denialLine({ reason: "request-body-too-large", host: "uploads.example.com", method: "PUT", path: "/blob", suppressed: 3 }),
+    ].join("\n");
+    expect(diagnoseBlockedHosts(logs, { hosts: ["uploads.example.com"], tokens: {} })).toEqual([{
+      host: "uploads.example.com",
+      status: "request-body",
+      reason: "request-body-too-large",
+      count: 4,
+    }]);
+  });
+
   test("shape events with unvalidatable methods never reach a suggested command", () => {
     const logs = [
       denialLine({ reason: "method-not-allowed", host: "api.github.com", method: "FET[31mCH" }),

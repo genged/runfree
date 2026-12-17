@@ -75,6 +75,11 @@ export async function waitForRunningSessionContainerProof(
     timer.unref();
   }));
   const startedAt = nowMs();
+  // Diagnostics for the timeout message: how often Docker answered "created".
+  let createdPolls = 0;
+  const notRunning = (cause: string) => new Error(
+    `foreground session container did not reach Docker running state within ${timeoutMs} ms (${createdPolls} inspection(s) saw it still created; ${cause})`,
+  );
 
   while (true) {
     const remainingMs = timeoutMs - (nowMs() - startedAt);
@@ -89,7 +94,13 @@ export async function waitForRunningSessionContainerProof(
         timeout: Math.max(1, Math.ceil(remainingMs)),
       })
     ));
-    if (result.status !== 0) throw new Error("Docker failed to inspect the foreground session container");
+    if (result.status !== 0) {
+      // An inspect cut short by the window's own end is the window running
+      // out, not a Docker failure: name it as the timeout it is.
+      if (result.timedOut) throw notRunning(`the last inspection was cut off by the window's end after ${Math.ceil(remainingMs)} ms`);
+      const detail = `exit ${result.status}${result.stderr.trim() ? `: ${result.stderr.trim().slice(0, 300)}` : ""}`;
+      throw new Error(`Docker failed to inspect the foreground session container (${detail})`);
+    }
     try {
       const proof = validateSessionContainerInspect(result.stdout, plan, { kind: "provisioning-running" });
       const afterInspect = currentSessionContainerForegroundCompletion(handle);
@@ -98,6 +109,7 @@ export async function waitForRunningSessionContainerProof(
       return proof;
     } catch (error) {
       if (!(error instanceof SessionContainerNotRunningYetError)) throw error;
+      createdPolls += 1;
     }
     const delayRemainingMs = timeoutMs - (nowMs() - startedAt);
     if (delayRemainingMs <= 0) break;
@@ -107,5 +119,5 @@ export async function waitForRunningSessionContainerProof(
     ]);
     if (outcome.kind === "completion") throw foregroundEnded(outcome.completion);
   }
-  throw new Error("foreground session container did not reach Docker running state before timeout");
+  throw notRunning("the window ended between inspections");
 }

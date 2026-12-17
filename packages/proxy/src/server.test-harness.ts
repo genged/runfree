@@ -27,8 +27,15 @@ import {
   type SessionFileV1,
 } from "@runfree/runtime-contracts/session-file";
 
-import { proxyServerEntryArgv } from "../../../tests/support/prebuilt-entry.ts";
-import { OBSERVE_LOG_ENV, observePreloadArgs, type ObservedRead, readObservedReads } from "./server-observe.test-harness.ts";
+import { proxyServerCommand, type ProxyServerCommand } from "../../../tests/support/prebuilt-entry.ts";
+import {
+  assertObserverActive,
+  OBSERVE_LOG_ENV,
+  type ObservedRead,
+  readObservedReads,
+  TEST_EXIT_WITH_STDIN_ENV,
+  TEST_UMASK_ENV,
+} from "./server-observe.test-harness.ts";
 
 const repoRoot = path.resolve(new URL("../../..", import.meta.url).pathname);
 
@@ -50,13 +57,11 @@ type ResourceOwner = {
 const perTestOwner: ResourceOwner = { children, servers, exitWithParent: false };
 let currentOwner: ResourceOwner = perTestOwner;
 
-// Preloaded into a shared family's proxy: its stdin is a pipe only this
-// process holds, so the pipe ends when this process exits or is killed, and
-// the proxy exits with it. A per-test proxy never outlives its test; a shared
-// one would otherwise outlive a worker that died before its `afterAll`.
-const EXIT_WITH_PARENT_PRELOAD = `data:text/javascript,${encodeURIComponent(
-  'process.stdin.on("end",()=>process.exit(0));process.stdin.on("error",()=>process.exit(0));process.stdin.resume();',
-)}`;
+// A shared family's proxy gets `TEST_EXIT_WITH_STDIN_ENV`: its stdin is a
+// pipe only this process holds, so the pipe ends when this process exits or
+// is killed, and the proxy exits with it (`server.test-entry.ts`). A per-test
+// proxy never outlives its test; a shared one would otherwise outlive a
+// worker that died before its `afterAll`.
 
 // Output of a proxy from one point on (`RunningProxy.mark`).
 export type ProxyOutputView = {
@@ -342,6 +347,9 @@ export async function startProxy(options: {
   sessionFile?: Partial<SessionFileV1>;
   stateDir?: string;
   umask?: number;
+  // The proxy command to spawn instead of the compiled test build. Only for
+  // the harness's own tests (a build without the observer).
+  serverCommand?: ProxyServerCommand;
 }): Promise<RunningProxy> {
   // Read before the first await: the owner is whoever called.
   const owner = currentOwner;
@@ -369,11 +377,9 @@ export async function startProxy(options: {
     }
   }
   let output = "";
-  const umaskArgs = options.umask === undefined ? [] : ["--import", `data:text/javascript,process.umask(${options.umask})`];
   const observeLogPath = options.observe === true ? path.join(stateDir, "observed-reads.jsonl") : undefined;
-  const observeArgs = observeLogPath === undefined ? [] : observePreloadArgs();
-  const exitWithParentArgs = owner.exitWithParent ? ["--import", EXIT_WITH_PARENT_PRELOAD] : [];
-  const child = childProcess.spawn(process.execPath, [...umaskArgs, ...observeArgs, ...exitWithParentArgs, ...proxyServerEntryArgv()], {
+  const serverCommand = options.serverCommand ?? proxyServerCommand();
+  const child = childProcess.spawn(serverCommand.command, [...serverCommand.args], {
     cwd: repoRoot,
     env: proxyServerEnv({
       PORT: "0",
@@ -388,6 +394,8 @@ export async function startProxy(options: {
       RUNFREE_APPROVALS_DECISIONS_DIR: fs.mkdtempSync(path.join(tmp, "proxy-approvals-decisions-")),
       ...options.extraEnv,
       ...(observeLogPath === undefined ? {} : { [OBSERVE_LOG_ENV]: observeLogPath }),
+      ...(options.umask === undefined ? {} : { [TEST_UMASK_ENV]: String(options.umask) }),
+      ...(owner.exitWithParent ? { [TEST_EXIT_WITH_STDIN_ENV]: "1" } : {}),
     }),
     stdio: [owner.exitWithParent ? "pipe" : "ignore", "pipe", "pipe"],
   });
@@ -446,6 +454,17 @@ export async function startProxy(options: {
   const port = Number(/proxy: listening on :(\d+)/.exec(output)?.[1]);
   if (!Number.isInteger(port) || port < 1) {
     throw new Error(`proxy did not report a usable listen port\n${output}`);
+  }
+  if (observeLogPath !== undefined) {
+    // No vacuous "no secret read" pass: a test that asked for the observer
+    // fails here, before it can assert on reads, when the observer is absent.
+    try {
+      assertObserverActive(observeLogPath);
+    } catch (error) {
+      await stopChild(child);
+      children.delete(child);
+      throw error;
+    }
   }
 
   return {

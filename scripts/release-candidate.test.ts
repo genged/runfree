@@ -145,3 +145,93 @@ describe("scripts/verify-release-candidate.sh", () => {
     expect(result.stderr).toContain("unknown release target: darwin-x64");
   });
 });
+
+// The cutover switch (spec D33) on: bin/runfree, and VM parts on linux-x64.
+// The tests above run with it off, today's layout, unchanged.
+describe("scripts/verify-release-candidate.sh with the cutover layout on (D33)", () => {
+  function buildOnArchive(options: { members?: string[]; target?: string; parts?: (dir: string) => void } = {}): void {
+    const target = options.target ?? TARGET;
+    const vm = target === "linux-x64";
+    const members = options.members ?? ["bin/runfree", "LICENSE", "NOTICE", ...(vm ? [`libexec/runfree/${VERSION}`] : [])];
+    fs.rmSync(buildDir, { recursive: true, force: true });
+    fs.mkdirSync(path.join(buildDir, "bin"), { recursive: true });
+    fs.writeFileSync(
+      path.join(buildDir, "bin/runfree"),
+      `#!/usr/bin/env bash\nif [ "\${1:-}" = "version" ]; then printf '%s\\n' "${VERSION}"; exit 0; fi\nexit 0\n`,
+    );
+    fs.chmodSync(path.join(buildDir, "bin/runfree"), 0o755);
+    fs.writeFileSync(path.join(buildDir, "LICENSE"), "MIT License\n");
+    fs.writeFileSync(path.join(buildDir, "NOTICE"), "Third-party notices\n");
+    if (vm) {
+      const parts = path.join(buildDir, "libexec/runfree", VERSION);
+      fs.mkdirSync(path.join(parts, "virtiofsd"), { recursive: true });
+      fs.writeFileSync(path.join(parts, "vmlinuz"), "kernel");
+      fs.writeFileSync(path.join(parts, "virtiofsd/virtiofsd"), "virtiofsd");
+      fs.writeFileSync(
+        path.join(parts, "SHA256SUMS"),
+        ["virtiofsd/virtiofsd", "vmlinuz"].map((n) => `${sha256(path.join(parts, n))}  ${n}\n`).join(""),
+      );
+      options.parts?.(parts);
+    }
+    const name = `runfree-${VERSION}-${target}.tar.gz`;
+    sh("tar", ["-C", buildDir, "-czf", path.join(artifactDir, name), ...members], repoRoot);
+    const archive = path.join(artifactDir, name);
+    fs.writeFileSync(`${archive}.sha256`, `${sha256(archive)}  ${name}\n`);
+  }
+
+  function runVerifyOn(target: string): childProcess.SpawnSyncReturns<string> {
+    return childProcess.spawnSync("bash", [path.join(repoRoot, "scripts", "verify-release-candidate.sh"), VERSION, target], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        RUNFREE_ARTIFACT_DIR: artifactDir,
+        RUNFREE_CANDIDATE_DIR: path.join(tmp, "candidate"),
+        RUNFREE_VM_RELEASE_LAYOUT: "1",
+      },
+    });
+  }
+
+  test("accepts a candidate and reports bin/runfree", () => {
+    buildOnArchive();
+
+    const result = runVerifyOn(TARGET);
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split("\n").at(-1)).toBe(path.join(tmp, "candidate", "bin/runfree"));
+  });
+
+  test("refuses a candidate in today's single-file layout", () => {
+    fs.rmSync(buildDir, { recursive: true, force: true });
+    buildArchive();
+    recordChecksum();
+
+    const result = runVerifyOn(TARGET);
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("is missing bin/runfree");
+  });
+
+  test("accepts a linux-x64 candidate whose VM parts match their SHA256SUMS", () => {
+    buildOnArchive({ target: "linux-x64" });
+
+    const result = runVerifyOn("linux-x64");
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(fs.existsSync(path.join(tmp, "candidate", "libexec/runfree", VERSION, "vmlinuz"))).toBe(true);
+  });
+
+  test.each([
+    ["without its parts folder", { members: ["bin/runfree", "LICENSE", "NOTICE"] }, /is missing libexec\/runfree\/0.5.0/],
+    ["with a changed part", { parts: (d: string) => fs.writeFileSync(path.join(d, "vmlinuz"), "kernel!") }, /VM part does not match SHA256SUMS: vmlinuz/],
+    ["with an unlisted part", { parts: (d: string) => fs.writeFileSync(path.join(d, "extra"), "x") }, /unlisted or duplicated/],
+    ["with a link among the parts", { parts: (d: string) => fs.symlinkSync("/etc/passwd", path.join(d, "passwd")) }, /link or special file/],
+  ])("refuses a linux-x64 candidate %s", (_label, options, message) => {
+    buildOnArchive({ target: "linux-x64", ...options });
+
+    const result = runVerifyOn("linux-x64");
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(message);
+  });
+});

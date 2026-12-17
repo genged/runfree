@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Embedded in the binary (__TEXT,__info_plist) by build.sh: App Sandbox
+       names the helper's container after this identifier. Same reverse-DNS
+       family as the CLI's code-signing identifier (dev.runfree.cli). -->
+  <key>CFBundleIdentifier</key>
+  <string>dev.runfree.vz</string>
+  <key>CFBundleName</key>
+  <string>rf-vz</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+</dict>
+</plist>

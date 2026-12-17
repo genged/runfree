@@ -1036,7 +1036,9 @@ describe("proxy server entrypoint: OAuth mediation", () => {
     const tokens = JSON.parse(login.body) as { access_token: string };
     expect(tokens.access_token).toMatch(/^runfree_oauth_access_/);
     expect(login.body).not.toContain("real-access-token-1");
-    expect(proxy.output()).toContain("proxy: oauth protocol-read name=mcp:claude-linear kind=token");
+    // The proxy logs before it answers, but its stdout reaches this process on
+    // a pipe of its own, independently of the response: wait for the line.
+    await proxy.waitForOutput("proxy: oauth protocol-read name=mcp:claude-linear kind=token");
     expect(proxy.output()).not.toContain("secret-authorization-code");
 
     // A pinned agent client metadata URL as the client_id is a read too.
@@ -1053,7 +1055,6 @@ describe("proxy server entrypoint: OAuth mediation", () => {
     expect(unlisted.headers["x-runfree-blocked"]).toBe("write-approval-required");
     expect(unlisted.body).toContain("client metadata URL as its client_id that\nRunfree does not recognize");
     expect(unlisted.body).not.toContain("evil.example");
-    expect(proxy.output()).not.toContain("evil.example");
 
     for (const [label, response] of [
       ["another grant", await post("/oauth/token", "grant_type=client_credentials&client_id=x")],
@@ -1084,6 +1085,9 @@ describe("proxy server entrypoint: OAuth mediation", () => {
     expect(overBudget.statusCode).toBe(403);
     expect(overBudget.headers["x-runfree-blocked"]).toMatch(/^write-approval/);
     expect(upstream.requests).toHaveLength(forwarded + 28);
-    expect(proxy.output()).toContain("proxy: oauth protocol-read budget exhausted name=mcp:claude-linear");
+    await proxy.waitForOutput("proxy: oauth protocol-read budget exhausted name=mcp:claude-linear");
+    // Everything logged before that line has arrived too: the unlisted client
+    // metadata URL was never echoed.
+    expect(proxy.output()).not.toContain("evil.example");
   }, 30_000);
 });

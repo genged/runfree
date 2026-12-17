@@ -1,5 +1,5 @@
-// `doctor` typed intent + proxy log diagnosis (split from options.ts). Shared
-// docker/proxy machinery lives in admin-core.ts.
+// `doctor` typed intent + proxy log diagnosis (split from options.ts). The
+// proxy log read goes through the runtime backend (runtime/backend.ts).
 
 import {
   countBlockedHostDiagnoses,
@@ -15,35 +15,19 @@ import { projectInfo, resolveAgentCommand } from "../config.ts";
 import { remedy } from "../remedies.ts";
 import { RUNFREE_RUNTIME_TARGETS } from "../runtime/mount-target-policy.ts";
 import { combinedServiceRegistry } from "../user-services.ts";
+import { runtimeBackend, runtimeBackendName } from "../runtime/backend.ts";
+import { vmHostPrerequisiteReport } from "../vm/host-support.ts";
 import {
-  adminDockerClient,
-  composeProject,
   currentAdminState,
   die,
-  dockerAvailable,
   type DoctorInput,
   loadPolicy,
-  proxyContainerId,
 } from "./admin-core.ts";
 
 function parseTailOption(value: string | undefined): number {
   if (value === undefined) return 300;
   if (!/^[1-9][0-9]{0,4}$/.test(value)) die("--tail must be a positive integer");
   return Number(value);
-}
-
-function readRecentProxyLogs(tail: number): { ok: true; logs: string } | { ok: false; message: string } {
-  if (!dockerAvailable()) return { ok: false, message: "docker unavailable" };
-  const project = composeProject();
-  if (!project) return { ok: false, message: "no agent compose project found; try 'runfree up' first" };
-  const id = proxyContainerId(project);
-  if (!id) return { ok: false, message: "no proxy container found; try 'runfree up' first" };
-
-  const logs = adminDockerClient().logs(id, { tail });
-  if (logs.status !== 0) {
-    return { ok: false, message: logs.stderr.trim() || "failed to read proxy logs" };
-  }
-  return { ok: true, logs: `${logs.stdout}${logs.stderr}` };
 }
 
 function claudeInboxGrantWarning(): string | undefined {
@@ -64,7 +48,12 @@ export function doctorIntent(input: DoctorInput): void {
   const policy = loadPolicy();
   const inboxGrantWarning = claudeInboxGrantWarning();
   if (inboxGrantWarning && !postFailure) console.log(inboxGrantWarning);
-  const logs = readRecentProxyLogs(tail);
+  // Developer builds only (RUNFREE_BACKEND=vm, spec VM-AST-1): the host
+  // prerequisites first, so a missing one shows before any runtime read.
+  if (!postFailure && runtimeBackendName() === "vm") {
+    for (const line of vmHostPrerequisiteReport()) console.log(line);
+  }
+  const logs = runtimeBackend().logs({ kind: "tail", tail });
 
   if (!logs.ok) {
     if (!postFailure) {
@@ -110,6 +99,9 @@ export function doctorIntent(input: DoctorInput): void {
       console.log(`  ${remedy.mcpEnable("<agent>", "<server>")}`);
       console.log(`  or remove the server and its OAuth hosts: ${remedy.mcpRevoke("<agent>", "<server>")}`);
       console.log(`inspect: ${diagnostic.command}`);
+    } else if (diagnostic.status === "request-body") {
+      console.log(`${host}: a request body over the proxy's per-request limit was refused with a 413 (${requests})`);
+      console.log("the host is allowed and no policy change raises the limit; the agent must send a smaller body (split the upload)");
     } else if (diagnostic.status === "request-shape") {
       const method = diagnostic.method ? ` method ${sanitizeForTerminal(diagnostic.method)}` : "";
       console.log(`${host} blocked by request rules (${sanitizeForTerminal(diagnostic.reason ?? "request-shape")}${method}, ${requests})`);

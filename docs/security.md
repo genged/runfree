@@ -201,9 +201,12 @@ Limits:
   to audited hosts.
 - Proxy environment variables only route cooperative clients. The firewall
   and the network topology are the enforcement.
+- A request body is at most 64 MiB. A larger one gets a 413 before
+  credential injection, DNS lookup and upstream connect, on every backend;
+  the agent has to split the upload. No policy setting raises the limit.
 
 The rules are in [Network rules](security-rules.md#network) (`NET-1` to
-`NET-9`). The commands are in [cli.md](cli.md#network-policy).
+`NET-10`). The commands are in [cli.md](cli.md#network-policy).
 
 ### Policy
 

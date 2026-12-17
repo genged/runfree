@@ -28,7 +28,7 @@ import {
   sourceRemoveIntent,
   sourceShowIntent,
 } from "../../admin/options.ts";
-import { activateApprovedControlsAfterMutation } from "../../control/activation.ts";
+import { runtimeBackend } from "../../runtime/backend.ts";
 import { activationReportLine } from "../../control/activation-report.ts";
 import {
   desiredCredentialFromFields,
@@ -233,7 +233,7 @@ export const credentialCommand: CommandModule = {
         console.log("effective policy: unchanged (--no-reload)");
         return;
       }
-      const activation = await activateApprovedControlsAfterMutation(runtime, nodeRuntimeIO);
+      const activation = await runtimeBackend().setPolicy(runtime, nodeRuntimeIO);
       console.log(activationReportLine(activation));
     };
 

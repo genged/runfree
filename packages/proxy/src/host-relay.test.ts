@@ -315,6 +315,146 @@ describe("host relay listeners (C4)", () => {
   });
 });
 
+/** A host service whose connections run `respond`, and the relay's upstream sockets to it. */
+async function hostService(respond: (socket: net.Socket) => void): Promise<number> {
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("error", () => {});
+    socket.on("close", () => sockets.delete(socket));
+    respond(socket);
+  });
+  await new Promise<void>((resolve) => server.listen({ host: "127.0.0.1", port: 0 }, resolve));
+  cleanups.push(() => new Promise<void>((resolve) => {
+    for (const socket of sockets) socket.destroy();
+    server.close(() => resolve());
+  }));
+  return (server.address() as net.AddressInfo).port;
+}
+
+/**
+ * A harness whose accepted sockets (the relay's side toward the proxy) are
+ * filled until bytes queue in them before the splice starts, so the host
+ * service's bytes queue behind them: a proxy that has fallen behind.
+ */
+function fallenBehindHarness(upstreamPort: number, drainIdleMs?: number) {
+  const upstreams: net.Socket[] = [];
+  let filler = 0;
+  const h = harness({ gateway: "127.0.0.1", allowedSource: "127.0.0.1" }, upstreamPort, {
+    listen: (host, port, onConnection) => listenExactly(host, port, (socket) => {
+      const part = Buffer.alloc(1024, 120);
+      while (socket.writableLength === 0) {
+        socket.write(part);
+        filler += part.length;
+      }
+      onConnection(socket);
+    }),
+    connectUpstream: () => {
+      const socket = net.connect({ host: "127.0.0.1", port: upstreamPort });
+      upstreams.push(socket);
+      cleanups.push(() => {
+        socket.destroy();
+      });
+      return socket;
+    },
+    ...(drainIdleMs === undefined ? {} : { drainIdleMs }),
+  });
+  return { ...h, upstreams, filler: () => filler };
+}
+
+describe("host relay close: the proxy gets every byte the host service sent (F1)", () => {
+  test("a host service that sends N bytes and closes delivers exactly N bytes to a proxy that has fallen behind", async () => {
+    const total = 4096 + 13;
+    const upstreamPort = await hostService((socket) => socket.end(Buffer.alloc(total, 5)));
+    const h = fallenBehindHarness(upstreamPort);
+    const [port] = await reconcileOnFreshPorts(h, 1) as [number];
+    const proxy = net.connect({ host: "127.0.0.1", port });
+    proxy.on("error", () => {});
+    proxy.pause();
+    cleanups.push(() => {
+      proxy.destroy();
+    });
+    await vi.waitFor(() => expect(h.upstreams[0]?.closed).toBe(true), { timeout: 5_000 });
+    const countedWhileDraining = h.relay.connections(port);
+    let received = 0;
+    proxy.on("data", (chunk: Buffer) => {
+      received += chunk.length;
+    });
+    const closed = new Promise((resolve) => proxy.once("close", resolve));
+    proxy.resume();
+    await closed;
+    expect(received - h.filler(), "bytes of the host service's reply that reached the proxy").toBe(total);
+    // The host service's side was gone; the pair still counted until the proxy's side closed.
+    expect(countedWhileDraining).toBe(1);
+    await vi.waitFor(() => expect(h.relay.connections(port)).toBe(0));
+  }, 30_000);
+
+  test("after the host service closes, a proxy side that stops reading is destroyed once it makes no progress for the idle bound", async () => {
+    const upstreamPort = await hostService((socket) => {
+      const chunk = Buffer.alloc(1024 * 1024, 1);
+      const pump = () => {
+        while (socket.write(chunk)) { /* fill */ }
+      };
+      pump();
+      socket.on("drain", pump);
+    });
+    const h = fallenBehindHarness(upstreamPort, 200);
+    const [port] = await reconcileOnFreshPorts(h, 1) as [number];
+    const proxy = net.connect({ host: "127.0.0.1", port });
+    proxy.on("error", () => {});
+    proxy.pause();
+    cleanups.push(() => {
+      proxy.destroy();
+    });
+    await vi.waitFor(() => expect(h.upstreams[0]).toBeDefined(), { timeout: 5_000 });
+    const upstream = h.upstreams[0] as net.Socket;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // A clean close of the host service's side while bytes are still queued.
+    upstream.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Still draining: the pair counts toward the per-port limit.
+    expect(h.relay.connections(port)).toBe(1);
+    await vi.waitFor(() => expect(h.relay.connections(port)).toBe(0), { timeout: 2_000 });
+  }, 30_000);
+
+  test("an upstream error still tears the pair down at once", async () => {
+    const upstreamPort = await hostService((socket) => {
+      socket.write("partial");
+      setTimeout(() => socket.resetAndDestroy(), 20);
+    });
+    const h = fallenBehindHarness(upstreamPort, 60_000);
+    const [port] = await reconcileOnFreshPorts(h, 1) as [number];
+    const proxy = net.connect({ host: "127.0.0.1", port });
+    proxy.on("error", () => {});
+    proxy.pause();
+    cleanups.push(() => {
+      proxy.destroy();
+    });
+    await vi.waitFor(() => expect(h.upstreams[0]?.closed).toBe(true), { timeout: 5_000 });
+    await vi.waitFor(() => expect(h.relay.connections(port)).toBe(0), { timeout: 1_000 });
+  });
+
+  test("the proxy ending its side still closes the host service side and frees the pair", async () => {
+    let serviceClosed = false;
+    const upstreamPort = await hostService((socket) => {
+      socket.once("close", () => {
+        serviceClosed = true;
+      });
+    });
+    const h = fallenBehindHarness(upstreamPort, 60_000);
+    const [port] = await reconcileOnFreshPorts(h, 1) as [number];
+    const proxy = net.connect({ host: "127.0.0.1", port });
+    proxy.on("error", () => {});
+    proxy.resume();
+    await vi.waitFor(() => expect(h.upstreams[0]?.readyState).toBe("open"), { timeout: 5_000 });
+    // A proxy cut reaches the relay as a FIN, not a reset.
+    proxy.end();
+    await vi.waitFor(() => expect(h.upstreams[0]?.destroyed).toBe(true), { timeout: 1_000 });
+    await vi.waitFor(() => expect(serviceClosed).toBe(true), { timeout: 1_000 });
+    await vi.waitFor(() => expect(h.relay.connections(port)).toBe(0), { timeout: 1_000 });
+  });
+});
+
 const TCP_HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
 const TCP6_HEADER = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
 const tcpRow = (local: string, state = "0A"): string =>

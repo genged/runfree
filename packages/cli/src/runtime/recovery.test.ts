@@ -398,7 +398,8 @@ describe("bounded offline recovery inventory", () => {
     } finally {
       clock.mockRestore();
     }
-  }, 30_000);
+    // 16k links take 7 s alone on APFS and over 30 s beside the whole unit suite.
+  }, 120_000);
 
   test("bounds a directory scan by wall-clock deadline, independent of the name budget", () => {
     // Tells the two F4 budgets apart: this flood is far too small to ever hit
@@ -1243,6 +1244,30 @@ describe("per-session lifecycle registry classification", () => {
     for (const item of items) classifyRecoveryItemLive(item, context, io, live);
 
     expect(inspects).toBe(1);
+  });
+
+  test("VM process tables (plan WP6.5, D3): the exact pid and start time live in an agent VM makes the item active; another conversation stays interrupted", () => {
+    claudeEvidence();
+    const io = { capture: () => { throw new Error("no Docker probe on the VM path"); } } as unknown as RuntimeIO;
+    const base = { activeSessions: [], sessionContainers: { records: [], unreadable: false } };
+    expect(classifyRecoveryItemLive(firstItem(), runtimeContext(), io, { ...base, vmProcesses: [new Map([[1, "1"]]), new Map([[4242, "98765"]])] }).state).toBe("active");
+    // Same pid, another start time (a different process): not this conversation.
+    expect(classifyRecoveryItemLive(firstItem(), runtimeContext(), io, { ...base, vmProcesses: [new Map([[4242, "11111"]])] }).state).toBe("interrupted");
+  });
+
+  test("VM resume target (D3): the conversation live in an agent VM is refused before any claim; another conversation resumes exactly; an uninspected VM refuses, naming it", async () => {
+    claudeEvidence();
+    const { vmResumeTarget } = await import("../vm/vm-session-backend.ts");
+    const io = { capture: () => { throw new Error("no Docker probe on the VM path"); } } as unknown as RuntimeIO;
+    const row = { command: "Claude: claude", containerTty: "pts/0", name: "claude 10:00", sessionId: "rf-20261125-abc123", processCount: 1 };
+    const view = (processes: Map<number, string>[], failures: { sessionId: string; reason: string }[] = []) => async () => ({ rows: [row], processes, failures });
+    const claims = () => fs.existsSync(path.join(stateDir, "sessions", "recovery-claims")) ? fs.readdirSync(path.join(stateDir, "sessions", "recovery-claims")) : [];
+    await expect(vmResumeTarget(runtimeContext(), io, firstItem(), view([new Map([[4242, "98765"]])]))).rejects.toThrow(/is still active/);
+    expect(claims()).toEqual([]);
+    const other = await vmResumeTarget(runtimeContext(), io, firstItem(), view([new Map([[4242, "11111"]])]));
+    expect(other.target).toEqual({ kind: "resume", agent: "claude", conversationId: CLAUDE_SESSION });
+    await expect(vmResumeTarget(runtimeContext(), io, firstItem(), view([], [{ sessionId: "rf-20261125-abc123", reason: "the exec stream closed" }])))
+      .rejects.toThrow(/agent VM session rf-20261125-abc123 \(the exec stream closed\) could not be inspected/);
   });
 
   test("a codex session container is never a Claude probe candidate", () => {
@@ -2730,15 +2755,16 @@ describe("agent-writable evidence swapped for a FIFO", () => {
       });
     }) as typeof fs.lstatSync);
     // Backstop so a regression fails this test instead of hanging the worker:
-    // a writer opening the FIFO after 3 s releases a blocked reader.
-    const unblocker = spawn("sh", ["-c", 'sleep 3; exec 3>"$1"', "sh", fifoPath], { stdio: "ignore" });
+    // a writer opening the FIFO after 20 s releases a blocked reader, past the
+    // bound below and inside the test's timeout.
+    const unblocker = spawn("sh", ["-c", 'sleep 20; exec 3>"$1"', "sh", fifoPath], { stdio: "ignore" });
 
     try {
       const startedAt = Date.now();
       const inventory = scanRecoveryInventory({ env });
       const elapsedMs = Date.now() - startedAt;
 
-      expect(elapsedMs).toBeLessThan(1_000);
+      expect(elapsedMs).toBeLessThan(10_000);
       expect(inventory.items).toEqual([]);
       expect(inventory.invalidFiles).toBe(1);
     } finally {
@@ -3016,11 +3042,19 @@ describe("Claude saved conversations (claude-transcripts.ts)", () => {
     fs.rmSync(transcriptPath(CLAUDE_SESSION));
     const made = spawnSync("mkfifo", [transcriptPath(CLAUDE_SESSION)]);
     if (made.error || made.status !== 0) ctx.skip();
+    // Backstop so a regression fails this test instead of hanging the worker:
+    // opening the FIFO after 20 s releases a blocked open, past the bound below
+    // and inside the test's timeout.
+    const unblocker = spawn("sh", ["-c", 'sleep 20; exec 3<>"$1"', "sh", transcriptPath(CLAUDE_SESSION)], { stdio: "ignore" });
 
-    const startedAt = Date.now();
-    const item = firstItem();
-    expect(Date.now() - startedAt).toBeLessThan(1_000);
-    expect(item.resumeBlockedReason).toBeDefined();
+    try {
+      const startedAt = Date.now();
+      const item = firstItem();
+      expect(Date.now() - startedAt).toBeLessThan(10_000);
+      expect(item.resumeBlockedReason).toBeDefined();
+    } finally {
+      unblocker.kill("SIGKILL");
+    }
   });
 
   test("a symlinked projects folder makes the scan incomplete, so nothing is hidden and no title is read", () => {

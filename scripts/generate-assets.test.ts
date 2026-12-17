@@ -145,7 +145,7 @@ describe("runtime input ownership", () => {
     );
     for (const [source, destination] of [
       ["packages/agent-runtime/agent/agent-tools/package-lock.json", "agent/agent-tools/package-lock.json"],
-      ["packages/proxy/package-lock.json", "proxy/package-lock.json"],
+      ["packages/proxy/bun.lock", "proxy/bun.lock"],
     ]) {
       const destinationPath = path.join(temporaryRuntimeRoot, destination);
       fs.mkdirSync(path.dirname(destinationPath), { recursive: true });

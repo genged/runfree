@@ -8,6 +8,7 @@ import { runCommandApp } from "./commands/app.ts";
 import { createCommandContext } from "./commands/context.ts";
 import { printHelpTopic } from "./commands/help-topics.ts";
 import { CliError, die, renderUnexpectedError, UNEXPECTED_ERROR_RENDER_LIMITS } from "./errors.ts";
+import { selectRuntimeBackend } from "./runtime/backend.ts";
 import { createRuntimeTimings } from "./runtime/timings.ts";
 import { installSignalExit } from "./signal-exit.ts";
 import { flushWarnings, runfreeError } from "./warnings.ts";
@@ -87,6 +88,9 @@ export async function runCli(argv: string[], env: NodeJS.ProcessEnv = process.en
     return 0;
   }
 
+  // The runtime backend comes from the host env only, and an unknown
+  // RUNFREE_BACKEND refuses here, before any command touches host state.
+  selectRuntimeBackend(env);
   const context = createCommandContext({ projectRoot, invocationCwd, commandName: command ?? "", env });
   // Every command is typed: the `$0 [agent]` default resolves runtime/agent
   // intents itself and never delegates, so the legacy passthrough is gone. The

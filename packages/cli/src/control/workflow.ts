@@ -76,7 +76,7 @@ import {
   type EffectivePolicyGeneration,
   compiledPolicyBase,
 } from "./effective.ts";
-import { activeLifecycleSessions } from "../runtime/sessions.ts";
+import { projectHasLiveSessions } from "../runtime/live-sessions.ts";
 import { remedy } from "../remedies.ts";
 
 type QuiescedCandidate<T> = {
@@ -634,12 +634,12 @@ async function keepSelectedPolicyGeneration(context: RuntimeContext, io: Runtime
   if (selectedDigest(selection, "runtime-isolation") !== runtimeIsolationControlSubject(context.project.config).digest) {
     throw unapproved(["runtime-isolation"]);
   }
-  if (activeLifecycleSessions(context).length === 0) {
+  if (!(await projectHasLiveSessions(context))) {
     let candidate: DesiredPolicyCandidate | undefined;
     try {
       candidate = await captureQuiescedDesiredPolicyCandidate(context, io);
     } catch (error) {
-      if (!(error instanceof LivePerSessionAgentsError && activeLifecycleSessions(context).length > 0)) throw error;
+      if (!(error instanceof LivePerSessionAgentsError && await projectHasLiveSessions(context))) throw error;
     }
     if (candidate) {
       const drift = [
@@ -687,7 +687,7 @@ export async function prepareEffectiveControlsForStartup(
   // Reuse the exact selected host-owned generation instead. This path performs
   // no preparation or publication, so starting another session cannot activate
   // desired drift or a different approved snapshot.
-  if (activeLifecycleSessions(context).length > 0) return joinActiveSessionGeneration(context);
+  if (await projectHasLiveSessions(context)) return joinActiveSessionGeneration(context);
 
   let candidate: DesiredPolicyCandidate;
   try {
@@ -700,7 +700,7 @@ export async function prepareEffectiveControlsForStartup(
     // capture reads or writes anything, so joining here is the same decision
     // as the check above. Every other refusal still fails, and the re-check
     // must still see a live session.
-    if (error instanceof LivePerSessionAgentsError && activeLifecycleSessions(context).length > 0) {
+    if (error instanceof LivePerSessionAgentsError && await projectHasLiveSessions(context)) {
       return joinActiveSessionGeneration(context);
     }
     throw error;

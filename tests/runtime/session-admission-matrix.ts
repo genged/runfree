@@ -237,16 +237,15 @@ export function parseSessionAdmissionMatrixArgs(
   });
 }
 
-function exactOutput(value: string, label: string, allowEmpty = false): string {
+function exactOutput(value: string, label: string): string {
   const trimmed = value.trim();
-  if (!trimmed && allowEmpty) return "";
   if (!trimmed || trimmed.length > 512 || /[\u0000-\u001f\u007f-\u009f]/u.test(trimmed)) {
     throw new Error(`Docker returned invalid ${label}`);
   }
   return trimmed;
 }
 
-function captureDockerValue(io: RuntimeIO, args: readonly string[], label: string, allowEmpty = false): string {
+function captureDockerValue(io: RuntimeIO, args: readonly string[], label: string): string {
   const result = io.capture("docker", [...args], {
     encoding: "utf8",
     maxBuffer: CAPTURE_MAX_BYTES,
@@ -255,7 +254,7 @@ function captureDockerValue(io: RuntimeIO, args: readonly string[], label: strin
     const detail = result.stderr.trim().slice(0, 512) || `exit ${result.status}`;
     throw new Error(`could not inspect Docker ${label}: ${detail}`);
   }
-  return exactOutput(result.stdout, label, allowEmpty);
+  return exactOutput(result.stdout, label);
 }
 
 /**
@@ -271,24 +270,50 @@ function captureDockerValue(io: RuntimeIO, args: readonly string[], label: strin
 function classifySessionAdmissionMatrixBackend(
   platformName: string,
   operatingSystem: string,
+  componentNames: readonly string[] | undefined,
 ): SessionAdmissionMatrixBackend | undefined {
   const platform = platformName.toLowerCase();
   const os = operatingSystem.toLowerCase();
   if (platform.includes("docker desktop") || os.includes("docker desktop")) return "docker-desktop";
-  if (platform === "" || platform.includes("docker engine")) return "docker-engine";
+  if (platform.includes("docker engine")) return "docker-engine";
+  // Distribution builds of the Moby engine (Ubuntu's docker.io) leave the
+  // platform name unset; their server still names its first component exactly
+  // "Engine". Only that pair counts, so Podman ("Podman Engine") and any named
+  // platform stay unclassified.
+  if (platform === "" && componentNames?.[0] === "Engine") return "docker-engine";
   return undefined;
+}
+
+/** `{{.Server.Platform.Name}}` may be empty (distribution engine builds); everything else must be exact. */
+function capturePlatformName(io: RuntimeIO): string {
+  const result = io.capture("docker", ["version", "--format", "{{.Server.Platform.Name}}"], {
+    encoding: "utf8",
+    maxBuffer: CAPTURE_MAX_BYTES,
+  });
+  if (result.status !== 0) {
+    const detail = result.stderr.trim().slice(0, 512) || `exit ${result.status}`;
+    throw new Error(`could not inspect Docker platform name: ${detail}`);
+  }
+  return result.stdout.trim() === "" ? "" : exactOutput(result.stdout, "platform name");
 }
 
 export function inspectSessionAdmissionMatrixBackend(
   expected: SessionAdmissionMatrixBackend,
   io: RuntimeIO,
 ): SessionAdmissionMatrixBackendDetails {
-  const platformName = captureDockerValue(io, ["version", "--format", "{{.Server.Platform.Name}}"], "platform name", true);
+  const platformName = capturePlatformName(io);
   const operatingSystem = captureDockerValue(io, ["info", "--format", "{{.OperatingSystem}}"], "operating system");
-  const detected = classifySessionAdmissionMatrixBackend(platformName, operatingSystem);
+  const componentNames = platformName === ""
+    ? captureDockerValue(
+      io,
+      ["version", "--format", "{{range .Server.Components}}{{.Name}},{{end}}"],
+      "server components",
+    ).split(",").filter((name) => name !== "")
+    : undefined;
+  const detected = classifySessionAdmissionMatrixBackend(platformName, operatingSystem, componentNames);
   if (detected !== expected) {
     throw new Error(
-      `expected ${expected}, detected ${detected ?? "unclassified"}: ${platformName} / ${operatingSystem}`,
+      `expected ${expected}, detected ${detected ?? "unclassified"}: ${platformName || "(no platform name)"} / ${operatingSystem}`,
     );
   }
   return Object.freeze({

@@ -3,8 +3,9 @@ import path from "node:path";
 
 import { validateDesiredNetworkPolicy } from "@runfree/runtime-contracts/desired-network-policy";
 
+import { claudeJsonPath, ensureClaudeJson } from "./claude-json.ts";
 import { die } from "./errors.ts";
-import { runfreeConfigRoot, runfreeStateRoot } from "./paths.ts";
+import { assertOutsideRunfreeRoots, runfreeConfigRoot, runfreeStateRoot } from "./paths.ts";
 import { projectHash } from "./project-identity.ts";
 import {
   ensureSafeProjectDir,
@@ -20,6 +21,7 @@ import {
 import { builtinAgent, defaultBuiltinAgentCommands } from "./agents.ts";
 import type { DependencyOverlayMode } from "./runtime/dependency-overlays.ts";
 import { isRecord } from "./strict-primitives.ts";
+import { warn } from "./warnings.ts";
 
 export const RUNFREE_CONFIG_VERSION = 4;
 
@@ -443,7 +445,7 @@ export function projectInfo(projectRoot: string, env: NodeJS.ProcessEnv = proces
     paths: {
       runfreeDir,
       agentEnvPath: projectRunfreePath(projectRoot, "agentEnv"),
-      claudeConfigPath: path.join(stateDir, "claude.json"),
+      claudeConfigPath: claudeJsonPath(stateDir),
       claudeMcpConfigPath: path.join(mountsDir, "claude-mcp.json"),
       claudeDir,
       codexDir,
@@ -487,6 +489,8 @@ export function ensureProject(
   templatesDir: string,
   env: NodeJS.ProcessEnv = process.env,
 ): ProjectInfo {
+  // Before any write: the project is the agent's share (canonical, through links).
+  assertOutsideRunfreeRoots("the project", projectRoot, env);
   const project = projectInfo(projectRoot, env);
   fs.mkdirSync(projectRoot, { recursive: true, mode: 0o755 });
   ensureSafeProjectDir(projectRoot, project.paths.runfreeDir, 0o700);
@@ -497,9 +501,7 @@ export function ensureProject(
   fs.mkdirSync(project.paths.codexDir, { recursive: true, mode: 0o700 });
   assertHostOwnedPathOutsideProject(projectRoot, project.paths.tokenConfigPath, "token source config path");
   fs.mkdirSync(path.dirname(project.paths.tokenConfigPath), { recursive: true, mode: 0o700 });
-  if (!fs.existsSync(project.paths.claudeConfigPath)) {
-    fs.writeFileSync(project.paths.claudeConfigPath, "{}\n", { mode: 0o600 });
-  }
+  ensureClaudeJson(project.paths.stateDir, warn);
   ensureRunfreeLocalGitignore(project);
 
   if (!fs.existsSync(project.paths.configPath)) {

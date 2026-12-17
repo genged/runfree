@@ -26,7 +26,7 @@ import {
   type DesiredHostScope,
   type HostRuleOwnerLabel,
 } from "../../control/local-host-mutation.ts";
-import { activateApprovedControlsAfterMutation } from "../../control/activation.ts";
+import { runtimeBackend } from "../../runtime/backend.ts";
 import { activationReportLine } from "../../control/activation-report.ts";
 import { nodeRuntimeIO } from "../../runtime.ts";
 import type { RunfreeCommandContext } from "../context.ts";
@@ -169,7 +169,7 @@ export const hostCommand: CommandModule = {
         console.log("effective policy: unchanged (--no-reload)");
         return;
       }
-      const activation = await activateApprovedControlsAfterMutation(runtime, nodeRuntimeIO);
+      const activation = await runtimeBackend().setPolicy(runtime, nodeRuntimeIO);
       console.log(activationReportLine(activation));
     };
     const showRules = async (scope: DesiredHostScope, host: string, service: string | undefined): Promise<void> => {

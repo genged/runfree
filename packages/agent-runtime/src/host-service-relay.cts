@@ -20,13 +20,19 @@
 // reachable on `agent_internal`, and each session is its own container with its
 // own network namespace, so loopback is per-session). Each inbound connection
 // opens `CONNECT <name>.runfree.internal:<port> HTTP/1.1` to the request proxy
-// at `PROXY_IP:PROXY_PORT` (the fixed proxy port, like `session-ready-probe`'s)
-// and, once the proxy answers `200`, pipes bytes in both directions. Any other
-// status, or a response that never completes, closes both sockets before any
-// byte crosses. The relay carries no credential or authority of its own (SR12):
-// clients inside the sandbox point at `127.0.0.1:<port>`, never at the
-// `.runfree.internal` name, and the proxy alone decides whether the pair is
-// approved.
+// at `PROXY_IP:<proxy port>` and, once the proxy answers `200`, pipes bytes in
+// both directions. Any other status, or a response that never completes,
+// closes both sockets before any byte crosses. The relay carries no credential
+// or authority of its own (SR12): clients inside the sandbox point at
+// `127.0.0.1:<port>`, never at the `.runfree.internal` name, and the proxy
+// alone decides whether the pair is approved.
+//
+// The proxy port is `PROXY_PORT` (8080, the Docker backend's fixed proxy
+// port) unless `RUNFREE_HOST_SERVICE_RELAY_PROXY_PORT` names another, read
+// the same way `session-ready-probe` reads its port env. The VM backend sets
+// it to the in-guest proxy shim's 61080, so the agent keeps 8080 for its own
+// servers (VM runtime spec D11, VM-AG-9); the Docker session template never
+// renders it.
 //
 // `RUNFREE_HOST_SERVICES` is the host-owned env list the session template
 // renders (`name:port` pairs, sorted by name — `formatHostServicesEnv`). This
@@ -53,6 +59,7 @@ import fs from "node:fs";
 import net from "node:net";
 
 export const PROXY_PORT = 8080;
+export const PROXY_PORT_ENV = "RUNFREE_HOST_SERVICE_RELAY_PROXY_PORT";
 export const RELAY_LOG_PATH = "/tmp/runfree-host-service-relay.log";
 const RESERVED_SUFFIX = "runfree.internal";
 const PROXY_HEAD_LIMIT_BYTES = 8_192;
@@ -62,6 +69,12 @@ const PROXY_HEAD_LIMIT_BYTES = 8_192;
 // `packages/proxy/src/server.ts`), so a dial the proxy itself is still
 // waiting on is never torn down first here.
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
+// After the proxy closes an established tunnel, how long the client may go
+// without write progress before it is destroyed (the proxy's own host-service
+// tunnel uses the same bound).
+export const DRAIN_IDLE_MS = 5_000;
+// The longest a drained client waits for its own end before it is destroyed.
+export const DRAIN_LINGER_MAX_MS = 30_000;
 // Signals a terminal in cooked mode can deliver to this process's whole
 // foreground process group (Ctrl-C, Ctrl-\, Ctrl-Z) and the controlling
 // terminal going away. Node resets the SIG_IGN disposition `sh` sets on a
@@ -107,6 +120,78 @@ export function parseRelayServices(value: string): Array<{ name: string; port: n
 export type RelayConnect = (options: Readonly<{ host: string; port: number; family: 4 }>) => net.Socket;
 
 const STATUS_LINE_RE = /^HTTP\/1\.[01] (\d{3})(?: |$)/;
+
+/**
+ * Lingering close of `socket` after the proxy closed an established tunnel
+ * cleanly (the proxy's `host-service-tunnel.ts` has the same helper). It is
+ * ended, so the bytes still queued for it go out, and what the client still
+ * sends is read and dropped (nothing would forward it). Once the end is
+ * written it waits for the client's own end, then destroys it. Destroying a
+ * socket with unread bytes sends a reset, and a reset can make the client
+ * drop the tail it has not read yet. Bounded: destroyed after `idleMs`
+ * without progress (the queued byte count not going down while draining, no
+ * byte from the client while lingering), and `lingerMaxMs` after the end is
+ * written.
+ */
+function endThenDestroy(socket: net.Socket, idleMs: number, lingerMaxMs = DRAIN_LINGER_MAX_MS): void {
+  if (socket.destroyed) return;
+  let idle: NodeJS.Timeout | undefined;
+  let cap: NodeJS.Timeout | undefined;
+  const destroy = (): void => {
+    socket.destroy();
+  };
+  const arm = (fn: () => void): NodeJS.Timeout => {
+    const timer = setTimeout(fn, idleMs);
+    timer.unref();
+    return timer;
+  };
+  let lingering = false;
+  socket.unpipe();
+  socket.on("data", () => {
+    if (!lingering) return;
+    clearTimeout(idle);
+    idle = arm(destroy);
+  });
+  // A client that half-closes while our tail is still queued gets the tail
+  // first: `linger` sees the end once the tail is written.
+  socket.once("end", () => {
+    if (lingering) destroy();
+  });
+  socket.once("close", () => {
+    clearTimeout(idle);
+    clearTimeout(cap);
+  });
+  socket.resume();
+  const linger = (): void => {
+    if (socket.destroyed) return;
+    lingering = true;
+    clearTimeout(idle);
+    if (socket.readableEnded) {
+      destroy();
+      return;
+    }
+    idle = arm(destroy);
+    cap = setTimeout(destroy, lingerMaxMs);
+    cap.unref();
+  };
+  socket.end();
+  if (socket.writableFinished) {
+    linger();
+    return;
+  }
+  let queued = socket.writableLength;
+  const check = (): void => {
+    if (socket.destroyed || lingering) return;
+    if (socket.writableLength >= queued) {
+      destroy();
+      return;
+    }
+    queued = socket.writableLength;
+    idle = arm(check);
+  };
+  idle = arm(check);
+  socket.once("finish", linger);
+}
 
 /**
  * One accepted client: opens its own `CONNECT` to the proxy, forwards the
@@ -180,7 +265,16 @@ function relayConnection(
     log(`${service.name}: connected`);
   });
   upstream.on("error", () => teardown(established ? undefined : "upstream connect error"));
-  upstream.once("close", () => teardown());
+  upstream.once("close", () => {
+    // A clean close of an established tunnel may leave piped bytes queued
+    // for the client: end it and let them go out (bounded). Anything else
+    // (an error, a refusal, the deadline) has already torn both down.
+    if (!established || torn) {
+      teardown();
+      return;
+    }
+    endThenDestroy(clientSocket, DRAIN_IDLE_MS);
+  });
 }
 
 export type StartRelayOptions = Readonly<{
@@ -256,6 +350,13 @@ function appendLogLine(line: string): void {
   }
 }
 
+/** The proxy port from `PROXY_PORT_ENV`: unset or empty → `PROXY_PORT`; anything but a plain 1..65535 → undefined. */
+export function parseProxyPort(value: string | undefined): number | undefined {
+  if (value === undefined || value === "") return PROXY_PORT;
+  if (!/^[1-9][0-9]{0,4}$/.test(value) || Number(value) > 65_535) return undefined;
+  return Number(value);
+}
+
 /** See `TERMINAL_SIGNALS_TO_IGNORE`. */
 function installTerminalSignalGuards(): void {
   for (const signal of TERMINAL_SIGNALS_TO_IGNORE) {
@@ -280,6 +381,12 @@ async function main(): Promise<void> {
     process.exit(0);
   }
 
+  const proxyPort = parseProxyPort(process.env[PROXY_PORT_ENV]);
+  if (proxyPort === undefined) {
+    process.stderr.write(`host-service-relay: ${PROXY_PORT_ENV} must be a TCP port\n`);
+    process.exit(0);
+  }
+
   const raw = process.env.RUNFREE_HOST_SERVICES;
   if (typeof raw !== "string" || raw === "") {
     // The entry only starts this binary when `RUNFREE_HOST_SERVICES` is set
@@ -299,7 +406,7 @@ async function main(): Promise<void> {
   const result = await startRelay({
     services,
     proxyHost,
-    proxyPort: PROXY_PORT,
+    proxyPort,
     log: appendLogLine,
   });
 

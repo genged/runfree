@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { createAsyncDockerClient, createDockerClient, labelRunFlags, type DockerCaptureMethods, type DockerIo } from "./docker-client.ts";
+import { createAsyncDockerClient, createDockerClient, dockerExportCommand, labelRunFlags, type DockerCaptureMethods, type DockerIo } from "./docker-client.ts";
 import type { CaptureResult } from "./types.ts";
 
 type Call = { mode: "capture" | "run"; command: string; args: string[]; options: unknown };
@@ -49,6 +49,8 @@ describe("docker client argv", () => {
       ["run", "--rm", "-i", "--network", "n", "--cap-drop", "ALL", "img@sha256:1", "true"]],
     ["run keeps label order", (c) => c.runContainer([["--rm"], ["--label", "a=b"], ["--network", "n"]], "img", ["true"]),
       ["run", "--rm", "--label", "a=b", "--network", "n", "img", "true"]],
+    ["create never starts", (c) => c.createContainer([["--network", "none"], ["--label", "a=b"], ["--entrypoint", "/x"]], "sha256:1"),
+      ["container", "create", "--network", "none", "--label", "a=b", "--entrypoint", "/x", "sha256:1"]],
     ["rm", (c) => c.removeContainers([ID], { force: true }), ["container", "rm", "--force", ID]],
     ["stop", (c) => c.stopContainers([ID, "b"], 5), ["container", "stop", "--time", "5", ID, "b"]],
     ["start", (c) => c.startContainer(ID), ["container", "start", ID]],
@@ -98,6 +100,7 @@ describe("async docker client", () => {
     ["logs", (c) => c.logs(ID, { tail: 3, since: "s" })],
     ["exec", (c) => c.exec(ID, ["cat", "/x"], { interactive: true, user: "0:0", env: ["A=1"] }, { input: "in", killSignal: "SIGKILL" })],
     ["runContainer", (c) => c.runContainer([["--rm"], ["-p", "127.0.0.1:1:2"], ["--label", "a=b"]], "img", ["true"])],
+    ["createContainer", (c) => c.createContainer([["--label", "a=b"]], "img")],
     ["removeContainers", (c) => c.removeContainers([ID], { force: true })],
     ["stopContainers", (c) => c.stopContainers([ID], 2)],
     ["startContainer", (c) => c.startContainer(ID)],
@@ -188,5 +191,11 @@ describe("labelRunFlags", () => {
   test("rejects a wrong flag token later in the stream, without dropping or reordering the valid pair before it", () => {
     expect(() => labelRunFlags(["--label", "a=b", "--env", "c=d"]))
       .toThrow('malformed --label argv at index 2: expected ["--label", value], got ["--env","c=d"]');
+  });
+});
+
+describe("streamed export", () => {
+  test("docker container export ID, and nothing else", () => {
+    expect(dockerExportCommand(ID)).toEqual({ command: "docker", args: ["container", "export", ID] });
   });
 });

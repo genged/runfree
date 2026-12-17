@@ -622,7 +622,9 @@ test("a peer that trickles bytes cannot hold a callback host probe past the setu
     const result = await probeMcpCallbackPathWithRetries(port, "challenge", started + 300);
     const elapsed = performance.now() - started;
     expect(result.status).toBe(1);
-    expect(elapsed).toBeLessThan(2_000);
+    // A hang guard: the trickle defeats an idle timeout, so without the
+    // deadline the probe holds for ever (or 20 tries of 500 ms at least).
+    expect(elapsed).toBeLessThan(10_000);
   } finally {
     for (const socket of sockets) socket.destroy();
     await new Promise<void>((resolve) => server.close(() => resolve()));

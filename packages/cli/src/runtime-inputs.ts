@@ -12,6 +12,8 @@ export const RUNTIME_INPUT_BUILD_ARGUMENTS = [
   { name: "RUNFREE_AGENT_BASE_IMAGE", owner: "agent-image", lockPaths: ["images.agentBase.ref"] },
   { name: "RUNFREE_UV_IMAGE", owner: "agent-image", lockPaths: ["images.uv.ref"] },
   { name: "RUNFREE_PROXY_BASE_IMAGE", owner: "proxy-image", lockPaths: ["images.proxyBase.ref"] },
+  // The proxy Dockerfile's build stage: compiles the one proxy binary (D25).
+  { name: "RUNFREE_BUN_IMAGE", owner: "proxy-image", lockPaths: ["images.bun.ref"] },
   { name: "RUNFREE_APT_SOURCE_UBUNTU_URL", owner: "shared", lockPaths: ["apt.sources.ubuntu.url"] },
   { name: "RUNFREE_APT_SOURCE_UBUNTU_SUITES", owner: "shared", lockPaths: ["apt.sources.ubuntu.suites"] },
   { name: "RUNFREE_APT_SOURCE_UBUNTU_COMPONENTS", owner: "shared", lockPaths: ["apt.sources.ubuntu.components"] },
@@ -54,7 +56,7 @@ export const RUNTIME_INPUT_BUILD_ARGUMENTS = [
   { name: "RUNFREE_APT_PACKAGE_BASH", owner: "proxy-image", lockPaths: ["apt.packages.bash"] },
   { name: "RUNFREE_APT_PACKAGE_UTIL_LINUX", owner: "proxy-image", lockPaths: ["apt.packages.util-linux"] },
   { name: "RUNFREE_APT_PACKAGE_NODEJS", owner: "shared", lockPaths: ["apt.packages.nodejs"] },
-  { name: "RUNFREE_APT_PACKAGE_NPM", owner: "shared", lockPaths: ["apt.packages.npm"] },
+  { name: "RUNFREE_APT_PACKAGE_NPM", owner: "agent-image", lockPaths: ["apt.packages.npm"] },
   { name: "RUNFREE_GH_VERSION", owner: "agent-image", lockPaths: ["releaseArtifacts.githubCli.version"] },
   {
     name: "RUNFREE_GH_LINUX_AMD64_DEB_URL",
@@ -120,8 +122,8 @@ export const RUNTIME_INPUT_FILE_REFERENCES = [
     owner: "agent-image",
   },
   {
-    lockPath: "npm.proxyPackageLock",
-    runtimeAssetPath: "proxy/package-lock.json",
+    lockPath: "npm.proxyBunLock",
+    runtimeAssetPath: "proxy/bun.lock",
     owner: "proxy-image",
   },
 ] as const satisfies readonly {
@@ -150,6 +152,9 @@ const REQUIRED_APT_PACKAGES = [
 ] as const;
 
 const IMAGE_REF_PATTERN = /@sha256:[a-f0-9]{64}$/;
+// The Bun project's own image (spec D15, plan D-8), tagged with an exact
+// version. The tag's version equals `.bun-version` (scripts/test-workflow.test.ts).
+const BUN_IMAGE_REF_PATTERN = /^oven\/bun:\d+\.\d+\.\d+-slim@sha256:[a-f0-9]{64}$/;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const SHA512_PATTERN = /^[a-f0-9]{128}$/;
 const AGY_VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
@@ -199,6 +204,14 @@ function requiredImageRef(value: unknown, label: string): string {
   const ref = requiredString(value, label);
   if (!IMAGE_REF_PATTERN.test(ref)) {
     die(`runtime input ${label} must include @sha256:`);
+  }
+  return ref;
+}
+
+function requiredBunImageRef(value: unknown, label: string): string {
+  const ref = requiredImageRef(value, label);
+  if (!BUN_IMAGE_REF_PATTERN.test(ref)) {
+    die(`runtime input ${label} must be oven/bun:<version>-slim@sha256:<digest>`);
   }
   return ref;
 }
@@ -370,15 +383,17 @@ function assertPnpmLockedPackage(runtimeRoot: string, relativePath: string, pnpm
 }
 
 export function runtimeInputBuildEnvironment(runtimeRoot: string): NodeJS.ProcessEnv {
-  const lock = requireOnlyFields(readLock(runtimeRoot), "root", ["schemaVersion", "images", "apt", "releaseArtifacts", "npm"]);
+  // `vm`: the VM parts inputs, read only by the parts build (scripts/vm-parts.ts).
+  const lock = requireOnlyFields(readLock(runtimeRoot), "root", ["schemaVersion", "images", "apt", "releaseArtifacts", "npm", "vm"]);
   if (lock.schemaVersion !== 1) {
     die("runtime input lock missing schemaVersion 1");
   }
 
-  const images = requireOnlyFields(lock.images, "images", ["agentBase", "uv", "proxyBase"]);
+  const images = requireOnlyFields(lock.images, "images", ["agentBase", "uv", "proxyBase", "bun"]);
   const agentBase = requireOnlyFields(images.agentBase, "images.agentBase", ["ref"]);
   const uv = requireOnlyFields(images.uv, "images.uv", ["ref"]);
   const proxyBase = requireOnlyFields(images.proxyBase, "images.proxyBase", ["ref"]);
+  const bunImage = requireOnlyFields(images.bun, "images.bun", ["ref"]);
 
   const apt = requireOnlyFields(lock.apt, "apt", ["family", "sources", "packages"]);
   if (apt.family !== "ubuntu") {
@@ -421,7 +436,7 @@ export function runtimeInputBuildEnvironment(runtimeRoot: string): NodeJS.Proces
     "releaseArtifacts.antigravityCli.linuxArm64Tarball",
     ["url", "sha512"],
   );
-  const npm = requireOnlyFields(lock.npm, "npm", ["agentToolsPackageLock", "proxyPackageLock", "pnpmVersion"]);
+  const npm = requireOnlyFields(lock.npm, "npm", ["agentToolsPackageLock", "proxyBunLock", "pnpmVersion"]);
   const pnpmVersion = requiredString(npm.pnpmVersion, "npm.pnpmVersion");
   if (!PNPM_VERSION_PATTERN.test(pnpmVersion)) {
     die("runtime input npm.pnpmVersion must be an exact pnpm version");
@@ -432,6 +447,7 @@ export function runtimeInputBuildEnvironment(runtimeRoot: string): NodeJS.Proces
     RUNFREE_AGENT_BASE_IMAGE: requiredImageRef(agentBase.ref, "images.agentBase.ref"),
     RUNFREE_UV_IMAGE: requiredImageRef(uv.ref, "images.uv.ref"),
     RUNFREE_PROXY_BASE_IMAGE: requiredImageRef(proxyBase.ref, "images.proxyBase.ref"),
+    RUNFREE_BUN_IMAGE: requiredBunImageRef(bunImage.ref, "images.bun.ref"),
     RUNFREE_APT_SOURCE_UBUNTU_URL: requiredAptSourceUrl(ubuntuSource.url, "apt.sources.ubuntu.url", "archive.ubuntu.com"),
     RUNFREE_APT_SOURCE_UBUNTU_SUITES: requiredStringList(
       ubuntuSource.suites,
@@ -517,8 +533,8 @@ export function runtimeInputBuildEnvironment(runtimeRoot: string): NodeJS.Proces
   );
   assertPackageLock(
     runtimeRoot,
-    npm.proxyPackageLock,
-    "npm.proxyPackageLock",
+    npm.proxyBunLock,
+    "npm.proxyBunLock",
     RUNTIME_INPUT_FILE_REFERENCES[1].runtimeAssetPath,
   );
   assertPnpmLockedPackage(runtimeRoot, agentToolsPackageLock, pnpmVersion);

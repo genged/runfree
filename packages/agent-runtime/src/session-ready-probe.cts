@@ -277,9 +277,9 @@ async function main(): Promise<number> {
     process.stderr.write(`session-ready-probe: PROXY_IP must be an IPv4 literal, got: ${host === undefined ? "<unset>" : host}\n`);
     return EXIT_USAGE;
   }
-  // Test seam only: unit tests cannot bind the fixed proxy port. The session
-  // environment is host-pinned and never renders this name, so a session
-  // always probes the proxy port.
+  // Unit tests cannot bind the fixed proxy port. The Docker session template
+  // never renders this name, so a Docker session always probes 8080; the VM
+  // backend renders 61080, its in-guest proxy shim (VM runtime spec VM-AG-9).
   const port = parsePort(process.env.RUNFREE_SESSION_READY_PROBE_PORT);
   if (port === undefined) {
     process.stderr.write("session-ready-probe: RUNFREE_SESSION_READY_PROBE_PORT must be a TCP port\n");

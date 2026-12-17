@@ -1,6 +1,7 @@
 import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { currentRunfreeSelfInvocation, resolveRunfreeSelfInvocation, type RunfreeSelfInvocation } from "./self-invocation.ts";
 import { assertSessionDisruptionAuthorized } from "./runtime/session-disruption.ts";
 import { captureAsync } from "./runtime/async-capture.ts";
 
@@ -16,7 +17,6 @@ import { createAdminState } from "./admin/context.ts";
 import { prepareRuntimeTokenSources, clearPreparedRuntimeTokenSources, admitPreparedRuntimeTokenSources } from "./admin/admin-core.ts";
 import { credentialSyncIntent, prepareEffectiveRuntimeIntent, runAdminAction, unattendedCredentialCheckIntent } from "./admin/options.ts";
 import { planDesiredServiceEnable } from "./admin/service-policy.ts";
-import { activateApprovedControlsAfterMutation } from "./control/activation.ts";
 import { activationReportLine } from "./control/activation-report.ts";
 import { compileDesiredPolicies } from "./control/compiler.ts";
 import { readActiveEffectiveControl } from "./control/effective.ts";
@@ -59,13 +59,13 @@ import { createDockerClient } from "./runtime/docker-client.ts";
 import { printHostGitStatusLine } from "./runtime/git-layout.ts";
 import { clearStoppedControlPlaneSelection } from "./runtime/stopped-selection.ts";
 import {
-  activeLifecycleSessions,
   activeOrStartingAgentSessions,
   printSessions,
   describeLifecycleLockBlocker,
   tryAcquireProjectLifecycleLockWithRetry,
 } from "./runtime/sessions.ts";
 import { readProxySessionFiles, type ProxySessionFile } from "./runtime/session-reconcile.ts";
+import { projectHasLiveSessions } from "./runtime/live-sessions.ts";
 import {
   assertRecoveryClaimOwnerIdentity,
   classifyRecoveryItemLive,
@@ -183,18 +183,6 @@ type TokenAutoRefreshHandle = {
   stop: () => void;
 };
 
-type RunfreeSelfInvocation = {
-  args: string[];
-  command: string;
-};
-
-type RunfreeSelfInvocationInput = {
-  argv: readonly string[];
-  execArgv: readonly string[];
-  execPath: string;
-  existsSync: (filePath: string) => boolean;
-  sameExistingFile: (left: string, right: string) => boolean;
-};
 
 type TokenAutoRefreshSpawnPlan = {
   args: string[];
@@ -209,40 +197,11 @@ type TokenAutoRefreshSpawnPlan = {
   lifetimeFd: number;
 };
 
-function sameExistingFile(left: string, right: string): boolean {
-  try {
-    return fs.realpathSync(left) === fs.realpathSync(right);
-  } catch {
-    return false;
-  }
-}
-
-function isBunVirtualEntrypoint(filePath: string): boolean {
-  return filePath === "/$bunfs/root/runfree" || filePath.startsWith("/$bunfs/");
-}
-
-export function resolveRunfreeSelfInvocation(input: RunfreeSelfInvocationInput): RunfreeSelfInvocation {
-  const scriptPath = input.argv[1];
-  if (
-    scriptPath
-    && !isBunVirtualEntrypoint(scriptPath)
-    && input.existsSync(scriptPath)
-    && !input.sameExistingFile(scriptPath, input.execPath)
-  ) {
-    return { command: input.execPath, args: [...input.execArgv, scriptPath] };
-  }
-  return { command: input.execPath, args: [] };
-}
-
 function runfreeSelfInvocation(): RunfreeSelfInvocation {
-  return resolveRunfreeSelfInvocation({
-    argv: process.argv,
-    execArgv: process.execArgv,
-    execPath: process.execPath,
-    existsSync: fs.existsSync,
-    sameExistingFile,
-  });
+  return currentRunfreeSelfInvocation();
 }
+
+export { resolveRunfreeSelfInvocation };
 
 export function buildTokenAutoRefreshSpawnPlan(input: {
   base: RunfreeSelfInvocation;
@@ -398,7 +357,7 @@ function startTokenAutoRefreshProcess(
   };
 }
 
-async function withTokenAutoRefresh(
+export async function withTokenAutoRefresh(
   context: RuntimeContext,
   io: RuntimeIO,
   credentials: Readonly<{
@@ -530,9 +489,10 @@ async function operationalServiceIds(context: RuntimeContext, io: RuntimeIO): Pr
 // inside this launch's own. The change is reported as waiting instead, and the
 // launch goes on with the selected effective policy generation.
 async function activateLaunchServiceBesideLiveSessions(context: RuntimeContext, io: RuntimeIO): Promise<number> {
-  if (activeLifecycleSessions(context).length === 0) return 0;
+  if (!(await projectHasLiveSessions(context))) return 0;
   try {
-    console.log(activationReportLine(await activateApprovedControlsAfterMutation(context, io, { proxyFromAnotherBuild: "wait" })));
+    const { runtimeBackend } = await import("./runtime/backend.ts");
+    console.log(activationReportLine(await runtimeBackend().setPolicy(context, io, { proxyFromAnotherBuild: "wait" })));
     return 0;
   } catch (error) {
     console.error(`could not apply the enabled service beside the live session: ${error instanceof Error ? error.message : String(error)}`);
@@ -680,11 +640,24 @@ async function reviewAgentOperationalServices(
   return { changed: true, status: 0 };
 }
 
+/**
+ * The runtime half of an interactive agent launch, after the host-side
+ * reviews: Docker's `startRuntime` and admission by default; the VM backend
+ * passes its own (vm/vm-session-backend.ts).
+ */
+export type AgentRuntimeLaunch = (
+  context: RuntimeContext,
+  io: RuntimeIO,
+  agentName: string,
+  options: Readonly<{ quiet?: boolean; useApprovedPolicy?: boolean; verbose?: boolean }>,
+) => Promise<number>;
+
 async function runConfiguredAgent(
   context: RuntimeContext,
   io: RuntimeIO,
   agentName: string,
   options: { quiet?: boolean; useApprovedPolicy?: boolean; verbose?: boolean } = {},
+  launch: AgentRuntimeLaunch = launchConfiguredAgentOnDocker,
 ): Promise<number> {
   // First, before any review, any approval read, and any Docker command: a
   // name that cannot be launched at all is refused here rather than after
@@ -707,6 +680,15 @@ async function runConfiguredAgent(
     ...(agentName === "claude" || agentName === "codex" ? { agent: agentName } : {}),
     verbose: options.verbose === true,
   });
+  return launch(context, io, agentName, options);
+}
+
+async function launchConfiguredAgentOnDocker(
+  context: RuntimeContext,
+  io: RuntimeIO,
+  agentName: string,
+  options: Readonly<{ quiet?: boolean; useApprovedPolicy?: boolean; verbose?: boolean }>,
+): Promise<number> {
   const runtime = await startRuntime(context, io, false, {
     useApprovedPolicy: options.useApprovedPolicy,
     verbose: options.verbose,
@@ -788,6 +770,34 @@ export type HeadlessRuntimeResult<T> =
  * A review or startup that refuses returns `refused` with its status, and the
  * launch hook is never called. Anything thrown before the launch propagates.
  */
+/**
+ * The host-side reviews of a headless run, before any runtime work: the
+ * launchable-agent check, the approval gate, the provider and service
+ * reviews (on the run's non-interactive IO, so a review that would ask
+ * refuses). Returns the refusal's status, or undefined to go on. Shared by
+ * both backends.
+ */
+export async function reviewHeadlessAgentLaunch(
+  context: RuntimeContext,
+  io: RuntimeIO,
+  agentName: string,
+  options: Readonly<{ verbose?: boolean }>,
+): Promise<number | undefined> {
+  assertBuiltinLaunchAgent(agentName);
+  await requireUsableApprovalSelection(context, io);
+  const providerReview = agentName === "pi"
+    ? await reviewPiProvider(context, io, false)
+    : { changed: false, status: 0 };
+  if (providerReview.status !== 0) return providerReview.status;
+  const serviceEnsure = await reviewAgentOperationalServices(context, io, agentName, false);
+  if (serviceEnsure.status !== 0) return serviceEnsure.status;
+  setMcpLogContext({
+    ...(agentName === "claude" || agentName === "codex" ? { agent: agentName } : {}),
+    verbose: options.verbose === true,
+  });
+  return undefined;
+}
+
 export async function runHeadlessAgentRuntime<T>(
   context: RuntimeContext,
   io: RuntimeIO,
@@ -795,18 +805,8 @@ export async function runHeadlessAgentRuntime<T>(
   options: Readonly<{ verbose?: boolean }>,
   hooks: HeadlessRuntimeHooks<T>,
 ): Promise<HeadlessRuntimeResult<T>> {
-  assertBuiltinLaunchAgent(agentName);
-  await requireUsableApprovalSelection(context, io);
-  const providerReview = agentName === "pi"
-    ? await reviewPiProvider(context, io, false)
-    : { changed: false, status: 0 };
-  if (providerReview.status !== 0) return { kind: "refused", status: providerReview.status };
-  const serviceEnsure = await reviewAgentOperationalServices(context, io, agentName, false);
-  if (serviceEnsure.status !== 0) return { kind: "refused", status: serviceEnsure.status };
-  setMcpLogContext({
-    ...(agentName === "claude" || agentName === "codex" ? { agent: agentName } : {}),
-    verbose: options.verbose === true,
-  });
+  const reviewed = await reviewHeadlessAgentLaunch(context, io, agentName, options);
+  if (reviewed !== undefined) return { kind: "refused", status: reviewed };
   const runtime = await startRuntime(context, io, false, {
     verbose: options.verbose,
     launch: true,
@@ -849,16 +849,17 @@ export async function runAgentCommand(
   io: RuntimeIO,
   agent: string | undefined,
   options: { quiet: boolean; useApprovedPolicy?: boolean; verbose: boolean },
+  launch?: AgentRuntimeLaunch,
 ): Promise<number> {
   // An omitted/empty name and the literal `default` both run the configured
   // default agent. `config.agents.default` is a name pointer (a string), so it is
   // never itself a runnable agent — the legacy runtime had an explicit
   // `case "default"` for the same reason; preserve that alias.
   if (agent === undefined || agent === "" || agent === "default") {
-    return runConfiguredAgent(context, io, resolveDefaultAgentName(context.project.config), options);
+    return runConfiguredAgent(context, io, resolveDefaultAgentName(context.project.config), options, launch);
   }
   if (resolveAgentCommand(context.project.config, agent)) {
-    return runConfiguredAgent(context, io, agent, options);
+    return runConfiguredAgent(context, io, agent, options, launch);
   }
   return die(`unknown command: ${agent} (try 'runfree help')`);
 }
@@ -971,6 +972,15 @@ export function resolveRuntimeAdminEnvironment(
   return { env, activeEffective };
 }
 
+/**
+ * Whether this in-process admin call waits out a busy control lock: only the
+ * source-truth sync a session launch or `runfree up` asked to wait. Every other
+ * intent, and every other start's sync, keeps failing fast.
+ */
+export function runtimeAdminWaitsForControlLock(intent: RuntimeAdminIntent): boolean {
+  return intent.kind === "token-sync" && intent.mode === undefined && intent.controlLockWait === true;
+}
+
 function createNodeRuntimeIO(): RuntimeIO {
   let tokenResolutionReceipts: TokenResolutionReceipt[] = [];
   return {
@@ -996,6 +1006,7 @@ function createNodeRuntimeIO(): RuntimeIO {
         env,
         runtimeContext: context,
         validatedRuntime: context.validatedRuntime,
+        controlLockWait: runtimeAdminWaitsForControlLock(intent),
       });
       // The in-process runtime admin only issues a fixed set of internal intents.
       // Dispatch them to the typed enforcement within the admin state, preserving
@@ -1295,6 +1306,16 @@ export function sessionsRuntime(context: RuntimeContext, io: RuntimeIO): number 
     console.log("resume with: runfree resume");
   }
   return 0;
+}
+
+/** The launch approval gate (`requireUsableApprovalSelection`), for a backend's own launch path. */
+export async function requireLaunchApprovalSelection(context: RuntimeContext, io: RuntimeIO): Promise<void> {
+  await requireUsableApprovalSelection(context, io);
+}
+
+/** The built-in agent's operational-service review before a launch; its status (0 to go on). */
+export async function reviewAgentServicesForLaunch(context: RuntimeContext, io: RuntimeIO, agentName: string, quiet: boolean): Promise<number> {
+  return (await reviewAgentOperationalServices(context, io, agentName, quiet)).status;
 }
 
 export async function resumeRecoveryRuntime(

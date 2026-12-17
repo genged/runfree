@@ -1,0 +1,11 @@
+[package]
+name = "rfconfine"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Runs one Runfree host helper confined on Linux (namespaces, pivot_root, Landlock, seccomp)."
+
+[dependencies]
+# rust-lang/libc: raw system call numbers and types only.
+libc = "=0.2.191"

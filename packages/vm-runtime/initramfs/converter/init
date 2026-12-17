@@ -1,0 +1,65 @@
+#!/bin/busybox sh
+# Runfree converter initramfs (VM runtime spec VM-IC-1, VM-IC-2, SEC-10, D6,
+# D23).
+#
+# A throwaway VM with no network device and no file share: its only disk is
+# the empty ext4 the host made (/dev/vda; on macOS a sparse file this init
+# formats, below). The host streams the project
+# image's `docker export` tar over exec into Runfree's busybox
+# `tar -x -p -f - -C /out`, then syncs and unmounts over exec. The host
+# never parses the tar or the filesystem it becomes.
+#
+# The kernel is locked like the agent VM's before anything is mounted, and
+# the first `[init]` line of the console is the lock result (VM-AG-4 rule).
+# After the lock the root is made read-only (a bind remount), so a hostile
+# tar entry that escapes /out (a link followed by a write through it) cannot
+# replace the converter's own tools. /out is mounted nosuid,nodev: a device
+# node or setuid file in the image is stored, never usable here.
+#
+# `rftest=breaklock` on the kernel command line makes one lock step fail
+# (a fail-only test hook, review S10).
+B=/bin/busybox
+
+lockfail() {
+  echo "[init] LOCK-FAILED $1"
+  stop
+}
+bootfail() {
+  echo "[init] BOOT-FAILED $1"
+  stop
+}
+stop() {
+  # Let the line reach the console before the reset (see agent init).
+  $B sleep 1
+  echo b > /proc/sysrq-trigger
+  $B reboot -f
+  while :; do $B sleep 60; done
+}
+
+$B mkdir -p /proc /sys /dev /out
+$B mount -t proc proc /proc || lockfail proc
+$B mount -t sysfs sys /sys || lockfail sys
+$B mount -t devtmpfs dev /dev || lockfail dev
+$B mount -t securityfs securityfs /sys/kernel/security || lockfail securityfs
+if $B grep -q 'rftest=breaklock' /proc/cmdline; then
+  $B insmod /mods/missing.ko || lockfail "insmod missing"
+fi
+echo 1 > /proc/sys/kernel/modules_disabled
+$B grep -qx 1 /proc/sys/kernel/modules_disabled || lockfail modules_disabled
+echo 1 > /proc/sys/kernel/kexec_load_disabled
+$B grep -qx 1 /proc/sys/kernel/kexec_load_disabled || lockfail kexec_load_disabled
+$B grep -q '\[confidentiality\]' /sys/kernel/security/lockdown || lockfail lockdown
+echo "[init] LOCKED"
+
+# macOS (plan phase M): the host has no mkfs.ext4, so it hands over a
+# sparse empty file and `rf.format=1`; the guest formats it with the same
+# options the Linux host's mkfs.ext4 uses (image-convert.ts), before any
+# image byte arrives. Only the darwin-arm64 initramfs ships /sbin/mke2fs, so
+# the argument fails closed on linux-x64.
+case " $($B cat /proc/cmdline) " in
+  *" rf.format=1 "*) /sbin/mke2fs -q -F -t ext4 -E root_owner=0:0 /dev/vda || bootfail "format output disk" ;;
+esac
+
+$B mount -t ext4 -o rw,nosuid,nodev,noexec /dev/vda /out || bootfail "mount output disk"
+$B mount -o remount,bind,ro / || bootfail "read-only root"
+exec /rf/vsockbridge converter

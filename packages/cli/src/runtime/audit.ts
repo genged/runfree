@@ -26,7 +26,7 @@ export const AUDIT_MAX_DURATION_MS = 8 * 60 * 60 * 1000;
 // Compose service. Never derived from project content.
 const AUDIT_MARKER_PATH = "/run/runfree-proxy-audit/active.json";
 const AUDIT_EVENT_PREFIX = "proxy-audit: ";
-const AUDIT_REPORT_LOG_TAIL = 5_000;
+export const AUDIT_REPORT_LOG_TAIL = 5_000;
 const LOG_READ_TIMEOUT_MS = 5_000;
 
 // Runs inside the proxy container as root: stamps enabledAt from the proxy
@@ -416,7 +416,12 @@ function auditReport(json: boolean, context: RuntimeContext, io: RuntimeIO): num
     runfreeLog(`could not read proxy logs: ${logs.stderr.trim() || "docker logs failed"}`);
     return 1;
   }
-  const report = aggregateAuditReport(`${logs.stdout}\n${logs.stderr}`);
+  return printAuditReport(`${logs.stdout}\n${logs.stderr}`, json, context);
+}
+
+/** `runfree audit report` from proxy log text (the VM backend reads its event log). */
+export function printAuditReport(logs: string, json: boolean, context: RuntimeContext): number {
+  const report = aggregateAuditReport(logs);
   if (json) {
     console.log(JSON.stringify(report, null, 2));
     return 0;

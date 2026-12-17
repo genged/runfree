@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
   agentRuntimeImageTag,
@@ -63,6 +63,7 @@ import {
   cleanupRunfreeImages,
   imageCleanupInputsDigest,
   ensureRuntimeMaterialized,
+  ensureVmSessionAgentImage,
   existingActiveRuntimePlan,
   selectPreparedSessionAgent,
   selectEffectiveRuntimePlan,
@@ -128,8 +129,8 @@ function writeRuntimeAssets(runtimeRoot: string): void {
     path.join(runtimeRoot, "agent", "agent-tools", "package-lock.json"),
   );
   fs.copyFileSync(
-    path.join(sourceRoot, "packages", "proxy", "package-lock.json"),
-    path.join(runtimeRoot, "proxy", "package-lock.json"),
+    path.join(sourceRoot, "packages", "proxy", "bun.lock"),
+    path.join(runtimeRoot, "proxy", "bun.lock"),
   );
 }
 
@@ -1631,6 +1632,34 @@ test("cleanup without a durable effective control plane never reads the proxy's 
   expect(removed).toEqual([[staleId]]);
 });
 
+describe("ensureVmSessionAgentImage (VM backend, D34)", () => {
+  test("embedded image: built when missing, no proxy image, the exact ID returned", () => {
+    const plan = defaultPlan();
+    const builds: string[][] = [];
+    const docker = new RuntimeImageDocker(builds);
+    const image = ensureVmSessionAgentImage(plan, { io: { run: () => 0 } as never, force: false, docker: docker as never });
+    expect(image).toMatchObject({ ref: agentRuntimeImageTag(), id: `sha256:${"a".repeat(64)}`, kind: "embedded" });
+    expect(builds.flat().join(" ")).not.toContain(PROXY_RUNTIME_IMAGE_ROLE);
+    // No Compose materialization or session-agent selection on this backend.
+    expect(readDesiredSessionAgentV2(plan.paths.stateDir)).toBeUndefined();
+  });
+
+  test("an approved cached project image is reused; `rebuild` (force) builds it again (docs/cli.md: run `runfree rebuild` after changing such a file)", () => {
+    const plan = narrowProjectPlan();
+    const builds: string[][] = [];
+    const docker = new RuntimeImageDocker(builds);
+    const cached = docker.seedProject(plan);
+    approveNarrowImage(plan);
+    const io = { confirm: () => { throw new Error("an approved cached project image must not prompt"); } } as never;
+    expect(ensureVmSessionAgentImage(plan, { io, force: false, docker: docker as never }).id).toBe(cached);
+    expect(builds).toEqual([]);
+    const rebuilt = ensureVmSessionAgentImage(plan, { io, force: true, docker: docker as never });
+    expect(rebuilt.kind).toBe("project");
+    expect(rebuilt.id).not.toBe(cached);
+    expect(builds.some((args) => args.includes(`${RUNFREE_IMAGE_ROLE_LABEL}=${AGENT_PROJECT_IMAGE_ROLE}`))).toBe(true);
+    expect(builds.flat().join(" ")).not.toContain(PROXY_RUNTIME_IMAGE_ROLE);
+  });
+});
 test("with no effective generation the existing runtime is the package runtime, never a legacy tree", () => {
   const plan = defaultPlan();
   fs.mkdirSync(path.join(plan.paths.stateDir, "runtime", "agent"), { recursive: true });

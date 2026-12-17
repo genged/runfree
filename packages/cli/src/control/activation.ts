@@ -279,16 +279,22 @@ async function fenceProxyFromAnotherBuild(
   return undefined;
 }
 
-export async function activateApprovedControlsAfterMutation(
+// The backend-neutral steps of a policy activation, shared by the Docker path
+// below and the VM backend's `setPolicy` (packages/cli/src/vm/vm-backend.ts):
+//
+//   read the previous selection ─▶ approvals complete? (else deferred)
+//   ─▶ [backend: same-build fence, OLD-2] ─▶ prepare and publish the generation
+//   ─▶ [backend: apply to the live proxy, or restore the previous selection]
+
+/** The active selection before a change; a corrupt one refuses unless the caller recovers it. */
+export function readPreviousActiveSelection(
   context: RuntimeContext,
-  io: RuntimeIO,
-  options: ActivationOptions = {},
-): Promise<ControlActivationResult> {
-  let previous: ReturnType<typeof readActiveControlSelection>;
+  recoverInvalidActive: boolean | undefined,
+): ReturnType<typeof readActiveControlSelection> {
   try {
-    previous = readActiveControlSelection(context.project);
+    return readActiveControlSelection(context.project);
   } catch (error) {
-    if (!options.recoverInvalidActive) {
+    if (!recoverInvalidActive) {
       // The desired change is already durable; what cannot be read is the
       // active selection, and one command repairs it.
       throw new CliError(
@@ -296,34 +302,63 @@ export async function activateApprovedControlsAfterMutation(
         1,
       );
     }
+    return undefined;
   }
-  // Both compile entrypoints raise the same typed refusal when approvals are
-  // incomplete (pre-`up`): the desired mutation is already durable, so this
-  // is "saved; applies when the runtime starts", never a failure. Checked
-  // first so an unapprovable change never inspects or replaces a proxy.
+}
+
+/**
+ * Both compile entrypoints raise the same typed refusal when approvals are
+ * incomplete (pre-`up`): the desired mutation is already durable, so this
+ * is "saved; applies when the runtime starts", never a failure. Checked
+ * first so an unapprovable change never inspects or replaces a proxy.
+ */
+export function deferredUntilApproved(context: RuntimeContext): ControlActivationResult | undefined {
   try {
     requireApprovedControls(context.projectRoot, context.project);
   } catch (error) {
     if (isControlsNotApprovedError(error)) return { kind: "deferred", reason: error.message };
     throw error;
   }
-  const fenced = await fenceProxyFromAnotherBuild(context, io, options);
-  if (fenced) return fenced;
+  return undefined;
+}
 
-  let generation: Awaited<ReturnType<typeof usePreparedApprovedPolicyGeneration>>;
+/** Prepare and publish (select) the approved generation; deferred when approvals are incomplete. */
+export async function publishApprovedGeneration(
+  context: RuntimeContext,
+  io: RuntimeIO,
+): Promise<Awaited<ReturnType<typeof usePreparedApprovedPolicyGeneration>> | Extract<ControlActivationResult, { kind: "deferred" }>> {
   try {
-    generation = await usePreparedApprovedPolicyGeneration(context, io);
+    return await usePreparedApprovedPolicyGeneration(context, io);
   } catch (error) {
     if (isControlsNotApprovedError(error)) {
       return { kind: "deferred", reason: error.message };
     }
     throw error;
   }
+}
 
-  const restorePrevious = (): void => {
-    if (previous) selectEffectivePolicyGeneration(context.project, previous.controlGeneration);
-    else clearActiveControlSelection(context.project);
-  };
+/** Puts the selection back as it was before this activation. */
+export function restorePreviousSelection(context: RuntimeContext, previous: ReturnType<typeof readActiveControlSelection>): void {
+  if (previous) selectEffectivePolicyGeneration(context.project, previous.controlGeneration);
+  else clearActiveControlSelection(context.project);
+}
+
+export async function activateApprovedControlsAfterMutation(
+  context: RuntimeContext,
+  io: RuntimeIO,
+  options: ActivationOptions = {},
+): Promise<ControlActivationResult> {
+  const previous = readPreviousActiveSelection(context, options.recoverInvalidActive);
+  const deferred = deferredUntilApproved(context);
+  if (deferred) return deferred;
+  const fenced = await fenceProxyFromAnotherBuild(context, io, options);
+  if (fenced) return fenced;
+
+  const published = await publishApprovedGeneration(context, io);
+  if ("kind" in published) return published;
+  const generation = published;
+
+  const restorePrevious = (): void => restorePreviousSelection(context, previous);
   let consumer: ActivationConsumer;
   try {
     consumer = options.consumer ?? discoverConsumer(context, io);

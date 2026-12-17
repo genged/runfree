@@ -19,7 +19,8 @@ import { nodeRuntimeIO } from "../runtime.ts";
 import { withControlPlaneRebindRefusal } from "../runtime/control-plane-rebind-refusal.ts";
 import { runtimeDryRun } from "../runtime/front.ts";
 import { HeadlessPromptFileError, readPromptFileBounded } from "../runtime/headless-prompt.ts";
-import { HEADLESS_RUN_EXIT, headlessAgentIds, runHeadlessAgent } from "../runtime/headless-run.ts";
+import { runtimeBackend } from "../runtime/backend.ts";
+import { HEADLESS_RUN_EXIT, headlessAgentIds } from "../runtime/headless-run.ts";
 import type { RuntimeContext } from "../runtime/types.ts";
 import type { RunfreeCommandContext } from "./context.ts";
 import { withExamples } from "./examples.ts";
@@ -119,11 +120,17 @@ export const runCommand: CommandModule = {
           final: "the headless run did not start",
           verbose,
           status: HEADLESS_RUN_EXIT.refused,
-        }, () => runHeadlessAgent(rc, nodeRuntimeIO, argv.agent, {
-          promptFile,
-          ...(argv.timeout !== undefined ? { timeoutMs: argv.timeout * 1000 } : {}),
-          acceptDeniedWrites: argv["accept-denied-writes"],
-          verbose,
+        }, () => runtimeBackend().startSession({
+          mode: "headless",
+          context: rc,
+          io: nodeRuntimeIO,
+          agent: argv.agent,
+          options: {
+            promptFile,
+            ...(argv.timeout !== undefined ? { timeoutMs: argv.timeout * 1000 } : {}),
+            acceptDeniedWrites: argv["accept-denied-writes"],
+            verbose,
+          },
         }));
       }),
     ),

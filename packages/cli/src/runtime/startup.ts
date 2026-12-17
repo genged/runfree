@@ -298,6 +298,21 @@ function reportRuntimeVerbose(verbose: boolean | undefined, message: string): vo
   if (verbose) runfreeLog(`verbose: ${message}`);
 }
 
+/**
+ * A session launch's or `runfree up`'s IO: its source-truth credential syncs
+ * wait out a control lock another launch holds (two launches started together
+ * contend for it) instead of refusing at once.
+ */
+function withSourceTruthControlLockWait(io: RuntimeIO): RuntimeIO {
+  const { admin } = io;
+  return {
+    ...io,
+    admin: (intent, context) => admin.call(io, intent.kind === "token-sync" && intent.mode === undefined
+      ? { ...intent, controlLockWait: true }
+      : intent, context),
+  };
+}
+
 async function syncProxyManagedTokens(
   admin: (intent: RuntimeAdminIntent) => Promise<number>,
   verbose?: boolean,
@@ -1367,6 +1382,7 @@ export async function startRuntime(
   const timings = createRuntimeTimings(context.env);
   const operations = timings.enabled ? createOperationHistogram(timings.operation) : undefined;
   if (operations) io = withOperationHistogram(io, operations);
+  if (rebuildOptions.launch === true || rebuildOptions.controlLockWait === true) io = withSourceTruthControlLockWait(io);
   const containmentIO = io;
   const startupStartedAt = performance.now();
   const initialAdapters = createRuntimeAdapters(context, io);

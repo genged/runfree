@@ -252,34 +252,34 @@ describe("internal session admission live matrix", () => {
       .toThrow("expected docker-desktop, detected docker-engine: Docker Engine - Community / Ubuntu 24.04 LTS");
   });
 
-  test("classifies a distribution Engine build with no platform name as docker-engine", () => {
-    const distroIO = backendIO({
-      [["version", "--format", "{{.Server.Platform.Name}}"].join("\0")]: "\n",
-      [["info", "--format", "{{.OperatingSystem}}"].join("\0")]: "Ubuntu 24.04.5 LTS",
+  test("classifies a distribution engine build with no platform name by its Engine component", () => {
+    const COMPONENTS = ["version", "--format", "{{range .Server.Components}}{{.Name}},{{end}}"].join("\0");
+    const distroIO = (components: string, operatingSystem = "Ubuntu 24.04.5 LTS") => backendIO({
+      [["version", "--format", "{{.Server.Platform.Name}}"].join("\0")]: "",
+      [["info", "--format", "{{.OperatingSystem}}"].join("\0")]: operatingSystem,
+      [COMPONENTS]: components,
       [["version", "--format", "{{.Server.Arch}}"].join("\0")]: "amd64",
       [["context", "show"].join("\0")]: "default",
       [["version", "--format", "{{.Server.Version}}"].join("\0")]: "29.1.3",
     });
-    expect(inspectSessionAdmissionMatrixBackend("docker-engine", distroIO)).toMatchObject({
+    expect(inspectSessionAdmissionMatrixBackend("docker-engine", distroIO("Engine,containerd,runc,docker-init,"))).toEqual({
+      architecture: "amd64",
+      context: "default",
       detected: "docker-engine",
+      operatingSystem: "Ubuntu 24.04.5 LTS",
       platformName: "",
+      version: "29.1.3",
     });
-    expect(() => inspectSessionAdmissionMatrixBackend("docker-desktop", distroIO))
-      .toThrow("expected docker-desktop, detected docker-engine:  / Ubuntu 24.04.5 LTS");
-    // Desktop names itself in the OS field even if the platform name is empty.
-    const desktopIO = backendIO({
-      [["version", "--format", "{{.Server.Platform.Name}}"].join("\0")]: "",
-      [["info", "--format", "{{.OperatingSystem}}"].join("\0")]: "Docker Desktop",
-    });
-    expect(() => inspectSessionAdmissionMatrixBackend("docker-engine", desktopIO))
-      .toThrow("expected docker-engine, detected docker-desktop:  / Docker Desktop");
-    // Only the platform name may be empty.
-    const noOsIO = backendIO({
-      [["version", "--format", "{{.Server.Platform.Name}}"].join("\0")]: "",
-      [["info", "--format", "{{.OperatingSystem}}"].join("\0")]: "",
-    });
-    expect(() => inspectSessionAdmissionMatrixBackend("docker-engine", noOsIO))
-      .toThrow("Docker returned invalid operating system");
+    expect(() => inspectSessionAdmissionMatrixBackend("docker-desktop", distroIO("Engine,containerd,")))
+      .toThrow("expected docker-desktop, detected docker-engine: (no platform name) / Ubuntu 24.04.5 LTS");
+    // An empty platform name proves nothing by itself: another first component,
+    // no components, or Desktop in the OS field never reads as native Engine.
+    for (const components of ["Podman Engine,", "containerd,Engine,", ","]) {
+      expect(() => inspectSessionAdmissionMatrixBackend("docker-engine", distroIO(components)))
+        .toThrow("expected docker-engine, detected unclassified: (no platform name) / Ubuntu 24.04.5 LTS");
+    }
+    expect(() => inspectSessionAdmissionMatrixBackend("docker-engine", distroIO("Engine,", "Docker Desktop")))
+      .toThrow("expected docker-engine, detected docker-desktop: (no platform name) / Docker Desktop");
   });
 
   test("classifies Docker Desktop named in the platform field alone as docker-desktop", () => {
@@ -699,28 +699,30 @@ describe("internal session admission live matrix", () => {
     let child: childProcess.ChildProcess | undefined;
     let descendantPid: number | undefined;
     try {
-      const completion = superviseSessionAdmissionMatrixWorker({
-        cleanupRequestAfterMs: 500,
-        cleanupGraceMs: 100,
-        forceReapMs: 1_000,
-        spawnWorker() {
-          child = childProcess.spawn(
-            process.execPath,
-            [fixturePath, "ignore-term-worker", statePath],
-            { detached: true, stdio: "ignore" },
-          );
-          return child;
-        },
-        writeDiagnostic: (message) => diagnostics.push(message),
-      });
+      // The worker and its descendant both ignore TERM only once their
+      // handlers are installed; the supervisor's clock starts after both say
+      // so (observed), not at spawn, so a slow start cannot race the timers.
+      const worker = childProcess.spawn(
+        process.execPath,
+        [fixturePath, "ignore-term-worker", statePath],
+        { detached: true, stdio: "ignore" },
+      );
+      child = worker;
       await waitUntil(() => {
         try {
           const parsed = JSON.parse(fs.readFileSync(statePath, "utf8")) as { descendantPid?: unknown };
           if (typeof parsed.descendantPid === "number") descendantPid = parsed.descendantPid;
-          return descendantPid !== undefined;
+          return descendantPid !== undefined && fs.existsSync(`${statePath}.descendant`);
         } catch {
           return false;
         }
+      });
+      const completion = superviseSessionAdmissionMatrixWorker({
+        cleanupRequestAfterMs: 500,
+        cleanupGraceMs: 100,
+        forceReapMs: 1_000,
+        spawnWorker: () => worker,
+        writeDiagnostic: (message) => diagnostics.push(message),
       });
       const leaderPid = child?.pid;
       if (!leaderPid) throw new Error("watchdog hard-stop fixture has no leader pid");

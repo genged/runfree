@@ -3,15 +3,64 @@ import type { SpawnSyncReturns } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { validateNetworkPolicy, } from "@runfree/runtime-contracts/network-policy";
+// The VM backend's projectd transport (`vm/credential-runtime.ts`), replaced by
+// an in-memory daemon for the VM token-sync tests at the end of this file.
+const vmDaemon = vi.hoisted(() => ({
+  bootId: "0b0b0b0b-0000-4000-8000-000000000001",
+  controlGeneration: "",
+  tokens: new Set<string>(),
+  values: new Map<string, string>(),
+  calls: [] as Array<Record<string, unknown>>,
+  /** Status calls after which the proxy VM reports another boot (a restart mid-sync). */
+  restartAfterStatusCalls: undefined as number | undefined,
+}));
+vi.mock("../packages/cli/src/vm/credential-runtime.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../packages/cli/src/vm/credential-runtime.ts")>();
+  return {
+    ...actual,
+    vmCredentialDeps: () => ({
+      daemonPresent: () => true,
+      call: (request: Record<string, unknown>) => {
+        vmDaemon.calls.push(request);
+        if (request.op === "status") {
+          const statusCalls = vmDaemon.calls.filter((call) => call.op === "status").length;
+          if (vmDaemon.restartAfterStatusCalls !== undefined && statusCalls > vmDaemon.restartAfterStatusCalls) {
+            vmDaemon.bootId = "0b0b0b0b-0000-4000-8000-000000000002";
+            vmDaemon.tokens.clear();
+            vmDaemon.values.clear();
+            vmDaemon.restartAfterStatusCalls = undefined;
+          }
+          return { ok: true, proxy: { state: "ready", bootId: vmDaemon.bootId, controlGeneration: vmDaemon.controlGeneration }, tokens: [...vmDaemon.tokens].sort() };
+        }
+        if (request.op === "setToken" && request.data === null) {
+          vmDaemon.tokens.delete(String(request.name));
+          vmDaemon.values.delete(String(request.name));
+          return { ok: true, removed: true };
+        }
+        if (request.op === "setToken") {
+          if (request.bootId !== vmDaemon.bootId || request.controlGeneration !== vmDaemon.controlGeneration) {
+            return { ok: false, code: "binding-stale", message: "the proxy VM restarted or its policy changed" };
+          }
+          vmDaemon.tokens.add(String(request.name));
+          vmDaemon.values.set(String(request.name), String(request.data));
+          return { ok: true, pushed: true };
+        }
+        return { ok: false, code: "unknown-op", message: "test daemon" };
+      },
+    }),
+  };
+});
+
 import {
   convergeEffectivePolicyGeneration,
   readActiveEffectiveControl,
 } from "../packages/cli/src/control/effective.ts";
 import { RUNFREE_RUNTIME_DIGEST } from "../packages/cli/src/embedded-assets.generated.ts";
 import { projectHash } from "../packages/cli/src/project-identity.ts";
+import { selectRuntimeBackend } from "../packages/cli/src/runtime/backend.ts";
 import { sha256Digest } from "../packages/cli/src/runtime/component-state.ts";
 import {
   CONTROL_PLANE_PROOF_SCHEMA_VERSION,
@@ -66,7 +115,7 @@ import {
   credentialClearSourceIntent,
   unattendedCredentialCheckIntent,
 } from "../packages/cli/src/admin/options.ts";
-import { tryAcquireControlLock } from "../packages/cli/src/control/lock.ts";
+import { controlLockPath, tryAcquireControlLock } from "../packages/cli/src/control/lock.ts";
 import {
   admitPreparedRuntimeTokenSources,
   clearPreparedRuntimeTokenSources,
@@ -2992,7 +3041,7 @@ describe("convergent proxy token store", () => {
       installFakeOp(hostOpBin, { output: "ghp_secret\n" });
       await populate(fakeDocker, hostOpBin);
       const lockPath = path.join(adminStateDir(), `token-store-sync-${projectHash(tmp)}.lock`);
-      const holder = childProcess.spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
+      const holder = childProcess.spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore" });
       try {
         fs.mkdirSync(lockPath, { recursive: true });
         fs.writeFileSync(path.join(lockPath, "pid"), `${holder.pid}\n`);
@@ -3000,10 +3049,11 @@ describe("convergent proxy token store", () => {
         const deferred = await runAdmin(async () => {
           prepareRuntimeTokenSources({ mode: "convergence" });
           await credentialSyncIntent(warmSync);
-        }, { ...opEnv(fakeDocker, hostOpBin), RUNFREE_TEST_TOKEN_STORE_LOCK_WAIT_MS: "5000" });
+        }, { ...opEnv(fakeDocker, hostOpBin), RUNFREE_TEST_TOKEN_STORE_LOCK_WAIT_MS: "60000" });
         expect(deferred.status).toBe(TOKEN_SYNC_DEFERRED_STATUS);
         expect(deferred.stdout).toContain("credential sync deferred to a source-truth sync: another runfree command holds the token store lock");
-        expect(Date.now() - startedAt).toBeLessThan(4_000);
+        // A hang guard: waiting would take the whole 60 s.
+        expect(Date.now() - startedAt).toBeLessThan(20_000);
         expect(tokenRemovalCount(fakeDocker.dockerLog)).toBe(0);
       } finally {
         holder.kill("SIGKILL");
@@ -3698,6 +3748,142 @@ describe("convergent proxy token store", () => {
         expect(tokenWrites(fakeDocker.dockerLog)).toBe(writesBefore + 1);
       });
 
+      // A call cut at the hold allowance proves nothing about the proxy: the
+      // sync defers before the write, and the unlocked order re-observes.
+      test("a pre-write re-observation cut at its time bound defers before any write; the next sync publishes", async () => {
+        const { fakeDocker, hostOpBin, ackEnv } = await coldLaunch();
+        const populated = await runAdmin(() => credentialSyncIntent(syncInput), { ...opEnv(fakeDocker, hostOpBin), ...ackEnv });
+        expect(populated.status, populated.stderr).toBe(0);
+        const receiptsBefore = fs.readFileSync(receiptsFilePath(), "utf8");
+        const writesBefore = tokenWrites(fakeDocker.dockerLog);
+        // The held value must be due, so the sync reaches a write and its fence.
+        const [receipt] = readReceiptsFile();
+        fs.writeFileSync(receiptsFilePath(), `${JSON.stringify({ schemaVersion: 1, receipts: [{ ...receipt, resolvedAt: Date.now() - 16 * 60 * 1000 }] })}\n`);
+        const staleReceipts = fs.readFileSync(receiptsFilePath(), "utf8");
+        expect(staleReceipts).not.toBe(receiptsBefore);
+
+        const cut = await runAdmin(async () => {
+          prepareRuntimeTokenSources();
+          await credentialSyncIntent(coldSync());
+        }, { ...opEnv(fakeDocker, hostOpBin), ...ackEnv, FAKE_DOCKER_FENCE: "timeout" }, launchState());
+        expect(cut.status, `${cut.stdout}\n${cut.stderr}`).toBe(TOKEN_SYNC_DEFERRED_STATUS);
+        expect(cut.stdout).toContain("credential sync deferred to a source-truth sync: ");
+        // Cut by its own per-call bound ("could not be re-observed"), or by the
+        // sync's total first (the spawn wrapper's "used its time budget"): the
+        // same deferral before any write.
+        expect(cut.stdout).toMatch(/could not be re-observed|used its time budget/);
+        expect(tokenWrites(fakeDocker.dockerLog)).toBe(writesBefore);
+        expect(tokenRemovalCount(fakeDocker.dockerLog)).toBe(0);
+        expect(fs.readFileSync(receiptsFilePath(), "utf8")).toBe(staleReceipts);
+
+        // Reclaim: the same cold sync without the cut publishes once.
+        const reclaimed = await runAdmin(async () => {
+          prepareRuntimeTokenSources();
+          await credentialSyncIntent(coldSync());
+        }, { ...opEnv(fakeDocker, hostOpBin), ...ackEnv }, launchState());
+        expect(reclaimed.status, reclaimed.stderr).toBe(0);
+        expect(tokenWrites(fakeDocker.dockerLog)).toBe(writesBefore + 1);
+      });
+
+      // The same cut one step earlier: the preflight observation that checks
+      // the consumers acknowledged the selected generation (seen in
+      // launch-latency: "credential resolution requires a validated running
+      // proxy; runtime is proxy-unreachable" ~8 s after the proxy started).
+      test("a cold sync whose credential preflight observation is cut at its time bound defers before any write; the next sync publishes", async () => {
+        const { fakeDocker, hostOpBin, ackEnv } = await coldLaunch();
+        const populated = await runAdmin(() => credentialSyncIntent(syncInput), { ...opEnv(fakeDocker, hostOpBin), ...ackEnv });
+        expect(populated.status, populated.stderr).toBe(0);
+        const [receipt] = readReceiptsFile();
+        fs.writeFileSync(receiptsFilePath(), `${JSON.stringify({ schemaVersion: 1, receipts: [{ ...receipt, resolvedAt: Date.now() - 16 * 60 * 1000 }] })}\n`);
+        const staleReceipts = fs.readFileSync(receiptsFilePath(), "utf8");
+        const writesBefore = tokenWrites(fakeDocker.dockerLog);
+
+        const cut = await runAdmin(async () => {
+          prepareRuntimeTokenSources();
+          await credentialSyncIntent(coldSync());
+        }, { ...opEnv(fakeDocker, hostOpBin), ...ackEnv, FAKE_DOCKER_PREFLIGHT: "timeout" }, launchState());
+        expect(cut.status, `${cut.stdout}\n${cut.stderr}`).toBe(TOKEN_SYNC_DEFERRED_STATUS);
+        expect(cut.stdout).toContain("credential sync deferred to a source-truth sync: ");
+        expect(cut.stderr).not.toContain("requires a validated running proxy");
+        expect(tokenWrites(fakeDocker.dockerLog)).toBe(writesBefore);
+        expect(tokenRemovalCount(fakeDocker.dockerLog)).toBe(0);
+        expect(fs.readFileSync(receiptsFilePath(), "utf8")).toBe(staleReceipts);
+
+        const reclaimed = await runAdmin(async () => {
+          prepareRuntimeTokenSources();
+          await credentialSyncIntent(coldSync());
+        }, { ...opEnv(fakeDocker, hostOpBin), ...ackEnv }, launchState());
+        expect(reclaimed.status, reclaimed.stderr).toBe(0);
+        expect(tokenWrites(fakeDocker.dockerLog)).toBe(writesBefore + 1);
+      });
+
+      // A sync that does not defer keeps its refusal: only the held-lock
+      // publication has an unlocked order to fall back to.
+      test("a plain credential sync whose preflight observation is cut still refuses", async () => {
+        const { fakeDocker, hostOpBin, ackEnv } = await coldLaunch();
+        const writesBefore = tokenWrites(fakeDocker.dockerLog);
+        const refused = await runAdmin(() => credentialSyncIntent(syncInput), { ...opEnv(fakeDocker, hostOpBin), ...ackEnv, FAKE_DOCKER_PREFLIGHT: "timeout" }, launchState());
+        expect(refused.status, `${refused.stdout}\n${refused.stderr}`).toBe(1);
+        expect(refused.stderr).toContain("credential resolution requires a validated running proxy; runtime is proxy-unreachable");
+        expect(tokenWrites(fakeDocker.dockerLog)).toBe(writesBefore);
+      });
+
+      test("a warm convergence sync whose pre-write re-observation is cut defers before any write; the next sync publishes", async () => {
+        writeGithubOnePasswordFixture();
+        const fakeDocker = installTokenSyncDockerFake();
+        const hostOpBin = makeHostOpBin();
+        const opLogPath = path.join(tmpBase, `warm-cut-op-${Math.random().toString(16).slice(2)}.jsonl`);
+        installFakeOp(hostOpBin, { logPath: opLogPath, output: "ghp_secret\n" });
+        selectEffectiveControlsFromProjectPolicy();
+        const populated = await runAdmin(() => credentialSyncIntent(syncInput), opEnv(fakeDocker, hostOpBin));
+        expect(populated.status, populated.stderr).toBe(0);
+        // Older than the warm bound: the preparation re-reads it and the sync writes it.
+        const [receipt] = readReceiptsFile();
+        fs.writeFileSync(receiptsFilePath(), `${JSON.stringify({ schemaVersion: 1, receipts: [{ ...receipt, resolvedAt: Date.now() - 16 * 60 * 1000 }] })}\n`);
+        const staleReceipts = fs.readFileSync(receiptsFilePath(), "utf8");
+        installFakeOp(hostOpBin, { logPath: opLogPath, output: "ghp_rotated\n" });
+        const writesBefore = tokenWrites(fakeDocker.dockerLog);
+
+        const cut = await runAdmin(async () => {
+          prepareRuntimeTokenSources({ mode: "convergence" });
+          await credentialSyncIntent(warmSync);
+        }, { ...opEnv(fakeDocker, hostOpBin), FAKE_DOCKER_FENCE: "timeout" });
+        expect(cut.status, `${cut.stdout}\n${cut.stderr}`).toBe(TOKEN_SYNC_DEFERRED_STATUS);
+        expect(cut.stdout).toContain("could not be re-observed");
+        expect(tokenWrites(fakeDocker.dockerLog)).toBe(writesBefore);
+        expect(tokenRemovalCount(fakeDocker.dockerLog)).toBe(0);
+        expect(fs.readFileSync(receiptsFilePath(), "utf8")).toBe(staleReceipts);
+
+        const reclaimed = await runAdmin(async () => {
+          prepareRuntimeTokenSources({ mode: "convergence" });
+          await credentialSyncIntent(warmSync);
+        }, opEnv(fakeDocker, hostOpBin));
+        expect(reclaimed.status, reclaimed.stderr).toBe(0);
+        expect(tokenWrites(fakeDocker.dockerLog)).toBe(writesBefore + 1);
+      });
+
+      // Only a call that observed nothing defers: a store that really changed
+      // under the held lock is still refused before the write.
+      test.each([
+        ["a replaced token store (new marker)", "marker-swap"],
+        ["a proxy restarted while it was re-observed", "restart"],
+      ] as const)("a pre-write re-observation that sees %s still refuses the cold sync", async (_label, fence) => {
+        const { fakeDocker, hostOpBin, ackEnv } = await coldLaunch();
+        const writesBefore = tokenWrites(fakeDocker.dockerLog);
+        const refused = await runAdmin(async () => {
+          prepareRuntimeTokenSources();
+          await credentialSyncIntent(coldSync());
+        }, {
+          ...opEnv(fakeDocker, hostOpBin),
+          ...ackEnv,
+          FAKE_DOCKER_FENCE: fence,
+          FAKE_DOCKER_RESTART_ON_STATUS_ARM: path.join(tmpBase, `fence-restart-${Math.random().toString(16).slice(2)}`),
+        }, launchState());
+        expect(refused.status, `${refused.stdout}\n${refused.stderr}`).toBe(1);
+        expect(refused.stderr).toContain("exact proxy or token store changed during credential resolution; retry sync against fresh runtime evidence");
+        expect(tokenWrites(fakeDocker.dockerLog)).toBe(writesBefore);
+      });
+
       test("an effective policy selected while waiting refuses before any write; converging it reclaims", async () => {
         const { fakeDocker, hostOpBin } = await coldLaunch();
         const staleAckEnv = await convergeSelectedGeneration();
@@ -4009,9 +4195,10 @@ describe("convergent proxy token store", () => {
       expect({ markerReads, startedAtReads, composeLookups }).toEqual({ markerReads: 2, startedAtReads: 3, composeLookups: 0 });
     });
 
-    test("an effective-policy watcher reads no source while another control operation holds the control lock, and reads it once the lock is free", async () => {
+    test("an effective-policy watcher reads no source while another control operation holds the control lock past its wait, and reads it once the lock is free", async () => {
       // The watcher reads sources before its lock; the same precheck the
-      // locked pass runs still comes first.
+      // locked pass runs still comes first. It waits for a busy lock, as a
+      // launch does; past that bounded wait the pass refuses.
       writeGithubOnePasswordFixture();
       const fakeDocker = installTokenSyncDockerFake();
       const hostOpBin = makeHostOpBin();
@@ -4026,7 +4213,7 @@ describe("convergent proxy token store", () => {
       const held = tryAcquireControlLock(adminProjectInfoForTokenSync());
       expect(held).toBeDefined();
       try {
-        const busy = await runAdmin(() => credentialSyncIntent(watchInput), watchEnv, stateOverrides);
+        const busy = await runAdmin(() => credentialSyncIntent(watchInput), { ...watchEnv, RUNFREE_TEST_CONTROL_LOCK_WAIT_MS: "300" }, stateOverrides);
         expect(busy.stderr).toContain("credential resolution cannot start while another control operation is in progress");
         expect(readJsonLines(opLogPath)).toHaveLength(readsBefore);
         expect(tokenRemovalCount(fakeDocker.dockerLog)).toBe(0);
@@ -4036,6 +4223,227 @@ describe("convergent proxy token store", () => {
       const free = await runAdmin(() => credentialSyncIntent(watchInput), watchEnv, stateOverrides);
       expect(free.status, free.stderr).toBe(0);
       expect(readJsonLines(opLogPath)).toHaveLength(readsBefore + 1);
+      expect(readTokenStatus().github).toMatchObject({ ok: true, state: "ok" });
+    });
+
+    /**
+     * Another process holding the project control lock the way a concurrent
+     * launch's credential step does: a live owner, then a release (or, with
+     * `release: false`, a death that leaves the lock directory behind).
+     */
+    /**
+     * Holds the control lock in another process. `holdMs` releases it on a
+     * timer; `"until-released"` holds it until `release()`, so a test can
+     * order the release against what it observes instead of a stopwatch.
+     */
+    async function holdControlLockInChild(
+      holdMs: number | "until-released",
+      options: { release?: boolean } = {},
+    ): Promise<{ exited: Promise<void>; kill: () => void; release: () => void; released: () => boolean; owns: () => boolean }> {
+      const lockPath = controlLockPath(adminProjectInfoForTokenSync());
+      fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
+      const script = [
+        "const fs = require('node:fs');",
+        "const [lockPath, holdMs, release] = process.argv.slice(1);",
+        "const done = () => { if (release === '1') fs.rmSync(lockPath, { recursive: true, force: true }); process.exit(0); };",
+        "process.on('SIGTERM', done);",
+        "fs.mkdirSync(lockPath, { mode: 0o700 });",
+        "fs.writeFileSync(lockPath + '/owner.json', JSON.stringify({ schemaVersion: 1, pid: process.pid, nonce: 'held-by-test', createdAt: new Date().toISOString() }));",
+        "if (holdMs === 'until-released') setInterval(() => {}, 60_000); else setTimeout(done, Number(holdMs));",
+      ].join("\n");
+      const child = childProcess.spawn(process.execPath, ["-e", script, lockPath, String(holdMs), options.release === false ? "0" : "1"], { stdio: "ignore" });
+      const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+      const ownerPath = path.join(lockPath, "owner.json");
+      const deadline = Date.now() + 10_000;
+      while (!fs.existsSync(ownerPath)) {
+        if (Date.now() > deadline) throw new Error("the test control lock holder never took the lock");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      // owner.json is written after the SIGTERM handler is installed, so
+      // release() always releases.
+      const owns = (): boolean => {
+        try {
+          return (JSON.parse(fs.readFileSync(ownerPath, "utf8")) as { nonce?: unknown }).nonce === "held-by-test";
+        } catch {
+          return false;
+        }
+      };
+      // `released()` turns true when the test lets go, before the lock
+      // directory is gone, so work it flags can only have run beside the
+      // holder, or after stealing from it.
+      let released = false;
+      return {
+        exited,
+        kill: () => { child.kill("SIGKILL"); },
+        release: () => { released = true; child.kill("SIGTERM"); },
+        released: () => released,
+        owns,
+      };
+    }
+
+    test("an effective-policy watcher waits for a control lock another operation releases, then reads its source once", async () => {
+      // Peer sessions' watchers share persisted receipts, so they fall due
+      // together and meet on the control lock. Contention costs the waiting
+      // watcher the holder's turn, never a failed pass and a minute's retry.
+      writeGithubOnePasswordFixture();
+      const fakeDocker = installTokenSyncDockerFake();
+      const hostOpBin = makeHostOpBin();
+      const opLogPath = path.join(tmpBase, `watch-wait-op-${Math.random().toString(16).slice(2)}.jsonl`);
+      let holder: Awaited<ReturnType<typeof holdControlLockInChild>> | undefined;
+      const readsUnderHolder: string[][] = [];
+      installFakeOp(hostOpBin, { logPath: opLogPath, output: "ghp_secret\n", onCall: (args) => { if (holder && !holder.released()) readsUnderHolder.push([...args]); } });
+      await populate(fakeDocker, hostOpBin);
+      const ackEnv = await convergeSelectedGeneration();
+      const watchInput = { ...syncInput, watch: true, initialSourceTruth: true };
+      const watchEnv = { ...opEnv(fakeDocker, hostOpBin), ...ackEnv, RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "1", RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "1" };
+      const readsBefore = readJsonLines(opLogPath).length;
+      holder = await holdControlLockInChild("until-released");
+      const releasing = setTimeout(() => holder?.release(), 200);
+      const watched = await runAdmin(() => credentialSyncIntent(watchInput), watchEnv, {
+        policyAccess: "effective-read-only",
+        validatedRuntime: tokenSyncValidatedRuntime(),
+      });
+      clearTimeout(releasing);
+      holder.release();
+      await holder.exited;
+      expect(watched.status, watched.stderr).toBe(0);
+      expect(watched.stderr).not.toContain("credential resolution cannot start");
+      expect(watched.stderr).not.toContain("credential sync watch iteration failed");
+      // It waited: its one source read came after the holder let go, never
+      // beside it. Proved at the read, not on a stopwatch.
+      expect(readsUnderHolder).toEqual([]);
+      expect(readJsonLines(opLogPath)).toHaveLength(readsBefore + 1);
+      expect(tokenRemovalCount(fakeDocker.dockerLog)).toBe(0);
+      expect(readTokenStatus().github).toMatchObject({ ok: true, state: "ok" });
+    });
+
+    test("a launch's credential sync waits for a control lock another launch holds, then syncs", async () => {
+      // Two launches started together contend for the control lock in their
+      // credential syncs: one launch's deferred source-truth sync meets the
+      // other's sync under the lock. Contention is not a refusal for a launch:
+      // it waits, as its control preparation does.
+      writeGithubOnePasswordFixture();
+      let holder: Awaited<ReturnType<typeof holdControlLockInChild>> | undefined;
+      // A launch reads its sources before it takes the lock (prompts resolve
+      // before any proxy disruption); what the lock orders is the token write.
+      const writes: { token: string; underHolder: boolean }[] = [];
+      const fakeDocker = installTokenSyncDockerFake({ onTokenWrite: (token) => writes.push({ token, underHolder: holder !== undefined && !holder.released() }) });
+      const hostOpBin = makeHostOpBin();
+      const opLogPath = path.join(tmpBase, `launch-wait-op-${Math.random().toString(16).slice(2)}.jsonl`);
+      installFakeOp(hostOpBin, { logPath: opLogPath, output: "ghp_secret\n" });
+      selectEffectiveControlsFromProjectPolicy();
+      const ackEnv = await convergeSelectedGeneration();
+      holder = await holdControlLockInChild("until-released");
+      const releasing = setTimeout(() => holder?.release(), 200);
+      const launch = await runAdmin(async () => {
+        prepareRuntimeTokenSources();
+        await credentialSyncIntent(syncInput);
+      }, { ...opEnv(fakeDocker, hostOpBin), ...ackEnv }, {
+        policyAccess: "effective-read-only",
+        validatedRuntime: tokenSyncValidatedRuntime(),
+        controlLockWait: true,
+      });
+      clearTimeout(releasing);
+      holder.release();
+      await holder.exited;
+      expect(launch.status, launch.stderr).toBe(0);
+      expect(launch.stderr).not.toContain("credential resolution cannot start");
+      // It waited: its token write came after the holder let go.
+      expect(writes.length).toBeGreaterThan(0);
+      expect(writes.filter((write) => write.underHolder)).toEqual([]);
+      expect(readJsonLines(opLogPath)).toHaveLength(1);
+      expect(readTokenStatus().github).toMatchObject({ ok: true, state: "ok" });
+    });
+
+    test("a launch's wait for the control lock leaves the event loop free, so a stop signal is handled at once", async () => {
+      // The host ends a launch from its signal handlers, which run on the event
+      // loop: a wait that blocked the thread would hold Ctrl-C and SIGTERM until
+      // the lock came free or the wait bound passed.
+      writeGithubOnePasswordFixture();
+      const fakeDocker = installTokenSyncDockerFake();
+      const hostOpBin = makeHostOpBin();
+      installFakeOp(hostOpBin, { output: "ghp_secret\n" });
+      selectEffectiveControlsFromProjectPolicy();
+      const ackEnv = await convergeSelectedGeneration();
+      // The holder never lets go by itself: only a timer on this event loop
+      // releases it. A wait that blocked the thread would never run that
+      // timer, so the launch could only end on its wait bound, refused.
+      const holder = await holdControlLockInChild("until-released");
+      let heldWhenHandled: boolean | undefined;
+      const handler = setTimeout(() => {
+        heldWhenHandled = holder.owns();
+        holder.release();
+      }, 100);
+      const launch = await runAdmin(() => credentialSyncIntent(syncInput), { ...opEnv(fakeDocker, hostOpBin), ...ackEnv }, {
+        policyAccess: "effective-read-only",
+        validatedRuntime: tokenSyncValidatedRuntime(),
+        controlLockWait: true,
+      });
+      clearTimeout(handler);
+      holder.release();
+      await holder.exited;
+      expect(launch.status, launch.stderr).toBe(0);
+      // The timer ran while the launch was still waiting on the lock.
+      expect(heldWhenHandled).toBe(true);
+    });
+
+    test("a sync that did not ask to wait (an admin or policy command's) still refuses at once on a busy control lock", async () => {
+      writeGithubOnePasswordFixture();
+      const fakeDocker = installTokenSyncDockerFake();
+      const hostOpBin = makeHostOpBin();
+      const opLogPath = path.join(tmpBase, `admin-fast-op-${Math.random().toString(16).slice(2)}.jsonl`);
+      installFakeOp(hostOpBin, { logPath: opLogPath, output: "ghp_secret\n" });
+      selectEffectiveControlsFromProjectPolicy();
+      const ackEnv = await convergeSelectedGeneration();
+      // Held until this test ends: a sync that waited could only end on its
+      // wait bound, never with the refusal below.
+      const holder = await holdControlLockInChild("until-released");
+      try {
+        const admin = await runAdmin(() => credentialSyncIntent(syncInput), { ...opEnv(fakeDocker, hostOpBin), ...ackEnv }, {
+          policyAccess: "effective-read-only",
+          validatedRuntime: tokenSyncValidatedRuntime(),
+        });
+        expect(admin.status).not.toBe(0);
+        expect(admin.stderr).toContain("credential resolution cannot start while another control operation is in progress");
+        expect(readJsonLines(opLogPath)).toHaveLength(0);
+      } finally {
+        holder.kill();
+        await holder.exited;
+      }
+    });
+
+    test("a launch's wait for the control lock is bounded: it refuses before any source read or token write, and a dead holder's lock is reclaimed", async () => {
+      writeGithubOnePasswordFixture();
+      const fakeDocker = installTokenSyncDockerFake();
+      const hostOpBin = makeHostOpBin();
+      const opLogPath = path.join(tmpBase, `launch-wait-bound-op-${Math.random().toString(16).slice(2)}.jsonl`);
+      installFakeOp(hostOpBin, { logPath: opLogPath, output: "ghp_secret\n" });
+      selectEffectiveControlsFromProjectPolicy();
+      const ackEnv = await convergeSelectedGeneration();
+      const env = { ...opEnv(fakeDocker, hostOpBin), ...ackEnv, RUNFREE_TEST_CONTROL_LOCK_WAIT_MS: "300" };
+      const overrides = { policyAccess: "effective-read-only" as const, validatedRuntime: tokenSyncValidatedRuntime(), controlLockWait: true };
+      const writesBefore = tokenWrites(fakeDocker.dockerLog);
+      // A holder that outlives the wait, then dies without releasing.
+      const holder = await holdControlLockInChild(60_000, { release: false });
+      try {
+        const sync = await runAdmin(() => credentialSyncIntent(syncInput), env, overrides);
+        expect(sync.status).not.toBe(0);
+        expect(sync.stderr).toContain("credential resolution cannot start while another control operation is in progress");
+        expect(readJsonLines(opLogPath)).toHaveLength(0);
+        expect(tokenWrites(fakeDocker.dockerLog)).toBe(writesBefore);
+        expect(tokenRemovalCount(fakeDocker.dockerLog)).toBe(0);
+      } finally {
+        holder.kill();
+        await holder.exited;
+      }
+      // The dead holder left its lock directory; the next launch reclaims it.
+      expect(fs.existsSync(controlLockPath(adminProjectInfoForTokenSync()))).toBe(true);
+      const reclaimed = await runAdmin(async () => {
+        prepareRuntimeTokenSources();
+        await credentialSyncIntent(syncInput);
+      }, env, overrides);
+      expect(reclaimed.status, reclaimed.stderr).toBe(0);
+      expect(readJsonLines(opLogPath)).toHaveLength(1);
       expect(readTokenStatus().github).toMatchObject({ ok: true, state: "ok" });
     });
 
@@ -7344,5 +7752,106 @@ describe("1password connection sources", () => {
       expect(fake.calls).toEqual([]);
       expect(dockerExecCalls(docker.dockerLog).map((entry) => entry.stdin)).toContain("ghp_env");
     });
+  });
+});
+
+// The VM backend (plan WP6.3 decisions): token sync over projectd. The held
+// names are the ones projectd pushed into the running proxy boot; the request
+// proxy's confirmed generation is the acknowledgement; each write is bound to
+// the observed boot id and generation (CRED-3). No Docker call at all.
+describe("VM backend token sync (plan WP6.3 decisions)", () => {
+  const syncInput = { verbose: false, watch: false, quiet: false, delayFirstSync: false, cacheSourceSecrets: true } as const;
+
+  function fixture(): { env: NodeJS.ProcessEnv; dockerLog: string; opLog: string } {
+    writeFixtureRepo({
+      hosts: ["api.github.com"],
+      tokens: { github: { description: "GitHub token", credentials: [{ host: "api.github.com", header: "Authorization", scheme: "bearer" }] } },
+    });
+    writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/token" } });
+    selectEffectiveControlsFromProjectPolicy();
+    const active = readActiveEffectiveControl(adminProjectInfoForTokenSync());
+    if (!active) throw new Error("test setup: no selected effective policy generation");
+    vmDaemon.controlGeneration = active.controlGeneration;
+    vmDaemon.bootId = "0b0b0b0b-0000-4000-8000-000000000001";
+    vmDaemon.tokens.clear();
+    vmDaemon.values.clear();
+    vmDaemon.calls.length = 0;
+    vmDaemon.restartAfterStatusCalls = undefined;
+    const fakeDocker = installTokenSyncDockerFake();
+    const opBin = path.join(tmpBase, `vm-op-${Math.random().toString(16).slice(2)}`);
+    fs.mkdirSync(opBin, { recursive: true });
+    const opLog = path.join(tmpBase, `vm-op-${Math.random().toString(16).slice(2)}.jsonl`);
+    installFakeOp(opBin, { logPath: opLog, output: "ghp_vm_placeholder\n" });
+    return {
+      env: {
+        FAKE_DOCKER_LOG: fakeDocker.dockerLog,
+        OP_SERVICE_ACCOUNT_TOKEN: "op-session",
+        PATH: `${fakeDocker.fakeBin}${path.delimiter}${opBin}${path.delimiter}${process.env.PATH ?? ""}`,
+      },
+      dockerLog: fakeDocker.dockerLog,
+      opLog,
+    };
+  }
+
+  const pushes = () => vmDaemon.calls.filter((call) => call.op === "setToken" && call.data !== null);
+
+  beforeEach(() => {
+    selectRuntimeBackend({ RUNFREE_BACKEND: "vm" });
+  });
+  afterEach(() => {
+    selectRuntimeBackend({});
+  });
+
+  test("a sync pushes the token bound to the observed boot and generation, records a boot-bound receipt, and makes no Docker call", async () => {
+    const { env, dockerLog } = fixture();
+    const first = await runAdmin(() => credentialSyncIntent(syncInput), env, { policyAccess: "effective-read-only" });
+    expect(first.status, `${first.stdout}\n${first.stderr}`).toBe(0);
+    expect(pushes()).toEqual([{ op: "setToken", name: "github", data: "ghp_vm_placeholder", bootId: vmDaemon.bootId, controlGeneration: vmDaemon.controlGeneration }]);
+    expect(vmDaemon.values.get("github")).toBe("ghp_vm_placeholder");
+    const receipts = JSON.parse(fs.readFileSync(path.join(adminStateDir(), `token-resolution-receipts-${projectHash(tmp)}.json`), "utf8")) as { receipts: Array<{ proxyStoreGeneration: string }> };
+    expect(receipts.receipts.map((receipt) => receipt.proxyStoreGeneration)).toEqual([`vm-boot:${vmDaemon.bootId}`]);
+    expect(readJsonLines(dockerLog)).toEqual([]);
+  });
+
+  test("a restarted proxy VM (new boot, no tokens) gets the token pushed again", async () => {
+    const { env } = fixture();
+    expect((await runAdmin(() => credentialSyncIntent(syncInput), env, { policyAccess: "effective-read-only" })).status).toBe(0);
+    vmDaemon.bootId = "0b0b0b0b-0000-4000-8000-000000000009";
+    vmDaemon.tokens.clear();
+    vmDaemon.values.clear();
+    vmDaemon.calls.length = 0;
+    const again = await runAdmin(() => credentialSyncIntent(syncInput), env, { policyAccess: "effective-read-only" });
+    expect(again.status, again.stderr).toBe(0);
+    expect(pushes()).toEqual([expect.objectContaining({ name: "github", bootId: "0b0b0b0b-0000-4000-8000-000000000009" })]);
+  });
+
+  test("a proxy VM that has not confirmed the selected generation is refused before any source read or push", async () => {
+    const { env, opLog } = fixture();
+    vmDaemon.controlGeneration = `sha256:${"9".repeat(64)}`;
+    const refused = await runAdmin(() => credentialSyncIntent(syncInput), env, { policyAccess: "effective-read-only" });
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("credential resolution requires request-proxy and firewall acknowledgement of the selected effective policy generation");
+    expect(pushes()).toEqual([]);
+    expect(readJsonLines(opLog)).toEqual([]);
+  });
+
+  test("held-token names from another proxy boot are no evidence: the sync reports and changes nothing", async () => {
+    const { env } = fixture();
+    // The preflight sees boot 1; the held-name read already sees boot 2.
+    vmDaemon.restartAfterStatusCalls = 1;
+    const result = await runAdmin(() => credentialSyncIntent(syncInput), env, { policyAccess: "effective-read-only" });
+    expect(result.stderr).toContain("github: proxy VM could not be inspected over the project daemon; token store left unchanged");
+    expect(pushes()).toEqual([]);
+  });
+
+  test("a proxy VM restarted between the observation and the write: refused before the push (CRED-3)", async () => {
+    const { env } = fixture();
+    // Preflight and held-name reads see boot 1; the pre-write re-observation sees boot 2.
+    vmDaemon.restartAfterStatusCalls = 2;
+    const refused = await runAdmin(() => credentialSyncIntent(syncInput), env, { policyAccess: "effective-read-only" });
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("exact proxy or token store changed during credential resolution");
+    expect(pushes()).toEqual([]);
+    expect(vmDaemon.values.size).toBe(0);
   });
 });

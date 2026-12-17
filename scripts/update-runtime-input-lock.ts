@@ -2,6 +2,8 @@ import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+import { checkCargoLock, refreshDarwinArm64Inputs, refreshVmDebs } from "./vm-input-refresh.ts";
+
 const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
 const lockPath = path.join(repoRoot, "packages", "agent-runtime", "runtime-inputs.lock.json");
 const runtimeRoot = path.join(repoRoot, "packages", "agent-runtime");
@@ -23,6 +25,11 @@ type RuntimeInputLock = {
     };
   };
   npm: Record<string, string>;
+  vm: {
+    images: Record<string, { ref: string }>;
+    debs: Parameters<typeof refreshVmDebs>[0]["vm"]["debs"];
+    darwinArm64?: Parameters<typeof refreshDarwinArm64Inputs>[0]["vm"]["darwinArm64"];
+  };
 };
 
 const OCI_ACCEPT = [
@@ -99,9 +106,33 @@ function imageRefWithDigest(ref: string, digest: string): string {
   return `${nameAndTag}@${digest}`;
 }
 
+// The proxy build stage's Bun image follows `.bun-version`, the one
+// declaration of the Bun that builds every binary (plan D-8): a Bun bump is
+// `.bun-version` plus this refresh, which re-resolves the new tag's digest.
+function bunImageTagForVersion(version: string): string {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`.bun-version must hold one X.Y.Z version, found '${version}'`);
+  return `oven/bun:${version}-slim`;
+}
+
+function syncBunImageTag(lock: RuntimeInputLock): string[] {
+  const version = fs.readFileSync(path.join(repoRoot, ".bun-version"), "utf8").trim();
+  const tag = bunImageTagForVersion(version);
+  const current = lock.images.bun;
+  if (current === undefined) throw new Error("runtime input lock is missing images.bun");
+  if (current.ref.split("@sha256:")[0] === tag) return [];
+  // The digest is resolved for the new tag below.
+  current.ref = tag;
+  return [`image bun tag ${tag}`];
+}
+
 async function resolveImageRefs(lock: RuntimeInputLock): Promise<string[]> {
   const changed: string[] = [];
-  for (const [name, image] of Object.entries(lock.images).sort(([left], [right]) => left.localeCompare(right))) {
+  const images = [
+    ...Object.entries(lock.images),
+    // VM parts build images (plan WP1.3, review S13).
+    ...Object.entries(lock.vm.images).map(([name, image]) => [`vm.${name}`, image] as const),
+  ];
+  for (const [name, image] of images.sort(([left], [right]) => left.localeCompare(right))) {
     const digest = await fetchManifestDigest(image.ref);
     const nextRef = imageRefWithDigest(image.ref, digest);
     if (nextRef !== image.ref) {
@@ -171,8 +202,8 @@ function verifyNpmLockfiles(lock: RuntimeInputLock): string[] {
 }
 
 function sourceLockfilePath(runtimeRelativePath: string): string {
-  if (runtimeRelativePath === "proxy/package-lock.json") {
-    return path.join(repoRoot, "packages", "proxy", "package-lock.json");
+  if (runtimeRelativePath === "proxy/bun.lock") {
+    return path.join(repoRoot, "packages", "proxy", "bun.lock");
   }
   return path.join(runtimeRoot, runtimeRelativePath);
 }
@@ -202,10 +233,16 @@ function generateEmbeddedAssets(): void {
 
 async function main(): Promise<void> {
   const lock = JSON.parse(fs.readFileSync(lockPath, "utf8")) as RuntimeInputLock;
-  const imageChanges = await resolveImageRefs(lock);
+  const bunTagChanges = syncBunImageTag(lock);
+  const imageChanges = [...bunTagChanges, ...await resolveImageRefs(lock)];
   const aptSourceChanges = updateAptSources(lock);
   const checksumChanges = await updateGitHubCliChecksums(lock);
   const npmLocks = verifyNpmLockfiles(lock);
+  const vmDebs = await refreshVmDebs(lock, fetch);
+  // After the image refresh: the rust-std pin follows vm.images.rust's release.
+  const darwinArm64 = await refreshDarwinArm64Inputs(lock, fetch);
+  const vmCratesLock = path.join(repoRoot, "packages", "vm-runtime", "crates", "Cargo.lock");
+  const vmCrates = checkCargoLock(vmCratesLock);
   fs.writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
   buildRuntimeBundle();
   generateEmbeddedAssets();
@@ -214,8 +251,13 @@ async function main(): Promise<void> {
   console.log("apt sources checked against regular Ubuntu archives");
   console.log(`GitHub CLI checksums checked for v${lock.releaseArtifacts.githubCli.version}`);
   console.log(`npm lockfiles checked: ${npmLocks.join(", ")}`);
-  if (imageChanges.length > 0 || aptSourceChanges.length > 0 || checksumChanges.length > 0) {
-    console.log(`changed: ${[...imageChanges, ...aptSourceChanges, ...checksumChanges].join(", ")}`);
+  console.log(`VM debs checked against the Ubuntu noble archive indexes (amd64; arm64 from the ports archive)`);
+  for (const note of vmDebs.notes) console.log(`note: ${note}`);
+  console.log(`VM crate lock checked: ${path.relative(repoRoot, vmCratesLock)} (${vmCrates} crates.io packages, all with checksums)`);
+  console.log("release checklist: run `cargo audit` (RustSec) on that Cargo.lock before tagging; the lock refresh does not");
+  const changes = [...imageChanges, ...aptSourceChanges, ...checksumChanges, ...vmDebs.changed, ...darwinArm64.changed];
+  if (changes.length > 0) {
+    console.log(`changed: ${changes.join(", ")}`);
   } else {
     console.log("changed: none");
   }

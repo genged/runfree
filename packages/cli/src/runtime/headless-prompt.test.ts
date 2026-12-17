@@ -69,9 +69,17 @@ describe("readPromptFileBounded", () => {
     const fifo = path.join(tmp, "prompt.fifo");
     const made = childProcess.spawnSync("mkfifo", [fifo]);
     if (made.error || made.status !== 0) ctx.skip();
-    const startedAt = Date.now();
-    expect(() => readPromptFileBounded(fifo)).toThrow(/not a regular file/);
-    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    // Backstop so a regression fails this test instead of hanging the worker:
+    // opening the FIFO after 20 s releases a blocked open, past the bound below
+    // and inside the test's timeout.
+    const unblocker = childProcess.spawn("sh", ["-c", 'sleep 20; exec 3<>"$1"', "sh", fifo], { stdio: "ignore" });
+    try {
+      const startedAt = Date.now();
+      expect(() => readPromptFileBounded(fifo)).toThrow(/not a regular file/);
+      expect(Date.now() - startedAt).toBeLessThan(10_000);
+    } finally {
+      unblocker.kill("SIGKILL");
+    }
   });
 
   test("refuses a file swapped after its lstat (identity mismatch)", () => {

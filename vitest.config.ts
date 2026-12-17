@@ -72,6 +72,33 @@ const binWrapperTests = ["scripts/installable-cli-wrapper.test.ts"];
 // from the parallel project's `**/*.test.ts` glob regardless.
 const liveRuntimeTests = ["tests/runtime/**/*.live.test.ts"];
 
+// The VM live suite (`make test-runtime-vm`, VM runtime plan WP1.6) boots
+// real KVM guests. Like the live tranches, its project exists only when the
+// command line names it, so `pnpm test` never runs it.
+const VM_RUNTIME_PROJECT = "runtime-vm";
+const vmRuntimeTests = ["tests/runtime/vm/**/*.vm.test.ts"];
+// Its macOS half (plan phase M, M1; `make test-runtime-vm-mac`): on a Mac the
+// same project runs these files instead, against a darwin-arm64 parts folder;
+// tests/runtime/vm/mac/coverage.ts names why each Linux file is not one of them.
+// One file for both hosts: the CLI-level files (cli-live.ts holds the few host differences)
+// and the files written against host-fixture.ts. tests/runtime/vm/mac/coverage.ts
+// SAME_FILE_ON_MAC names each one, and its test fails when the two lists differ.
+const vmBothHostsTests = ["tests/runtime/vm/cli-*.vm.test.ts", "tests/runtime/vm/mux.vm.test.ts"];
+const vmMacTests = ["tests/runtime/vm/mac/**/*.vm-mac.test.ts", ...vmBothHostsTests];
+// RUNFREE_TEST_VM_SUITE_HOST=darwin globs the Mac files on any host: the test
+// inventory (scripts/check-test-inventory.ts) checks both halves from Linux.
+const vmProjectTests = (process.env.RUNFREE_TEST_VM_SUITE_HOST ?? process.platform) === "darwin" ? vmMacTests : vmRuntimeTests;
+const projectSelected = (name: string): boolean => process.argv.slice(2).some((arg, index, args) => arg === `--project=${name}` || (arg === "--project" && args[index + 1] === name));
+const vmRuntimeSelected = projectSelected(VM_RUNTIME_PROJECT);
+
+// The VM measurement benches (`make bench-vm`, VM runtime plan WP7.3): they
+// record numbers (spec O2, O3), not pass/fail proofs, take minutes each and
+// boot real guests, so they are their own opt-in project, never part of
+// `pnpm test` or `make test-runtime-vm`.
+const BENCH_VM_PROJECT = "bench-vm";
+const benchVmTests = ["tests/runtime/vm/bench/**/*.bench.test.ts"];
+const benchVmSelected = projectSelected(BENCH_VM_PROJECT);
+
 // Every project runs on the pinned Git, never the host's
 // (tests/support/pinned-git.ts). Declared per project like the bundle setups;
 // it is idempotent, so running once per project costs a version check.
@@ -80,13 +107,14 @@ const cliE2eTests = ["e2e/**/*.test.ts"];
 const cliE2eLiveTests = ["e2e/**/*.live.test.ts"];
 // How many live files run at once, before the Docker memory cap
 // (`tests/runtime/live/workers.ts`).
-// Eight is the most the daemon's networks allow, not a memory figure: each
-// file holds three Docker networks, and Docker's default address pools give
-// out about thirty. Memory is the cap's job, so a small Docker VM still runs
-// one to four files. The core tier once ran two at a time because four
-// dropped a Docker Desktop daemon under memory pressure (2026-09-25); that
-// was before the cap, which now lowers both tiers the same way.
-const DEFAULT_LIVE_RUNTIME_WORKERS = 8;
+// Four, not the eight the daemon's networks allow (each file holds three
+// Docker networks; Docker's default address pools give out about thirty).
+// Memory is not the limit either; the cap handles that. The first full run at
+// eight on Docker Desktop (2026-12-16) failed 9 cases, mostly because the
+// 12 s MCP OAuth callback budget, the headless 30 s run timeout, and lifecycle
+// lock waits ran out under Docker contention. Set TEST_RUNTIME_WORKERS to
+// try more on a host that keeps up.
+const DEFAULT_LIVE_RUNTIME_WORKERS = 4;
 
 // Which live files the selected tier runs (`tests/runtime/live/tiers.ts`).
 // Core: the core files plus the mixed files, whose extended cases skip.
@@ -127,6 +155,9 @@ function selectedLiveRuntimeWorkers(): number {
 
 const commonExclude = [
   ...liveRuntimeTests,
+  ...vmRuntimeTests,
+  ...vmMacTests,
+  ...benchVmTests,
   ...cliE2eTests,
   "projects/**",
   // Maintainer-only and gitignored; it has its own local/scripts/vitest.config.ts.
@@ -191,6 +222,44 @@ const liveRuntimeProject: TestProjectConfiguration = {
     // of the run's 100+ spawns boots through tsx at ~1.5s.
     globalSetup: [pinnedGitSetup, "tests/support/build-live-bundles.ts"],
     sequence: { groupOrder: 3 },
+  },
+};
+
+const vmRuntimeProject: TestProjectConfiguration = {
+  extends: true,
+  test: {
+    name: VM_RUNTIME_PROJECT,
+    include: vmProjectTests,
+    // Neither host's VM globs exclude here: `include` alone picks this host's files (the two overlap on the CLI files).
+    exclude: commonExclude.filter((pattern) => !vmRuntimeTests.includes(pattern) && !vmMacTests.includes(pattern)),
+    // One file at a time: each file boots 2 GiB guests (VM-AG-10), and the
+    // leak check after each file must not see a sibling file's helpers.
+    pool: "forks",
+    maxWorkers: 1,
+    fileParallelism: false,
+    isolate: true,
+    // Hang backstops only; every wait in the fixture has its own deadline.
+    testTimeout: 5 * 60_000,
+    hookTimeout: 5 * 60_000,
+    sequence: { groupOrder: 6 },
+  },
+};
+
+const benchVmProject: TestProjectConfiguration = {
+  extends: true,
+  test: {
+    name: BENCH_VM_PROJECT,
+    include: benchVmTests,
+    exclude: commonExclude.filter((pattern) => !benchVmTests.includes(pattern)),
+    // One file at a time, one test at a time: a measurement beside another
+    // measures the contention, not the system.
+    pool: "forks",
+    maxWorkers: 1,
+    fileParallelism: false,
+    isolate: true,
+    testTimeout: 30 * 60_000,
+    hookTimeout: 30 * 60_000,
+    sequence: { groupOrder: 7 },
   },
 };
 
@@ -297,6 +366,8 @@ export default defineConfig({
         },
       },
       ...(liveRuntimeEnabled ? [liveRuntimeProject] : []),
+      ...(vmRuntimeSelected ? [vmRuntimeProject] : []),
+      ...(benchVmSelected ? [benchVmProject] : []),
       ...(cliE2eEnabled ? [cliE2eProject] : []),
       ...(cliE2eLiveEnabled ? [cliE2eLiveProject] : []),
     ],

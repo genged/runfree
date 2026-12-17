@@ -44,5 +44,13 @@ export type AdminState = {
   processRunner?: AdminProcessRunner;
   runtimeContext?: RuntimeContext;
   validatedRuntime?: RuntimeContext["validatedRuntime"];
+  /**
+   * Set only for the source-truth sync a session launch or `runfree up` asked
+   * to wait (`runtimeAdminWaitsForControlLock`): a control lock another
+   * operation holds is waited out, without blocking the event loop, within the
+   * launch lock window instead of refused at once. Two launches started
+   * together contend for that lock. Every other caller keeps failing fast.
+   */
+  controlLockWait?: boolean;
   tokenResolutionReceipts?: TokenResolutionReceipt[];
 };

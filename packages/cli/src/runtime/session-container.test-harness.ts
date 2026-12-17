@@ -81,7 +81,7 @@ export function sessionTestProjectInfo(): ProjectInfo {
     paths: {
       runfreeDir,
       agentEnvPath: path.join(runfreeDir, "config", "agent.env"),
-      claudeConfigPath: path.join(SESSION_TEST_STATE_ROOT, "claude.json"),
+      claudeConfigPath: path.join(SESSION_TEST_STATE_ROOT, "claude-json", "claude.json"),
       claudeMcpConfigPath: path.join(SESSION_TEST_STATE_ROOT, "mcp", "claude.json"),
       claudeDir: path.join(SESSION_TEST_STATE_ROOT, "claude"),
       codexDir: path.join(SESSION_TEST_STATE_ROOT, "codex"),

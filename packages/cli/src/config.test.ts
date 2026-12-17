@@ -117,6 +117,30 @@ describe("runfree config", () => {
     expect(() => readConfig(tmp)).toThrow("move .runfree aside and run `runfree init`");
   });
 
+  test("ensureProject refuses a project inside Runfree's own state, config or data root (through a parent link too) before any write", () => {
+    const env = { XDG_STATE_HOME: path.join(tmp, "xdg-state"), XDG_CONFIG_HOME: path.join(tmp, "xdg-config"), XDG_DATA_HOME: path.join(tmp, "xdg-data") };
+    const caDir = path.join(env.XDG_STATE_HOME, "runfree", "projects", "abc", "proxy-ca");
+    fs.mkdirSync(caDir, { recursive: true });
+    fs.writeFileSync(path.join(caDir, "ca.key"), "key\n", { mode: 0o600 });
+    // The project's path reaches <state>/proxy-ca through a link in a parent component.
+    const elsewhere = path.join(tmp, "elsewhere");
+    fs.mkdirSync(elsewhere);
+    fs.symlinkSync(path.dirname(caDir), path.join(elsewhere, "link"), "dir");
+    const linked = path.join(elsewhere, "link", "proxy-ca");
+    const templatesDir = path.join(tmp, "templates");
+    fs.mkdirSync(templatesDir);
+    for (const project of [linked, path.join(env.XDG_CONFIG_HOME, "runfree", "p"), path.join(env.XDG_DATA_HOME, "runfree")]) {
+      const before = fs.existsSync(project) ? fs.readdirSync(project) : undefined;
+      expect(() => ensureProject(project, templatesDir, env), project).toThrow(/refusing to share the project .*inside Runfree's own folder/);
+      expect(fs.existsSync(project) ? fs.readdirSync(project) : undefined, project).toEqual(before);
+    }
+    expect(fs.readdirSync(caDir)).toEqual(["ca.key"]);
+    // A project beside the roots is fine (the check names only Runfree's own folders).
+    fs.writeFileSync(path.join(templatesDir, "network-policy.json"), '{"version":2,"hosts":[]}\n');
+    fs.writeFileSync(path.join(templatesDir, "runfree.json"), '{"version":4,"agents":{"default":"claude"}}\n');
+    expect(() => ensureProject(path.join(tmp, "project"), templatesDir, env)).not.toThrow();
+  });
+
   test("ensureProject refuses a pre-v4 config before any project write", () => {
     const runfreeDir = path.join(tmp, ".runfree");
     fs.mkdirSync(runfreeDir, { recursive: true });

@@ -86,7 +86,7 @@ describe("test bundle setup", () => {
     const entry = path.join(tmp, "entry.ts");
     const outfile = path.join(tmp, "out", "runfree");
 
-    buildAll([{ entry, outfile, external: [], compile: true }], bunw);
+    buildAll([{ entry, outfile, external: [], compile: BUN_COMPILE_FLAGS }], bunw);
 
     const args = fs.readFileSync(argsLog, "utf8").trim().split("\n");
     expect(args.slice(0, 2 + BUN_COMPILE_FLAGS.length)).toEqual(["build", entry, ...BUN_COMPILE_FLAGS]);
@@ -97,7 +97,7 @@ describe("test bundle setup", () => {
   test("both suites spawn the CLI as the compiled executable", () => {
     for (const bundles of [UNIT_BUNDLES, LIVE_BUNDLES]) {
       expect(bundles.filter((spec) => spec.outfile === CLI_BINARY_PATH)).toEqual([
-        expect.objectContaining({ compile: true }),
+        expect.objectContaining({ compile: BUN_COMPILE_FLAGS }),
       ]);
     }
   });

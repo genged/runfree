@@ -73,6 +73,8 @@ export const RUNTIME_ASSET_DESCRIPTORS: readonly RuntimeAssetDescriptor[] = [
   proxyImage("proxy/admission.js"),
   proxyImage("proxy/approvals.js"),
   proxyImage("proxy/audit.js"),
+  proxyImage("proxy/bun-compat.js"),
+  proxyImage("proxy/bun.lock"),
   proxyImage("proxy/contracts/desired-network-policy.js"),
   proxyImage("proxy/contracts/effective-control.js"),
   proxyImage("proxy/contracts/host-services.js"),
@@ -85,6 +87,7 @@ export const RUNTIME_ASSET_DESCRIPTORS: readonly RuntimeAssetDescriptor[] = [
   proxyImage("proxy/contracts/session-admission.js"),
   proxyImage("proxy/contracts/session-file.js"),
   proxyImage("proxy/contracts/session-registry.js"),
+  proxyImage("proxy/contracts/vm-control.js"),
   proxyImage("proxy/contracts/write-approvals.js"),
   proxyImage("proxy/denial.js"),
   proxyImage("proxy/entrypoint.js"),
@@ -100,14 +103,15 @@ export const RUNTIME_ASSET_DESCRIPTORS: readonly RuntimeAssetDescriptor[] = [
   proxyImage("proxy/host-relay.js"),
   proxyImage("proxy/host-service-tunnel.js"),
   proxyImage("proxy/lfs-classify.js"),
+  proxyImage("proxy/main.js"),
   proxyImage("proxy/mcp-classify.js"),
   proxyImage("proxy/mockttp-adapter.js"),
   proxyImage("proxy/oauth-grant-shape.js"),
   proxyImage("proxy/oauth-mediation.js"),
   proxyImage("proxy/oauth-protocol-read.js"),
-  proxyImage("proxy/package-lock.json"),
   proxyImage("proxy/package.json"),
   proxyImage("proxy/policy.js"),
+  proxyImage("proxy/proxy-upstream.js"),
   proxyImage("proxy/resolved-hosts.js"),
   proxyImage("proxy/server.js"),
   proxyImage("proxy/session-admission-watch.js"),
@@ -117,6 +121,8 @@ export const RUNTIME_ASSET_DESCRIPTORS: readonly RuntimeAssetDescriptor[] = [
   proxyImage("proxy/session-files.js"),
   proxyImage("proxy/session-ip-reuse.js"),
   proxyImage("proxy/status.js"),
+  proxyImage("proxy/vm-control-receiver.js"),
+  proxyImage("proxy/vm-entry.js"),
   { path: "runtime-inputs.lock.json", roles: ["runtime-input-source"] as const },
   { path: "templates/network-policy.json", roles: ["project-template"] as const },
   { path: "templates/runfree.json", roles: ["project-template"] as const },
@@ -541,6 +547,7 @@ function rewriteRuntimeContractImports(filePath: string): void {
     ["@runfree/runtime-contracts/session-admission", path.join(outputRoot, "proxy", "contracts", "session-admission.js")],
     ["@runfree/runtime-contracts/session-file", path.join(outputRoot, "proxy", "contracts", "session-file.js")],
     ["@runfree/runtime-contracts/session-registry", path.join(outputRoot, "proxy", "contracts", "session-registry.js")],
+    ["@runfree/runtime-contracts/vm-control", path.join(outputRoot, "proxy", "contracts", "vm-control.js")],
     ["@runfree/runtime-contracts/write-approvals", path.join(outputRoot, "proxy", "contracts", "write-approvals.js")],
   ]);
   const source = fs.readFileSync(filePath, "utf8");
@@ -593,7 +600,7 @@ export function buildRuntime(): void {
   fs.mkdirSync(proxyRoot, { recursive: true });
   copyFile(path.join(repoRoot, "packages", "proxy", "Dockerfile"), path.join(proxyRoot, "Dockerfile"));
   writeRuntimeAsset(path.join(proxyRoot, "package.json"), proxyRuntimePackageJson());
-  copyFile(path.join(repoRoot, "packages", "proxy", "package-lock.json"), path.join(proxyRoot, "package-lock.json"));
+  copyFile(path.join(repoRoot, "packages", "proxy", "bun.lock"), path.join(proxyRoot, "bun.lock"));
   copyTree(path.join(repoRoot, "packages", "proxy", "dist"), proxyRoot, {
     include: (sourcePath) => sourcePath.endsWith(".js"),
     rewriteJs: true,

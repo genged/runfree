@@ -29,6 +29,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { TestRunner } from "vitest";
 import { runfreeStateRoot } from "../../../packages/cli/src/paths.ts";
 import { listSessionContainerRecordsV2 } from "../../../packages/cli/src/runtime/session-containers.ts";
 import { parseSessionContainerTopHandoff } from "../../../packages/cli/src/runtime/session-container-docker.ts";
@@ -662,11 +663,32 @@ export function readDurableSessionRecord(
 
 /**
  * A hang backstop for a detached CLI, not a budget. The tranches bound their
- * own live work; this only kills a spawn that has already lost its way, so it
- * sits far above the slowest legitimate `up` (a forced image build behind a
- * held barrier, measured at ~70 s).
+ * own live work; this only kills a spawn that has already lost its way, so its
+ * floor sits far above the slowest legitimate `up` (a forced image build
+ * behind a held barrier, measured at ~70 s).
+ *
+ * A run that holds a session (a held peer, a standing launch) legitimately
+ * lives as long as the case that started it, so the backstop also outlasts that
+ * case's own timeout. A fixed 8 min did not: on a loaded host the peer-scaling
+ * case runs past it, the backstop SIGKILLed peer owners mid-case (one while it
+ * waited for the lock to tear its session down), and the case then failed on
+ * the residue those dead owners left. The case's timeout is the budget; the
+ * margin lets the case's own cleanup end its runs before this fires.
  */
-const ASYNC_CLI_HANG_BACKSTOP_MS = 8 * 60_000;
+const ASYNC_CLI_HANG_BACKSTOP_FLOOR_MS = 8 * 60_000;
+const ASYNC_CLI_HANG_BACKSTOP_MARGIN_MS = 2 * 60_000;
+
+export function asyncCliHangBackstopMs(caseTimeoutMs: number | undefined): number {
+  const held = caseTimeoutMs !== undefined && Number.isFinite(caseTimeoutMs) && caseTimeoutMs >= 0
+    ? caseTimeoutMs + ASYNC_CLI_HANG_BACKSTOP_MARGIN_MS
+    : 0;
+  return Math.max(ASYNC_CLI_HANG_BACKSTOP_FLOOR_MS, held);
+}
+
+/** The backstop for a run started now: the running case's timeout, or the floor outside a case. */
+export function currentCaseHangBackstopMs(): number {
+  return asyncCliHangBackstopMs(TestRunner.getCurrentTest()?.timeout);
+}
 
 export type AsyncCliRun = Readonly<{
   completion: Promise<Readonly<{ status: number | null; output: string }>>;
@@ -702,7 +724,7 @@ export function startRunfree(fixture: LiveFixture, args: readonly string[], extr
       try { process.kill(-child.pid, "SIGKILL"); } catch { /* already exited */ }
     }
   };
-  const timeout = setTimeout(cancel, ASYNC_CLI_HANG_BACKSTOP_MS);
+  const timeout = setTimeout(cancel, currentCaseHangBackstopMs());
   void completion.then(() => clearTimeout(timeout), () => clearTimeout(timeout));
   return Object.freeze({ completion, cancel, pid: child.pid });
 }

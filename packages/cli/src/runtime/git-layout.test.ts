@@ -8,6 +8,7 @@ import { gitAtLeast, needsGit, pinnedGitVersion } from "../../../../tests/suppor
 import { projectInfo } from "../config.ts";
 
 import {
+  assertGitLayoutOutsideRunfreeRoots,
   assertHostGitSupportsRelativeWorktrees,
   classifyGitRepository,
   formatHostGitStatusLine,
@@ -622,5 +623,42 @@ describe("git repository classifier", () => {
     expect(result.kind).toBe("relative-linked");
     if (result.kind !== "relative-linked") throw new Error("expected linked worktree");
     expect(result.details.relativeGitDir.startsWith("worktrees/")).toBe(true);
+  });
+});
+
+describe("Git layout shares stay outside Runfree's own roots", () => {
+  test("a relative-linked worktree whose Git common dir is inside the state root (through a parent link) is refused; the project root alone is checked too", () => {
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rf-git-roots-")));
+    try {
+      const env = { XDG_STATE_HOME: path.join(tmp, "state"), XDG_CONFIG_HOME: path.join(tmp, "config"), XDG_DATA_HOME: path.join(tmp, "data") };
+      const control = path.join(env.XDG_STATE_HOME, "runfree", "projects", "abc", "control");
+      fs.mkdirSync(control, { recursive: true });
+      fs.symlinkSync(path.dirname(control), path.join(tmp, "link"), "dir");
+      const project = path.join(tmp, "work", "project");
+      fs.mkdirSync(project, { recursive: true });
+      const linked = {
+        version: 1,
+        kind: "relative-linked",
+        hostProjectRoot: project,
+        hostGitDir: path.join(tmp, "link", "control", "worktrees", "p"),
+        hostGitCommonDir: path.join(tmp, "link", "control"),
+        hostBase: tmp,
+        projectRel: "work/project",
+        commonRel: "link/control",
+        relativeGitDir: "../../link/control/worktrees/p",
+        containerBase: "/runfree-base",
+        containerProjectRoot: "/runfree-base/work/project",
+        containerCompatRoot: "/workspace",
+        containerGitCommonDir: "/runfree-base/link/control",
+        containerGitDir: "/runfree-base/link/control/worktrees/p",
+      } as const;
+      expect(() => assertGitLayoutOutsideRunfreeRoots(linked, env)).toThrow(/refusing to share the Git common dir .*inside Runfree's own folder/);
+      expect(() => assertGitLayoutOutsideRunfreeRoots({ ...linked, hostGitCommonDir: path.join(tmp, "work", ".git") }, env)).not.toThrow();
+      const workspace = { version: 1, kind: "workspace", hostProjectRoot: path.join(tmp, "link", "control"), containerProjectRoot: "/workspace", containerCompatRoot: "/workspace" } as const;
+      expect(() => assertGitLayoutOutsideRunfreeRoots(workspace, env)).toThrow(/refusing to share the project .*inside Runfree's own folder/);
+      expect(() => assertGitLayoutOutsideRunfreeRoots({ ...workspace, hostProjectRoot: project }, env)).not.toThrow();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

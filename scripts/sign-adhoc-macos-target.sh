@@ -58,7 +58,7 @@ fi
 
 artifact_dir="${RUNFREE_ARTIFACT_DIR:-${repo_root}/dist/homebrew}"
 build_dir="${artifact_dir}/build/${target}"
-binary="${build_dir}/runfree"
+binary="${build_dir}/$("${script_dir}/stage-release-archive.sh" binary-member)"
 archive="${artifact_dir}/runfree-${version}-${target}.tar.gz"
 
 if [ ! -f "${binary}" ]; then
@@ -103,12 +103,12 @@ codesign --verify --strict --verbose=2 "${binary}"
 "${script_dir}/macos-code-signing.sh" assert "${binary}"
 
 rm -f "${archive}" "${archive}.sha256"
-"${script_dir}/stage-release-archive.sh" stage "${build_dir}"
+"${script_dir}/stage-release-archive.sh" stage "${build_dir}" "${target}" "${version}"
 archive_members=()
 while IFS= read -r member; do
   [ -n "${member}" ] || continue
   archive_members+=("${member}")
-done < <("${script_dir}/stage-release-archive.sh" members)
+done < <("${script_dir}/stage-release-archive.sh" members "${target}" "${version}")
 tar -C "${build_dir}" -czf "${archive}" "${archive_members[@]}"
 
 # Check the bytes that come back out of the archive, not only the file that was
@@ -117,7 +117,7 @@ tar -C "${build_dir}" -czf "${archive}" "${archive_members[@]}"
 extract_dir="${tmp_dir}/final-artifact"
 mkdir -p "${extract_dir}"
 tar -xzf "${archive}" -C "${extract_dir}"
-final_binary="${extract_dir}/runfree"
+final_binary="${extract_dir}/$("${script_dir}/stage-release-archive.sh" binary-member)"
 codesign --verify --strict --verbose=2 "${final_binary}"
 "${script_dir}/macos-code-signing.sh" assert "${final_binary}"
 run_native_smoke_for_path "${final_binary}" "post-sign"

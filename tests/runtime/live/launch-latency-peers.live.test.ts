@@ -23,6 +23,7 @@
 // validation, reconcile/restore, lock hold, handoff/preflight, readiness and
 // exit phases to `LAUNCH_PEER_SCALING_REPORT` when set.
 
+import childProcess from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -156,6 +157,24 @@ function writePeerProbeProvider(dir: string): string {
   return script;
 }
 
+// What a missing watcher read leaves to go on: the provider's reads, the live
+// watcher processes, and the end of each project's watcher log.
+function watcherEvidence(fixture: LiveFixture, providerDir: string, peerWatcher: number): string {
+  const readsFile = path.join(providerDir, "reads");
+  const reads = fs.existsSync(readsFile) ? fs.readFileSync(readsFile, "utf8").trim() : "<none>";
+  const ps = childProcess.spawnSync("ps", ["-axo", "pid=,ppid=,args="], { encoding: "utf8" });
+  const watchers = (ps.stdout ?? "").split("\n").filter((line) => line.includes("credential sync --watch")).map((line) => line.trim());
+  const projects = path.join(fixture.env.XDG_STATE_HOME ?? "", "runfree", "projects");
+  const logs = (fs.existsSync(projects) ? fs.readdirSync(projects) : []).flatMap((id) => {
+    const log = path.join(projects, id, "token-auto-refresh.log");
+    return fs.existsSync(log) ? [`${id}: ${fs.readFileSync(log, "utf8").slice(-4000)}`] : [];
+  });
+  return describeOutput(
+    `peer watcher ${peerWatcher}; reads: ${reads}; watcher processes: ${watchers.join(" | ") || "<none>"}; watcher logs: ${logs.join(" || ") || "<none>"}`,
+    8000,
+  );
+}
+
 function peerProbeReads(dir: string): Array<Readonly<{ event: string; watcher: number; provider: number }>> {
   const file = path.join(dir, "reads");
   if (!fs.existsSync(file)) return [];
@@ -191,6 +210,12 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
     try {
       peers = await startHeldPeers(fixture, 1);
       releaseHoldMarker(fixture);
+      // The peer's new lifecycle record changed the image-cleanup inputs, so
+      // the first launch beside it runs that pass under the lock. Its cost
+      // grows with the host's whole image store, not with anything the warm
+      // peer path does, and it can spend the startup handoff allowance on its
+      // own. This launch takes it; the judged launch below must skip it.
+      launchClaudeTimed(fixture);
       const sampler = samplePeerRequests(peers.map((peer) => peer.container), `https://${SHARED_CREDENTIAL_HOST}/`);
       let launched: Readonly<{ status: number | null; output: string }>;
       try {
@@ -206,7 +231,8 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
       expect(milliseconds(launched.output, "runtime-validation")).toBeUndefined();
       expect(timing(launched.output, "startup:restore-sessions")).toContain("skipped warm-peer");
       expect(milliseconds(launched.output, "startup:reconcile-sessions")).toBeGreaterThanOrEqual(0);
-      expect(timing(launched.output, "launch-handoff")).toContain("minted");
+      expect(timing(launched.output, "image-cleanup"), describeOutput(launched.output)).toContain("skipped inputs-unchanged");
+      expect(timing(launched.output, "launch-handoff"), describeOutput(launched.output)).toContain("minted");
       for (const peer of peers) {
         expect(dockerOrThrow("peer state", ["inspect", "-f", "{{.State.Running}}", peer.container])).toBe("true");
       }
@@ -361,6 +387,7 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
     for (const value of [...counts, stress, runsPerCount]) expect(Number.isSafeInteger(value) && value >= 0).toBe(true);
     const samples: Array<Record<string, number | string | boolean | undefined>> = [];
     let peers: HeldPeer[] = [];
+    let failure: unknown;
     try {
       for (const count of [...counts, Math.max(stress, ...counts)]) {
         const churn = count === stress && count > 0;
@@ -379,13 +406,23 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
           samples.push({ peers: count, churn, run, wallMs: performance.now() - startedAt, ...warmPeerLaunchPhases(launched.output) });
         }
       }
-    } finally {
-      const report = process.env.LAUNCH_PEER_SCALING_REPORT;
-      if (report) fs.writeFileSync(report, `${JSON.stringify({ samples }, null, 2)}\n`);
-      releaseHoldMarker(fixture);
-      await endHeldPeers(peers);
-      await forceCleanSessions(fixture);
+    } catch (error) {
+      failure = error;
     }
+    // Cleanup runs on every path, as a `finally` would, but its residue check
+    // never replaces the failure that caused the residue: that error, not a
+    // residue report, says why the run stopped.
+    const report = process.env.LAUNCH_PEER_SCALING_REPORT;
+    if (report) fs.writeFileSync(report, `${JSON.stringify({ samples }, null, 2)}\n`);
+    releaseHoldMarker(fixture);
+    await endHeldPeers(peers);
+    try {
+      await forceCleanSessions(fixture);
+    } catch (cleanupError) {
+      if (failure === undefined) throw cleanupError;
+      failure = new AggregateError([failure, cleanupError], `${failure instanceof Error ? failure.message : String(failure)}; cleanup also failed`);
+    }
+    if (failure !== undefined) throw failure;
     // Path assertions only; the timings are the report's. Beside steady peers
     // every launch is warm; with none, the warm-empty path is taken.
     for (const sample of samples.filter((candidate) => !candidate.churn)) {
@@ -434,7 +471,10 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
       const exiting = startRunfree(fixture, ["claude"]);
       runs.push(exiting);
       const exitingContainer = await waitForLaunchContainer(exiting, () => sessionContainers(fixture).find((id) => !idle.has(id) && id !== peerContainer), "the exiting session");
-      const hung = await waitUntil(() => peerProbeReads(providerDir).find((read) => read.event === "watch-hang" && read.watcher !== peerWatcher), PEER_PROBE_WAIT_MS, "the exiting watcher's read");
+      const hung = await waitUntil(() => peerProbeReads(providerDir).find((read) => read.event === "watch-hang" && read.watcher !== peerWatcher), PEER_PROBE_WAIT_MS, "the exiting watcher's read")
+        .catch((error: unknown) => {
+          throw new Error(`${error instanceof Error ? error.message : String(error)}: ${watcherEvidence(fixture, providerDir, peerWatcher)}`);
+        });
       const peerReadsBefore = peerProbeReads(providerDir).filter((read) => read.event === "watch-done" && read.watcher === peerWatcher).length;
       const killed = docker(["kill", exitingContainer]);
       if (killed.status !== 0) {

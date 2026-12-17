@@ -68,7 +68,7 @@ function project(): ProjectInfo {
     paths: {
       runfreeDir,
       agentEnvPath: path.join(runfreeDir, "config", "agent.env"),
-      claudeConfigPath: path.join(STATE_ROOT, "claude.json"),
+      claudeConfigPath: path.join(STATE_ROOT, "claude-json", "claude.json"),
       claudeMcpConfigPath: path.join(STATE_ROOT, "mcp", "claude.json"),
       claudeDir: path.join(STATE_ROOT, "claude"),
       codexDir: path.join(STATE_ROOT, "codex"),
@@ -230,7 +230,7 @@ describe("canonical session-container template", () => {
       [layout.containerProjectRoot, expect.objectContaining({ source: PROJECT_ROOT, readOnly: false })],
       [layout.containerGitCommonDir, expect.objectContaining({ source: layout.hostGitCommonDir, readOnly: false })],
       ["/home/agent/.claude", expect.objectContaining({ source: path.join(STATE_ROOT, "claude"), readOnly: false })],
-      ["/home/agent/.claude.json", expect.objectContaining({ source: path.join(STATE_ROOT, "claude.json"), readOnly: false })],
+      ["/home/agent/.claude.json", expect.objectContaining({ source: path.join(STATE_ROOT, "claude-json", "claude.json"), readOnly: false })],
       ["/home/agent/.codex", expect.objectContaining({ source: path.join(STATE_ROOT, "codex"), readOnly: false })],
       ["/home/agent/.pi/agent", expect.objectContaining({ source: path.join(STATE_ROOT, "pi"), readOnly: false })],
       ["/home/agent/.gitconfig", expect.objectContaining({ readOnly: true })],

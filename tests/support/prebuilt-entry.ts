@@ -9,7 +9,9 @@
 //   - the CLI as the same bytecode-compiled executable `pnpm build:bin` ships
 //     (`scripts/bun-compile-flags.ts`), so the suites run the CLI users run,
 //     on Bun, and a start costs ~20 ms instead of ~180 ms for a Node bundle;
-//   - the proxy server and the test harnesses as bundles run under plain Node.
+//   - the proxy server as a compiled Bun executable of `server.test-entry.ts`,
+//     the runtime and bundle shape of the shipped `runfree-proxy`;
+//   - the test harnesses as bundles run under plain Node.
 //
 // When a build is absent (Bun not installed, or the globalSetup did not run),
 // the helpers fall back to the tsx invocation the harnesses always used, so
@@ -24,7 +26,8 @@ import { fileURLToPath } from "node:url";
 export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 export const CLI_ENTRY_SOURCE = path.join(repoRoot, "src", "cli.ts");
-export const PROXY_SERVER_ENTRY_SOURCE = path.join(repoRoot, "packages", "proxy", "src", "server.ts");
+// The proxy under test (spec VM-T-7): `main.ts` plus the test preloads.
+export const PROXY_TEST_ENTRY_SOURCE = path.join(repoRoot, "packages", "proxy", "src", "server.test-entry.ts");
 
 // Bundles that import the CLI's modules must sit exactly four directories
 // below the repo root: `admin/context.ts` falls back to resolving the package
@@ -35,18 +38,17 @@ export const CLI_BUILD_DIR = path.join(repoRoot, "node_modules", ".cache", "runf
 /** The compiled CLI executable. */
 export const CLI_BINARY_PATH = path.join(CLI_BUILD_DIR, "runfree");
 
-// The proxy bundle must live under `packages/proxy/`: `mockttp-adapter.ts`
-// loads pinned mockttp internals through `createRequire(import.meta.url)`,
-// which Bun leaves as runtime requires, so bare specifiers resolve relative to
-// the bundle location and must reach `packages/proxy/node_modules`.
-export const PROXY_SERVER_BUNDLE_PATH = path.join(
+// The proxy under test is not a Node bundle: it is the compiled Bun build of
+// `server.test-entry.ts` (`bun build --compile`), the same runtime and bundle
+// shape as the shipped `runfree-proxy` binary, with the read observer and the
+// umask preload compiled in (Bun ignores Node `--import` preloads).
+export const PROXY_TEST_BINARY_PATH = path.join(
   repoRoot,
-  "packages",
-  "proxy",
   "node_modules",
   ".cache",
   "runfree-tests",
-  "server.mjs",
+  "proxy",
+  "runfree-proxy-test",
 );
 
 // The live session-admission runners (`tests/runtime/session-admission-*.ts`)
@@ -69,6 +71,17 @@ function entryArgv(bundlePath: string, sourcePath: string): readonly string[] {
 }
 
 /**
+ * `RUNFREE_TEST_CLI=node` runs the CLI under Node with tsx even when the
+ * compiled executable was built: an A/B switch for telling a Bun runtime
+ * difference from a test or product fault.
+ */
+export const TEST_CLI_RUNTIME_ENV = "RUNFREE_TEST_CLI";
+
+function compiledCliSelected(): boolean {
+  return process.env[TEST_CLI_RUNTIME_ENV] !== "node" && fs.existsSync(CLI_BINARY_PATH);
+}
+
+/**
  * The process a spawned CLI would see as its own, for the in-process runner
  * (`in-process-cli.ts`): the compiled executable with Bun's virtual entry as
  * `argv[1]`, exactly as the shipped binary runs, or Node with tsx when it was
@@ -76,7 +89,7 @@ function entryArgv(bundlePath: string, sourcePath: string): readonly string[] {
  * (`resolveRunfreeSelfInvocation`), so a self-start runs the CLI under test.
  */
 export function cliProcessIdentity(): Readonly<{ execPath: string; entry: string; execArgv: readonly string[] }> {
-  if (fs.existsSync(CLI_BINARY_PATH)) return { execPath: CLI_BINARY_PATH, entry: "/$bunfs/root/runfree", execArgv: [] };
+  if (compiledCliSelected()) return { execPath: CLI_BINARY_PATH, entry: "/$bunfs/root/runfree", execArgv: [] };
   return { execPath: process.execPath, entry: CLI_ENTRY_SOURCE, execArgv: ["--import", "tsx"] };
 }
 
@@ -87,7 +100,7 @@ export type CliCommand = Readonly<{ command: string; args: readonly string[] }>;
  * test: the compiled executable, or Node with tsx when it was not built.
  */
 export function cliCommand(): CliCommand {
-  if (fs.existsSync(CLI_BINARY_PATH)) return { command: CLI_BINARY_PATH, args: [] };
+  if (compiledCliSelected()) return { command: CLI_BINARY_PATH, args: [] };
   return cliNodeCommand();
 }
 
@@ -100,9 +113,17 @@ export function cliNodeCommand(): CliCommand {
   return { command: process.execPath, args: ["--import", "tsx", CLI_ENTRY_SOURCE] };
 }
 
-/** Node argv (before server arguments) that runs the proxy server under test. */
-export function proxyServerEntryArgv(): readonly string[] {
-  return entryArgv(PROXY_SERVER_BUNDLE_PATH, PROXY_SERVER_ENTRY_SOURCE);
+export type ProxyServerCommand = Readonly<{ command: string; args: readonly string[] }>;
+
+/**
+ * The command that runs the proxy server under test: the compiled test build,
+ * or, when Bun was unavailable to build it, the same entry under Node and tsx
+ * (slower, and not the shipped runtime).
+ */
+export function proxyServerCommand(): ProxyServerCommand {
+  return fs.existsSync(PROXY_TEST_BINARY_PATH)
+    ? { command: PROXY_TEST_BINARY_PATH, args: ["server"] }
+    : { command: process.execPath, args: ["--import", "tsx", PROXY_TEST_ENTRY_SOURCE, "server"] };
 }
 
 /** Node argv (before harness arguments) that runs the credential watcher cancellation harness. */

@@ -141,7 +141,11 @@ export function writeFixtureRepo(policy: unknown): void {
 export async function runAdmin(
   action: () => void | Promise<void>,
   extraEnv: NodeJS.ProcessEnv = {},
-  stateOverrides: Readonly<{ policyAccess?: "effective-read-only"; validatedRuntime?: ReturnType<typeof tokenSyncValidatedRuntime> }> = {},
+  stateOverrides: Readonly<{
+    policyAccess?: "effective-read-only";
+    validatedRuntime?: ReturnType<typeof tokenSyncValidatedRuntime>;
+    controlLockWait?: boolean;
+  }> = {},
 ): Promise<AdminRunResult> {
   fs.mkdirSync(home, { recursive: true });
   const env = {
@@ -556,6 +560,17 @@ export function installTokenSyncDockerFake(options: {
   // /run, materialized from this fake's state, so the parser reads exactly
   // the bytes a proxy would emit.
   const fakeCredentialObservationBatch = (script: string, env: NodeJS.ProcessEnv): SpawnSyncReturns<string> => {
+    // The locked sync's exact re-observation before an effect reads the
+    // marker alone. FAKE_DOCKER_FENCE: `timeout` cuts that call at its time
+    // bound; `marker-swap` serves a replaced store's marker to it; `restart`
+    // restarts the proxy (FAKE_DOCKER_RESTART_ON_STATUS_ARM, a path that must
+    // not exist) while it is read.
+    const fence = !script.includes("held-token-names") && !script.includes("firewall-status") ? env.FAKE_DOCKER_FENCE : undefined;
+    if (fence === "timeout") return spawnTimeoutResult("docker");
+    // FAKE_DOCKER_PREFLIGHT=timeout cuts the credential preflight's batch (the
+    // consumers' acknowledgements with the marker) at its time bound.
+    if (env.FAKE_DOCKER_PREFLIGHT === "timeout" && script.includes("firewall-status")) return spawnTimeoutResult("docker");
+    if (fence === "restart" && env.FAKE_DOCKER_RESTART_ON_STATUS_ARM) fs.writeFileSync(`${env.FAKE_DOCKER_RESTART_ON_STATUS_ARM}.restarted`, "");
     // A transient failure of the exec that lists the held tokens.
     if (env.FAKE_DOCKER_SECRET_LIST_STATUS && script.includes("held-token-names")) {
       return spawnResult({ status: Number(env.FAKE_DOCKER_SECRET_LIST_STATUS), stderr: "transient exec failure\n" });
@@ -581,7 +596,7 @@ export function installTokenSyncDockerFake(options: {
         // Simulates the proxy's token store being replaced once the trigger
         // file exists (the fake `op` creates its log on first resolution).
         const swapTrigger = env.FAKE_DOCKER_MARKER_SWAP_AFTER ?? env.FAKE_DOCKER_MARKER_SWAP_FLAG;
-        fs.writeFileSync(at("/run/runfree-runtime-validation.json"), refusal === "stale" || swapTrigger && fs.existsSync(swapTrigger)
+        fs.writeFileSync(at("/run/runfree-runtime-validation.json"), refusal === "stale" || fence === "marker-swap" || (swapTrigger && fs.existsSync(swapTrigger))
           ? JSON.stringify({ ...JSON.parse(validationMarkerJson), proofVersion: 999 })
           : env.FAKE_DOCKER_VALIDATION_MARKER_JSON ?? validationMarkerJson);
       }
@@ -815,8 +830,12 @@ export function installTokenSyncDockerFake(options: {
   return { dockerLog, fakeBin, heldTokens: fakeProxySecretStore };
 }
 
-export function installFakeOp(fakeBin: string, options: { exitCode?: number; logPath?: string; output?: string; stderr?: string } = {}): void {
+export function installFakeOp(
+  fakeBin: string,
+  options: { exitCode?: number; logPath?: string; output?: string; stderr?: string; onCall?: (args: readonly string[]) => void } = {},
+): void {
   registerFakeCommand(path.join(fakeBin, "op"), (args, spawnOptions) => {
+    options.onCall?.(args);
     if (options.logPath !== undefined) fs.appendFileSync(options.logPath, `${JSON.stringify({ args })}\n`);
     const env = envFromSpawnOptions(spawnOptions);
     if (args[0] !== "read") return spawnResult({ status: 2 });

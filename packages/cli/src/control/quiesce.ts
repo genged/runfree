@@ -10,6 +10,8 @@ import {
 } from "../runtime/sessions.ts";
 import type { RuntimeContext, RuntimeIO } from "../runtime/types.ts";
 import { migrateControlApprovalRecord } from "./approval-migration.ts";
+import { remedy } from "../remedies.ts";
+import { vmLiveSessions } from "../runtime/live-sessions.ts";
 
 // A quiesce refusal names a domain condition (another lifecycle or control
 // change is in progress, live sessions are running) with the operator's next
@@ -35,7 +37,7 @@ export class LivePerSessionAgentsError extends ProjectQuiesceError {
   }
 }
 
-function refuseLivePerSessionAgents(context: RuntimeContext, allowLiveSessions: boolean): void {
+async function refuseLivePerSessionAgents(context: RuntimeContext, allowLiveSessions: boolean): Promise<void> {
   const projectId = projectHash(context.projectRoot);
   const peek = peekSessionContainerRecordsV2(context.project.paths.stateDir, {
     projectId,
@@ -68,6 +70,24 @@ function refuseLivePerSessionAgents(context: RuntimeContext, allowLiveSessions: 
       }\nstop the named session${live.length === 1 ? "" : "s"}, then retry the control change`,
     );
   }
+  // VM sessions live in the project daemon only (spec VM-PD-4a); one that
+  // does not answer may still run sessions, so it refuses too (R-2).
+  const vm = await vmLiveSessions(context);
+  if (vm.kind === "live") {
+    throw new LivePerSessionAgentsError(
+      `control change deferred because ${vm.count} agent VM session${vm.count === 1 ? " is" : "s are"} running; `
+        + "end the session" + (vm.count === 1 ? "" : "s") + ", then retry the control change",
+    );
+  }
+  if (vm.kind === "unknown") {
+    // Review L3: only a hung daemon is reclaimed by `stop --force`; an unsafe
+    // `vm/` folder fails that command's own check too, and its message names
+    // the fix (chmod, or remove it).
+    throw new ProjectQuiesceError(vm.hung
+      ? `control change deferred because the project daemon does not answer (${vm.reason}); stop it with \`${remedy.stop()} --force\`, then retry the control change`
+      : `control change deferred because the project daemon's sessions could not be read: ${vm.reason}`);
+  }
+
 }
 
 /**
@@ -92,7 +112,7 @@ export async function withQuiescedProject<T>(
   const lock = await tryAcquireProjectLifecycleLockWithRetry(context, options.lifecycleLockRetry);
   if (!lock) throw new ProjectQuiesceError("another Runfree runtime lifecycle or control change is in progress");
   try {
-    refuseLivePerSessionAgents(context, options.allowLiveSessions === true);
+    await refuseLivePerSessionAgents(context, options.allowLiveSessions === true);
     // The one funnel every approvals writer crosses. Migration needs the
     // lifecycle lock and must not be a side effect of reading, so this prelude
     // is where it belongs: reaching any writer beyond this point implies the

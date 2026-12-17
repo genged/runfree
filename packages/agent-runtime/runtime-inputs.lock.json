@@ -9,6 +9,9 @@
     },
     "proxyBase": {
       "ref": "ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd"
+    },
+    "bun": {
+      "ref": "oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643"
     }
   },
   "apt": {
@@ -83,7 +86,204 @@
   },
   "npm": {
     "agentToolsPackageLock": "agent/agent-tools/package-lock.json",
-    "proxyPackageLock": "proxy/package-lock.json",
+    "proxyBunLock": "proxy/bun.lock",
     "pnpmVersion": "10.34.8"
+  },
+  "vm": {
+    "images": {
+      "buildkit": {
+        "ref": "moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe"
+      },
+      "rust": {
+        "ref": "rust:1.100.0-alpine3.24@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33"
+      },
+      "ubuntu": {
+        "ref": "ubuntu:24.04@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289"
+      }
+    },
+    "ubuntuArchive": {
+      "url": "https://archive.ubuntu.com/ubuntu",
+      "suites": [
+        "noble",
+        "noble-updates",
+        "noble-security"
+      ],
+      "components": [
+        "main",
+        "universe"
+      ]
+    },
+    "debs": {
+      "kernelImage": {
+        "package": "linux-image-6.8.0-155-generic",
+        "version": "6.8.0-155.155",
+        "filename": "pool/main/l/linux-signed/linux-image-6.8.0-155-generic_6.8.0-155.155_amd64.deb",
+        "sha256": "eab1d540837a2c00ef51d32292eeaebff4513356c8de77de90889c989b1723fd"
+      },
+      "kernelModules": {
+        "package": "linux-modules-6.8.0-155-generic",
+        "version": "6.8.0-155.155",
+        "filename": "pool/main/l/linux/linux-modules-6.8.0-155-generic_6.8.0-155.155_amd64.deb",
+        "sha256": "724188657b98fa17f6d7119d19bacdc51128865e01434a7578255f8a92d0fee8"
+      },
+      "busybox": {
+        "package": "busybox-static",
+        "version": "1:1.36.1-6ubuntu3.1",
+        "filename": "pool/main/b/busybox/busybox-static_1.36.1-6ubuntu3.1_amd64.deb",
+        "sha256": "944b2728f53ceb3916cec2c962873c9951e612408099601751db2a0a5d81e0ed"
+      },
+      "virtiofsd": {
+        "package": "virtiofsd",
+        "version": "1.10.0-1ubuntu0.1",
+        "filename": "pool/universe/r/rust-virtiofsd/virtiofsd_1.10.0-1ubuntu0.1_amd64.deb",
+        "sha256": "8069325e87cd4485fdb4dd2dde0e54dc68345847c92a1f5d9e9916dadd549b07"
+      },
+      "libc6": {
+        "package": "libc6",
+        "version": "2.39-0ubuntu8.13",
+        "filename": "pool/main/g/glibc/libc6_2.39-0ubuntu8.13_amd64.deb",
+        "sha256": "e6fe66bfd5bbb40043020611458689937464965f928832128bb952deb6c4e37f"
+      },
+      "libgccS1": {
+        "package": "libgcc-s1",
+        "version": "14.2.0-4ubuntu2~24.04.2",
+        "filename": "pool/main/g/gcc-14/libgcc-s1_14.2.0-4ubuntu2~24.04.2_amd64.deb",
+        "sha256": "7f73898296df2842701361260233d9938c7d3b4a8bbdf358db315ad7f156f193"
+      },
+      "libseccomp2": {
+        "package": "libseccomp2",
+        "version": "2.5.5-1ubuntu3.1",
+        "filename": "pool/main/libs/libseccomp/libseccomp2_2.5.5-1ubuntu3.1_amd64.deb",
+        "sha256": "33fc96f1e008d27c042a3db9bcd16f7f4d49e866f7a3141b758a799328dbdc3f"
+      },
+      "libcapNg0": {
+        "package": "libcap-ng0",
+        "version": "0.8.4-2build2",
+        "filename": "pool/main/libc/libcap-ng/libcap-ng0_0.8.4-2build2_amd64.deb",
+        "sha256": "cf1e9437ac7ddf6539dbe87b68858cbdef84d78c6aac243ab3b6e564a52ed930"
+      },
+      "cpio": {
+        "package": "cpio",
+        "version": "2.15+dfsg-1ubuntu2.1",
+        "filename": "pool/main/c/cpio/cpio_2.15+dfsg-1ubuntu2.1_amd64.deb",
+        "sha256": "fbac731755302d218d785b4c391530e7773527f553e24946f9580636a47641b2"
+      },
+      "zstd": {
+        "package": "zstd",
+        "version": "1.5.5+dfsg2-2ubuntu0.1",
+        "filename": "pool/main/libz/libzstd/zstd_1.5.5+dfsg2-2ubuntu0.1_amd64.deb",
+        "sha256": "b4b2eb8543555897d07fa90c7804fc697d905d6535ffdedfb622266186ab9b84"
+      },
+      "utilLinux": {
+        "package": "util-linux",
+        "version": "2.39.3-9ubuntu6.7",
+        "filename": "pool/main/u/util-linux/util-linux_2.39.3-9ubuntu6.7_amd64.deb",
+        "sha256": "87935e6e31f3619836c2976dfd3febf4c0f9a4a5b9c63a40adc77934f2ad5086"
+      },
+      "squashfsTools": {
+        "package": "squashfs-tools",
+        "version": "1:4.6.1-1build1",
+        "filename": "pool/main/s/squashfs-tools/squashfs-tools_4.6.1-1build1_amd64.deb",
+        "sha256": "87fae263846bab255d4a51ad9fc623685497ad830db60758dde39589c9fdadcb"
+      },
+      "liblzo2": {
+        "package": "liblzo2-2",
+        "version": "2.10-2build4",
+        "filename": "pool/main/l/lzo2/liblzo2-2_2.10-2build4_amd64.deb",
+        "sha256": "e0d13be155013138b8db4cfe68212b866080af661c78302c2eab0d2f9d0d454e"
+      }
+    },
+    "darwinArm64": {
+      "ubuntuArchive": {
+        "url": "https://ports.ubuntu.com/ubuntu-ports",
+        "suites": [
+          "noble",
+          "noble-updates",
+          "noble-security"
+        ],
+        "components": [
+          "main",
+          "universe"
+        ]
+      },
+      "rustStd": {
+        "target": "aarch64-unknown-linux-musl",
+        "url": "https://static.rust-lang.org/dist/2026-11-12/rust-std-1.100.0-aarch64-unknown-linux-musl.tar.gz",
+        "sha256": "5235fa80ea00db787e10a9220da69917e906d1c7734a20346b546300368b2b83"
+      },
+      "bun": {
+        "target": "linux-aarch64",
+        "url": "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-aarch64.zip",
+        "sha256": "18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84"
+      },
+      "debs": {
+        "kernelImage": {
+          "package": "linux-image-6.8.0-155-generic",
+          "version": "6.8.0-155.155",
+          "filename": "pool/main/l/linux-signed/linux-image-6.8.0-155-generic_6.8.0-155.155_arm64.deb",
+          "sha256": "0f9404069dc2cf485093e1a976b1efe627a67569f6dafaed72cc81dad6d6c8ee"
+        },
+        "kernelModules": {
+          "package": "linux-modules-6.8.0-155-generic",
+          "version": "6.8.0-155.155",
+          "filename": "pool/main/l/linux/linux-modules-6.8.0-155-generic_6.8.0-155.155_arm64.deb",
+          "sha256": "55ef059894d12e08c128676ec099011913e1dc15a68cf70e7a06bb0c242e51cd"
+        },
+        "busybox": {
+          "package": "busybox-static",
+          "version": "1:1.36.1-6ubuntu3.1",
+          "filename": "pool/main/b/busybox/busybox-static_1.36.1-6ubuntu3.1_arm64.deb",
+          "sha256": "d96535e0402c011e0ee43449799df2f4504d44b842e4f2b3a6cbc845508eaafc"
+        },
+        "libc6": {
+          "package": "libc6",
+          "version": "2.39-0ubuntu8.13",
+          "filename": "pool/main/g/glibc/libc6_2.39-0ubuntu8.13_arm64.deb",
+          "sha256": "c8440b6380f1a4a541cab5f7b9beac779f8d60a783aa2f93e54e217da6d6f1b8"
+        },
+        "libcapNg0": {
+          "package": "libcap-ng0",
+          "version": "0.8.4-2build2",
+          "filename": "pool/main/libc/libcap-ng/libcap-ng0_0.8.4-2build2_arm64.deb",
+          "sha256": "ffaaedcfab1d1cc48997f09e88b6664f2cc7cba1c7e15bf1078084f512697d4d"
+        },
+        "utilLinux": {
+          "package": "util-linux",
+          "version": "2.39.3-9ubuntu6.7",
+          "filename": "pool/main/u/util-linux/util-linux_2.39.3-9ubuntu6.7_arm64.deb",
+          "sha256": "88779eb2d821a5d27f800dcb8123a3c34032ab25ccc9a2719e8013b05b78754d"
+        },
+        "e2fsprogs": {
+          "package": "e2fsprogs",
+          "version": "1.47.0-2.4~exp1ubuntu4.1",
+          "filename": "pool/main/e/e2fsprogs/e2fsprogs_1.47.0-2.4~exp1ubuntu4.1_arm64.deb",
+          "sha256": "95f305751689654f41813818f9d4f029880072657d2ee7a1a27b7d19e02a53e6"
+        },
+        "libext2fs2": {
+          "package": "libext2fs2t64",
+          "version": "1.47.0-2.4~exp1ubuntu4.1",
+          "filename": "pool/main/e/e2fsprogs/libext2fs2t64_1.47.0-2.4~exp1ubuntu4.1_arm64.deb",
+          "sha256": "f32a0f3298b60aa158c3bae59ba5ebef9de600901bb1918d3ee133ba58cd4648"
+        },
+        "libcomErr2": {
+          "package": "libcom-err2",
+          "version": "1.47.0-2.4~exp1ubuntu4.1",
+          "filename": "pool/main/e/e2fsprogs/libcom-err2_1.47.0-2.4~exp1ubuntu4.1_arm64.deb",
+          "sha256": "7bc569801d708551dd1eb8bf41feaadbc6191344e65d17f26ecf73a6f5b701dd"
+        },
+        "libblkid1": {
+          "package": "libblkid1",
+          "version": "2.39.3-9ubuntu6.7",
+          "filename": "pool/main/u/util-linux/libblkid1_2.39.3-9ubuntu6.7_arm64.deb",
+          "sha256": "9ed2e840b3d76ff446f0cf5a8718752b35af61341894f243fde2a9e30c196824"
+        },
+        "libuuid1": {
+          "package": "libuuid1",
+          "version": "2.39.3-9ubuntu6.7",
+          "filename": "pool/main/u/util-linux/libuuid1_2.39.3-9ubuntu6.7_arm64.deb",
+          "sha256": "f414f9ddfced24c07a4c3a3c1042eea3deb48a932b15787b137d027334fe8989"
+        }
+      }
+    }
   }
 }

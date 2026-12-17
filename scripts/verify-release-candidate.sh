@@ -70,9 +70,16 @@ tar -xzf "${archive}" -C "${candidate_dir}"
 while IFS= read -r member; do
   [ -n "${member}" ] || continue
   [ -e "${candidate_dir}/${member}" ] || die "release archive ${archive_name} is missing ${member}"
-done < <("${script_dir}/stage-release-archive.sh" members)
+done < <("${script_dir}/stage-release-archive.sh" members "${target}" "${version}")
 
-binary="${candidate_dir}/runfree"
+# The VM parts the binary will hash before each use (VM-AST-3): the folder
+# must hold exactly what its SHA256SUMS lists.
+if "${script_dir}/stage-release-archive.sh" has-vm-parts "${target}"; then
+  "${script_dir}/stage-release-archive.sh" check-vm-parts "${candidate_dir}/libexec/runfree/${version}" \
+    || die "release archive ${archive_name} carries VM parts that do not match their SHA256SUMS"
+fi
+
+binary="${candidate_dir}/$("${script_dir}/stage-release-archive.sh" binary-member)"
 [ -x "${binary}" ] || die "extracted runfree is not executable: ${binary}"
 
 reported_version="$("${binary}" version)"

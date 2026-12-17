@@ -7,7 +7,7 @@ import { hostRulesCommand, isHttpMethod, normalizeHostname, type PolicyJson } fr
 
 import { remedy } from "../packages/cli/src/remedies.ts";
 
-export type BlockedHostStatus = "missing" | "allowlisted" | "request-shape" | "host-service" | "oauth-endpoint";
+export type BlockedHostStatus = "missing" | "allowlisted" | "request-shape" | "host-service" | "oauth-endpoint" | "request-body";
 
 export type BlockedHostDiagnostic = {
   host: string;
@@ -52,6 +52,11 @@ const SHAPE_DENIAL_REASONS = new Set(["method-not-allowed", "path-not-allowed", 
 // host is allowed, so neither `host add` nor a rule change is the remedy:
 // the MCP server whose login uses it is enabled again, or revoked.
 const OAUTH_ENDPOINT_DENIAL_REASON = "oauth-endpoint-not-mediated";
+
+// A request body over the proxy's fixed per-request limit (413). The host is
+// allowed and no policy change raises the limit: the remedy is a smaller
+// body, so neither `host add` nor a rule change is suggested.
+const REQUEST_BODY_DENIAL_REASON = "request-body-too-large";
 
 // Structured `proxy-denial:` event from proxy stdout. Unknown fields are
 // tolerated; only the fields used here are typed.
@@ -185,6 +190,7 @@ type DenialOccurrence = {
   method?: string;
   hostServiceReason?: string;
   oauthEndpoint?: true;
+  requestBody?: true;
   port?: number;
   mcpOAuthIssuer?: McpOAuthIssuerDiagnostic;
   count: number;
@@ -246,6 +252,10 @@ function denialOccurrencesFromEvents(events: ProxyDenialEvent[]): DenialOccurren
     }
     if (event.reason === OAUTH_ENDPOINT_DENIAL_REASON) {
       occurrences.push({ host, key: `${host}\0${OAUTH_ENDPOINT_DENIAL_REASON}`, oauthEndpoint: true, count: suppressed ?? 1 });
+      continue;
+    }
+    if (event.reason === REQUEST_BODY_DENIAL_REASON) {
+      occurrences.push({ host, key: `${host}\0${REQUEST_BODY_DENIAL_REASON}`, requestBody: true, count: suppressed ?? 1 });
       continue;
     }
     occurrences.push({
@@ -326,6 +336,9 @@ export function diagnoseBlockedHosts(logs: string, policy: PolicyJson, limit = 5
         commandKind: "inspect" as const,
         count,
       };
+    }
+    if (occurrence.requestBody) {
+      return { host, status: "request-body" as const, reason: REQUEST_BODY_DENIAL_REASON, count };
     }
     if (reason !== undefined) {
       return {

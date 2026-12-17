@@ -144,7 +144,9 @@ describe("interactive approval lifecycle", () => {
     vi.mocked(text).mockReset().mockImplementation(waitForInput);
   });
 
-  function watcher(initial: PendingApprovalRecord | PendingApprovalRecord[] = record, kind: "watch" | "list" = "watch") {
+  // The proxy channel is async (the VM backend's is a socket), so a test that
+  // acts on the first prompt lets the command reach it first (`reachPrompt`).
+  async function watcher(initial: PendingApprovalRecord | PendingApprovalRecord[] = record, kind: "watch" | "list" = "watch") {
     let pending = Array.isArray(initial) ? initial : [initial];
     const decisions: unknown[] = [];
     let heartbeats = 0;
@@ -174,6 +176,7 @@ describe("interactive approval lifecycle", () => {
       decisions,
       io,
       setPending: (next: PendingApprovalRecord[]) => { pending = next; },
+      reachPrompt: () => vi.advanceTimersByTimeAsync(0),
       heartbeats: () => heartbeats,
       stop: async () => {
         process.emit("SIGINT");
@@ -187,8 +190,9 @@ describe("interactive approval lifecycle", () => {
 
   test.each([false, true])("dismisses a removed request and can approve its retry (MCP: %s)", async (mcp) => {
     const initial = { ...record, ...(mcp ? { mcp: { agent: "codex" as const, server: "example", method: "tools/call", tool: "create" } } : {}) };
-    const watch = watcher(initial);
+    const watch = await watcher(initial);
     try {
+      await watch.reachPrompt();
       watch.setPending([]);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(promptSignal?.aborted).toBe(true);
@@ -206,7 +210,7 @@ describe("interactive approval lifecycle", () => {
 
   test("dismisses the duration prompt and keeps the heartbeat alive while waiting", async () => {
     vi.mocked(select).mockResolvedValueOnce("ttl");
-    const watch = watcher();
+    const watch = await watcher();
     try {
       await vi.advanceTimersByTimeAsync(20_000);
       expect(text).toHaveBeenCalledOnce();
@@ -223,8 +227,9 @@ describe("interactive approval lifecycle", () => {
   test("rechecks after input before saving a rule or submitting a decision", async () => {
     let submit: (choice: string) => void = () => {};
     vi.mocked(select).mockImplementationOnce(() => new Promise((resolve) => { submit = resolve; }));
-    const watch = watcher({ ...record, mcp: { agent: "codex", server: "example", method: "tools/call", tool: "create" } });
+    const watch = await watcher({ ...record, mcp: { agent: "codex", server: "example", method: "tools/call", tool: "create" } });
     try {
+      await watch.reachPrompt();
       watch.setPending([]);
       submit("save-tool");
       await vi.advanceTimersByTimeAsync(0);
@@ -237,8 +242,9 @@ describe("interactive approval lifecycle", () => {
   });
 
   test("user cancellation leaves the request pending without repeating the prompt", async () => {
-    const watch = watcher();
+    const watch = await watcher();
     try {
+      await watch.reachPrompt();
       dismiss();
       await vi.advanceTimersByTimeAsync(2_000);
       expect(select).toHaveBeenCalledOnce();
@@ -250,7 +256,7 @@ describe("interactive approval lifecycle", () => {
     }
   });
   test("keeps cancellation final when the pending snapshot is unavailable", async () => {
-    const watch = watcher();
+    const watch = await watcher();
     const capture = watch.io.capture;
     let unavailable = true;
     watch.io.capture = (command, args, options) => unavailable && args.some((arg) => arg.includes("const records = []"))
@@ -271,7 +277,7 @@ describe("interactive approval lifecycle", () => {
   test("retries the remaining request when reads fail after the first decision", async () => {
     const second = { ...record, id: "b".repeat(32) };
     vi.mocked(select).mockResolvedValueOnce("request");
-    const watch = watcher([record, second]);
+    const watch = await watcher([record, second]);
     const capture = watch.io.capture;
     let unavailable = true;
     watch.io.capture = (command, args, options) => unavailable && watch.decisions.length === 1 && args.some((arg) => arg.includes("const records = []"))
@@ -291,7 +297,7 @@ describe("interactive approval lifecycle", () => {
 
   test.each(["watch", "list"] as const)("retries a still-pending request after a transient decision-write failure (%s)", async (kind) => {
     vi.mocked(select).mockResolvedValueOnce("request");
-    const watch = watcher(record, kind);
+    const watch = await watcher(record, kind);
     const capture = watch.io.capture;
     let failed = false;
     watch.io.capture = (command, args, options) => {
@@ -321,7 +327,7 @@ describe("interactive approval lifecycle", () => {
       if (signal?.aborted) dismiss();
       else signal?.addEventListener("abort", dismiss, { once: true });
     }));
-    const watch = watcher();
+    const watch = await watcher();
     const capture = watch.io.capture;
     let unavailable = true;
     watch.io.capture = (command, args, options) => {

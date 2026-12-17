@@ -46,10 +46,24 @@ export const DENIAL_REASONS = [
   "host-service-unavailable",
   "host-service-capacity",
   "oauth-endpoint-not-mediated",
+  "request-body-too-large",
   "policy-denied",
 ] as const;
 
 export type DenialReason = typeof DENIAL_REASONS[number];
+
+// The request body limit, per request, on every backend (VM runtime spec
+// VM-PX-13, D38). The proxy buffers a request body before it decides, at a
+// peak of about five times the body, and the proxy VM has a fixed 1 GiB. A
+// body over this gets a 413 before credential injection, DNS lookup and
+// upstream connect, and the proxy keeps nothing past the limit. Streaming of bodies the
+// proxy need not inspect is the follow-up that lifts it.
+export const REQUEST_BODY_LIMIT_BYTES = 64 * 1024 * 1024;
+
+export function formatMiB(bytes: number): string {
+  const mib = bytes / (1024 * 1024);
+  return `${Number.isInteger(mib) ? mib : mib.toFixed(1)} MiB`;
+}
 
 // Request-shape denials are coalesced per (host, reason, method) instead of
 // (host, reason) so doctor sees every distinct denied method per host.
@@ -106,6 +120,7 @@ const DENIAL_REASON_TEXT: Record<DenialReason, string> = {
   "host-service-unavailable": "the host-service gateway or the host service is not available",
   "host-service-capacity": "too many host-service connections are already open",
   "oauth-endpoint-not-mediated": "an OAuth token or client registration request to an endpoint the proxy does not mediate",
+  "request-body-too-large": `the request body is larger than the proxy's limit of ${formatMiB(REQUEST_BODY_LIMIT_BYTES)}`,
   // Defensive catch-all for a denial no earlier classification arm named. The
   // 403 body carries the precise message; this text serves doctor/summary.
   "policy-denied": "blocked by proxy policy",
@@ -166,6 +181,9 @@ export type ShapeDenialBodyDetails = {
   oauthUnlistedClientIdUrl?: boolean;
   // Why an OAuth-shaped request was refused as not mediated.
   oauthEndpoint?: OAuthEndpointDenialDetails;
+  // How a request body passed the limit: by its declared size (the size, from
+  // a header the proxy parsed as a number) or by growing past it.
+  requestBody?: { declaredBytes?: number; limitBytes: number };
 };
 
 // The parts of an unmediated-OAuth refusal a denial body shows. Every value
@@ -505,6 +523,29 @@ export function syntheticDenialBody(rawHost: string, reason: DenialReason, detai
       "",
       ...oauthEndpointLines(host, details?.oauthEndpoint),
       ...(host !== UNPARSEABLE_HOST ? [`Current rules: runfree host explain ${host}`] : []),
+    ].join("\n")}\n`;
+  }
+  if (reason === "request-body-too-large") {
+    const method = details?.method !== undefined ? displayMethod(details.method) : undefined;
+    const path = safePathname(details?.path);
+    const body = details?.requestBody;
+    const limit = formatMiB(body?.limitBytes ?? REQUEST_BODY_LIMIT_BYTES);
+    return `${[
+      "Runfree blocked this request.",
+      "",
+      `  host:   ${host}`,
+      ...(method !== undefined ? [`  method: ${method}`] : []),
+      ...(path !== undefined ? [`  path:   ${path}`] : []),
+      `  reason: ${DENIAL_REASON_TEXT[reason]}`,
+      "",
+      body?.declaredBytes !== undefined
+        ? `The request declared a body of ${formatMiB(body.declaredBytes)}; the proxy accepts at most ${limit} per request.`
+        : `The request body grew past ${limit}, the most the proxy accepts per request.`,
+      "The request was not sent, and no credential was added to it. Send a",
+      "smaller body: split the upload into parts, or upload the data another way.",
+      "No policy change raises this limit.",
+      "",
+      "This block is enforced by the Runfree proxy outside the agent container.",
     ].join("\n")}\n`;
   }
   if (reason === "missing-admission-record" && host !== UNPARSEABLE_HOST) {

@@ -100,6 +100,20 @@ describe("verification lane", () => {
     expect(readRepoFile(".bun-version")).toMatch(/^\d+\.\d+\.\d+\n$/);
   });
 
+  // The proxy image compiles the proxy binary with the same Bun (spec D25,
+  // plan D-8): the locked `oven/bun` image tag carries `.bun-version`, and the
+  // Dockerfile takes its Bun only from that locked build argument.
+  test("the proxy image's Bun build stage uses the .bun-version Bun", () => {
+    const version = readRepoFile(".bun-version").trim();
+    const lock = JSON.parse(readRepoFile("packages/agent-runtime/runtime-inputs.lock.json")) as {
+      images: { bun: { ref: string } };
+    };
+    expect(lock.images.bun.ref).toMatch(new RegExp(`^oven/bun:${version.replaceAll(".", "\\.")}-slim@sha256:[a-f0-9]{64}$`));
+    const dockerfile = readRepoFile("packages/proxy/Dockerfile");
+    expect(dockerfile).toContain("FROM ${RUNFREE_BUN_IMAGE} AS proxy-build");
+    expect(dockerfile).not.toMatch(/oven\/bun|bun-version|BUN_VERSION/);
+  });
+
   test("stays unprivileged, because it runs on pull requests from forks", () => {
     expect(workflow).toMatch(/permissions:\n\s+contents: read/);
     expect(workflow).not.toContain("contents: write");

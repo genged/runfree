@@ -65,9 +65,11 @@ export function buildSessionDenialSummary(logs: string, policy: PolicyJson, limi
     // `runfree host add <host>`; the command is built from re-validated values.
     const remediation = diagnostic.status === "allowlisted"
       ? "now allowed; rerun the failed command"
-      : diagnostic.command === undefined
-        ? "refused host service; no remedy"
-        : sanitizeForTerminal(diagnostic.command);
+      : diagnostic.status === "request-body"
+        ? "request body over the proxy's limit (413); send a smaller body"
+        : diagnostic.command === undefined
+          ? "refused host service; no remedy"
+          : sanitizeForTerminal(diagnostic.command);
     lines.push(`  ${host.padEnd(hostWidth)}   ${requestCountLabel(diagnostic.count).padEnd(countWidth)}   ${remediation}`);
     // Secondary option only: the exact host above stays the primary
     // suggestion; the owning service is named but never auto-applied, with
@@ -102,6 +104,11 @@ function readPolicyForSummary(context: RuntimeContext): PolicyJson {
   }
 }
 
+/** The summary for proxy log text read by another backend (the VM backend reads its event log). */
+export function sessionDenialSummaryLines(context: RuntimeContext, logs: string): string[] {
+  return buildSessionDenialSummary(logs, readPolicyForSummary(context), SUMMARY_HOST_LIMIT, combinedServiceRegistry(context.projectRoot, context.env));
+}
+
 export function printSessionDenialSummary(
   context: RuntimeContext,
   io: RuntimeIO,
@@ -122,7 +129,7 @@ export function printSessionDenialSummary(
       logs = readLogs(proxyId);
     }
     if (logs.status !== 0) return;
-    const lines = buildSessionDenialSummary(`${logs.stdout}\n${logs.stderr}`, readPolicyForSummary(context), SUMMARY_HOST_LIMIT, combinedServiceRegistry(context.projectRoot, context.env));
+    const lines = sessionDenialSummaryLines(context, `${logs.stdout}\n${logs.stderr}`);
     for (const line of lines) console.log(line);
   } catch {
     // Never delay or fail session exit because of summary problems.

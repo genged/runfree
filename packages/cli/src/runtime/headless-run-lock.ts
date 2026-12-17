@@ -122,6 +122,15 @@ export type AcquireHeadlessRunLockInput = Readonly<{
   /** Runs `docker container inspect` for a dead holder's container. */
   io: DockerIo;
   env?: NodeJS.ProcessEnv;
+  /**
+   * How a dead holder's session is proved gone. `container` (default): Docker's
+   * exact answer for its recorded container. `vm` (review L2): the VM
+   * backend records no session, and a VM ends with its holder's daemon
+   * connection (spec VM-PD-4a), so a dead holder with no record is reclaimed
+   * without any Docker call; a record (a Docker run's) is refused, since
+   * nothing on this backend can prove its container gone.
+   */
+  sessionProof?: "container" | "vm";
 }>;
 
 type LockSessionRecord = { v: 1; sessionId: string; containerName: string; containerId?: string };
@@ -222,6 +231,10 @@ function judgeExistingLock(lockPath: string, input: AcquireHeadlessRunLockInput)
   // Read only once the holder is dead: a session it recorded before dying is
   // then always seen, so reclaim needs that session's container gone.
   const session = readLockSession(lockPath);
+  if (input.sessionProof === "vm") {
+    if (session.kind === "none") return { kind: "reclaim", identity, ...(ownerToken !== undefined ? { ownerToken } : {}) };
+    return held(`its holder exited, but it recorded a Docker session container, which the VM backend cannot prove gone; finish it with a run on the Docker backend, or remove ${lockPath} once that container is gone`, session);
+  }
   if (session.kind === "malformed") {
     // The record cannot name the container, so the project's own labels do:
     // Docker's complete list of this project's session containers, running

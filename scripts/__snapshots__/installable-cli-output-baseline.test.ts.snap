@@ -399,6 +399,20 @@ This block is enforced by the Runfree proxy outside the agent container.
 The person operating Runfree can inspect recent denials by running
 \`runfree doctor\` on the host machine.
 ",
+  "request-body-too-large": "Runfree blocked this request.
+
+  host:   api.example.com
+  method: POST
+  path:   /api/v1/things
+  reason: the request body is larger than the proxy's limit of 64 MiB
+
+The request body grew past 64 MiB, the most the proxy accepts per request.
+The request was not sent, and no credential was added to it. Send a
+smaller body: split the upload into parts, or upload the data another way.
+No policy change raises this limit.
+
+This block is enforced by the Runfree proxy outside the agent container.
+",
   "request-head-timeout": "Runfree blocked this request.
 
   host:   api.example.com

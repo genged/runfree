@@ -28,7 +28,7 @@ import {
   type ServiceEnableInput,
 } from "../../admin/options.ts";
 import { readApprovedNetworkPolicy } from "../../control/approvals.ts";
-import { activateApprovedControlsAfterMutation } from "../../control/activation.ts";
+import { runtimeBackend } from "../../runtime/backend.ts";
 import { activationReportLine } from "../../control/activation-report.ts";
 import { compileDesiredPolicies, sameControlValue } from "../../control/compiler.ts";
 import { compareCompiledAuthority } from "../../control/comparator.ts";
@@ -424,7 +424,7 @@ async function diffDesiredServices(
     console.log("effective policy: unchanged (--no-reload)");
     return;
   }
-  const activation = await activateApprovedControlsAfterMutation(runtime, nodeRuntimeIO);
+  const activation = await runtimeBackend().setPolicy(runtime, nodeRuntimeIO);
   console.log(activationReportLine(activation));
 }
 
@@ -460,7 +460,7 @@ export const serviceCommand: CommandModule = {
       if (!intent.reloadProxy) {
         console.log("effective policy: unchanged (--no-reload)");
       } else {
-        const activation = await activateApprovedControlsAfterMutation(runtime, nodeRuntimeIO);
+        const activation = await runtimeBackend().setPolicy(runtime, nodeRuntimeIO);
         console.log(activationReportLine(activation));
       }
     };
@@ -550,7 +550,7 @@ export const serviceCommand: CommandModule = {
                 if (argv["no-reload"]) {
                   console.log("effective policy: unchanged (--no-reload)");
                 } else {
-                  const activation = await activateApprovedControlsAfterMutation(context.runtimeContext(), nodeRuntimeIO);
+                  const activation = await runtimeBackend().setPolicy(context.runtimeContext(), nodeRuntimeIO);
                   console.log(activationReportLine(activation));
                 }
               });

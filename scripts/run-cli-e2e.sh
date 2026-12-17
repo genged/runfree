@@ -42,6 +42,12 @@ RUNFREE_E2E_REPORT="${RUNFREE_E2E_REPORT:-$repo_root/dist/e2e-evidence.json}"
 export RUNFREE_E2E_ARTIFACT RUNFREE_E2E_REPORT
 
 if [ "$project" = "cli-e2e-live" ]; then
+  # The packaged live scenario asserts Docker objects; the packaged-binary
+  # proof on the VM backend is `make test-runtime-vm` (VM runtime spec VM-T-4).
+  if [ "${RUNFREE_BACKEND:-}" = "vm" ]; then
+    printf 'the packaged live scenario covers the Docker backend only; for the VM backend run: make test-runtime-vm\n' >&2
+    exit 2
+  fi
   if ! command -v docker >/dev/null 2>&1; then
     printf 'docker is required for --live\n' >&2
     exit 1

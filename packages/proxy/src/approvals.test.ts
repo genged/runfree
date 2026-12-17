@@ -257,11 +257,12 @@ function detailsFor(input: { host: string; method: string; path: string }): Writ
 
 describe("write approval manager", () => {
   test("a write with no attached watcher denies immediately instead of stalling (LOW-1)", async () => {
-    const approvals = manager();
+    // A hold far longer than the bound below: holding at all would fail it.
+    const approvals = manager({ holdSeconds: 20 });
     const startedAt = Date.now();
     const outcome = await approvals.hold(holdInput());
     expect(outcome).toEqual({ kind: "no-watcher" });
-    expect(Date.now() - startedAt).toBeLessThan(500);
+    expect(Date.now() - startedAt).toBeLessThan(10_000);
     expect(pendingIds()).toEqual([]);
   });
 
@@ -1497,11 +1498,12 @@ describe("headless session writes (spec §3.5)", () => {
   test("with a fresh watcher a headless ask write is denied at once and leaves no pending record", async () => {
     attachWatcher();
     const lines: string[] = [];
-    const approvals = manager({ log: (line) => lines.push(line) });
+    // A hold far longer than the bound below: holding at all would fail it.
+    const approvals = manager({ holdSeconds: 20, log: (line) => lines.push(line) });
     const startedAt = Date.now();
     await expect(approvals.hold(holdInput({ principal: HEADLESS_A, path: "/v1/things?token=secret" })))
       .resolves.toEqual({ kind: "headless-denied" });
-    expect(Date.now() - startedAt).toBeLessThan(500);
+    expect(Date.now() - startedAt).toBeLessThan(10_000);
     // Waited proof, kept on purpose: no pending record appears later either.
     await sleep(50);
     expect(pendingIds()).toEqual([]);

@@ -115,14 +115,20 @@ function main(): void {
     RUNFREE_E2E_DOCKER_HOST: INVENTORY_DOCKER_HOST,
     TEST_RUNTIME_BACKEND: LIVE_BACKEND,
   });
-  const globbed = new Set([...defaultProjects, ...liveProject, ...e2eProject, ...e2eLiveProject]);
+  // Exists only when the command line names it (vitest.config.ts), like the live project.
+  const vmProject = globbedTestFiles(["--project", "runtime-vm"], { RUNFREE_TEST_VM_SUITE_HOST: "linux" });
+  // Its macOS half (tests/runtime/vm/mac), which the project runs on a Mac instead.
+  const vmMacProject = globbedTestFiles(["--project", "runtime-vm"], { RUNFREE_TEST_VM_SUITE_HOST: "darwin" });
+  // The measurement benches (`make bench-vm`), opt-in the same way.
+  const benchProject = globbedTestFiles(["--project", "bench-vm"]);
+  const globbed = new Set([...defaultProjects, ...liveProject, ...e2eProject, ...e2eLiveProject, ...vmProject, ...vmMacProject, ...benchProject]);
 
   // Vacuity guards: an empty set on either side satisfies every comparison below.
   if (tracked.length === 0) {
     console.error("check-test-inventory: git tracks no test files; the comparison would pass vacuously");
     process.exit(1);
   }
-  if (defaultProjects.length === 0 || liveProject.length === 0 || e2eProject.length === 0 || e2eLiveProject.length === 0) {
+  if (defaultProjects.length === 0 || liveProject.length === 0 || e2eProject.length === 0 || e2eLiveProject.length === 0 || vmProject.length === 0 || vmMacProject.length === 0 || benchProject.length === 0) {
     console.error("check-test-inventory: a Vitest project globbed no files; the comparison would pass vacuously");
     process.exit(1);
   }

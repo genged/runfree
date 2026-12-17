@@ -39,9 +39,11 @@ import {
   SESSION_CALLBACK_SETUP_BUDGET_MS,
 } from "./launch-lock-hold.ts";
 import { removeValidatedIngressForwarders } from "./ingress-forwarder-ownership.ts";
-import { mcpOAuthCallbackPort, runtimeMcpOAuthPolicyHasServers } from "./mcp.ts";
 import { probeMcpCallbackPathWithRetries, startMcpCallbackBridgeInContainer } from "./probes.ts";
 import type { CaptureResult, DockerContainerInspect, RuntimeContext, RuntimeIO } from "./types.ts";
+import { sessionCallbackPortCandidates, sessionMcpCallbackRequired } from "./session-callback-ports.ts";
+
+export { SESSION_CALLBACK_PORT_ATTEMPTS, sessionCallbackPortCandidates, sessionMcpCallbackRequired } from "./session-callback-ports.ts";
 import {
   forwarderHostPort,
   inspectCallbackForwardersAsync,
@@ -51,13 +53,6 @@ import {
   SESSION_CALLBACK_SESSION_ID_ENV,
 } from "./session-callback-ingress.ts";
 
-
-/** Ports tried per session: the legacy project port, then up to 31 alternatives. */
-export const SESSION_CALLBACK_PORT_ATTEMPTS = 32;
-// Same range as the legacy project port (mcp.ts), so every Runfree callback
-// port stays in one recognizable unprivileged block.
-const CALLBACK_PORT_BASE = 47100;
-const CALLBACK_PORT_SPAN = 1000;
 
 const SESSION_ID_PATTERN = /^rf-[0-9]{8}-[a-z0-9]{6,32}$/;
 const FULL_DOCKER_ID_PATTERN = /^[a-f0-9]{64}$/;
@@ -114,36 +109,6 @@ function assertOwner(owner: SessionCallbackOwner): void {
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/u.test(owner.internalNetwork)) {
     throw new Error("session callback owner requires an exact internal network name");
   }
-}
-
-/** Whether this project's sessions need a callback path at all. */
-export function sessionMcpCallbackRequired(context: RuntimeContext): boolean {
-  return runtimeMcpOAuthPolicyHasServers(context.project);
-}
-
-/**
- * The ordered port candidates for one session: the project's legacy port
- * first (a single-session project keeps the port it always had), then
- * pseudo-random alternatives seeded by the session id, skipping `excluded`.
- */
-export function sessionCallbackPortCandidates(
-  projectRoot: string,
-  sessionId: string,
-  excluded: ReadonlySet<number> = new Set(),
-): number[] {
-  const candidates: number[] = [];
-  const seen = new Set<number>(excluded);
-  const add = (port: number) => {
-    if (seen.has(port) || candidates.length >= SESSION_CALLBACK_PORT_ATTEMPTS) return;
-    seen.add(port);
-    candidates.push(port);
-  };
-  add(mcpOAuthCallbackPort(projectRoot));
-  for (let index = 0; candidates.length < SESSION_CALLBACK_PORT_ATTEMPTS && index < CALLBACK_PORT_SPAN * 4; index += 1) {
-    const digest = crypto.createHash("sha256").update(`${sessionId}:${index}`).digest();
-    add(CALLBACK_PORT_BASE + (digest.readUInt32BE(0) % CALLBACK_PORT_SPAN));
-  }
-  return candidates;
 }
 
 function hostCanBind(host: string, port: number): Promise<"free" | "busy" | "unavailable"> {

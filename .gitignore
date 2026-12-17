@@ -1,6 +1,8 @@
 node_modules/
 .deps-node_modules/
 dist/
+# Cargo build output (packages/vm-runtime/crates).
+target/
 coverage/
 *.tsbuildinfo
 .pnpm-store/

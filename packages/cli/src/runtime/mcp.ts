@@ -31,6 +31,7 @@ import {
 import { HOST_SERVICE_NAME_RE, type HostServicesJson, refusedHostServicePortReason } from "@runfree/runtime-contracts/host-services";
 import { parse as parseToml } from "smol-toml";
 import { isMcpAgentId, MCP_AGENT_IDS } from "../agents.ts";
+import { updateClaudeJson } from "../claude-json.ts";
 import type { ProjectInfo } from "../config.ts";
 import { readActiveEffectiveControl } from "../control/effective.ts";
 import { projectHash } from "../project-identity.ts";
@@ -1728,9 +1729,9 @@ export function mcpEnableClaimViews(
   return { views, selfKey: keyOf(self) };
 }
 
-function loadClaudeRuntimeConfig(filePath: string): Record<string, unknown> {
+function parseClaudeRuntimeConfig(text: string): Record<string, unknown> {
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
+    const parsed = JSON.parse(text) as unknown;
     return isRecord(parsed) ? parsed : {};
   } catch {
     return {};
@@ -1753,7 +1754,6 @@ function writeClaudeRuntimeConfig(
   mcpConfigPath: string,
   servers: PreparedMcpServer[],
 ): void {
-  const current = loadClaudeRuntimeConfig(filePath);
   const mcpServers: Record<string, unknown> = {};
   for (const server of servers) {
     if (server.agent !== "claude" || !server.claudeConfig) continue;
@@ -1768,11 +1768,15 @@ function writeClaudeRuntimeConfig(
   }
   writeHostMountFile(mcpConfigPath, `${JSON.stringify({ mcpServers }, null, 2)}\n`);
 
-  if (current.mcpServers === undefined) return;
-  const { mcpServers: _mcpServers, ...next } = current;
-  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(filePath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-  fs.chmodSync(filePath, 0o600);
+  // Agent-written (FILE-3): one descriptor, never through a link, in place so
+  // a live Docker session's file bind keeps the inode. A refusal stops the
+  // launch; the next launch's `ensureClaudeJson` moves the file aside.
+  updateClaudeJson(filePath, (text) => {
+    const current = parseClaudeRuntimeConfig(text);
+    if (current.mcpServers === undefined) return undefined;
+    const { mcpServers: _mcpServers, ...next } = current;
+    return `${JSON.stringify(next, null, 2)}\n`;
+  });
 }
 
 function tomlString(value: string): string {

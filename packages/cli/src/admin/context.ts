@@ -27,6 +27,7 @@ export type AdminContext = {
   processRunner?: AdminState["processRunner"];
   runtimeContext?: AdminState["runtimeContext"];
   validatedRuntime?: AdminState["validatedRuntime"];
+  controlLockWait?: boolean;
 };
 
 // An admin refusal. It is a CliError so `main()` renders it like every other
@@ -130,5 +131,6 @@ export function createAdminState(context: AdminContext = {}): AdminState {
     ...(context.processRunner ? { processRunner: context.processRunner } : {}),
     runtimeContext: context.runtimeContext,
     validatedRuntime: context.validatedRuntime,
+    ...(context.controlLockWait ? { controlLockWait: true } : {}),
   };
 }

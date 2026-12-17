@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- VM runtime plan phase M; spec §18, D14, D40, O9. The whole list: the
+       one entitlement Virtualization.framework checks before it creates a
+       VM. No App Sandbox (O9, decided after the M0 spike: file exceptions
+       cannot bind the control socket, and the strict sandbox needs every
+       file in its container); the guest runs in the framework's own
+       sandboxed VM process. No network, file, JIT or library-validation
+       entitlement. -->
+  <key>com.apple.security.virtualization</key>
+  <true/>
+</dict>
+</plist>

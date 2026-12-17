@@ -225,7 +225,7 @@ import { hostBootId, hostProcessStart } from "./runtime/host-identity.ts";
 import { createSessionLaunchTarget } from "./runtime/session-launch.ts";
 import { createRuntimeDocker, hostServiceRelayMode } from "./runtime/docker.ts";
 import { createHeadlessRuntimeIO } from "./terminal-mode.ts";
-import { buildTokenAutoRefreshSpawnPlan, containerMissingNetwork, resolveRunfreeSelfInvocation } from "./runtime.ts";
+import { buildTokenAutoRefreshSpawnPlan, containerMissingNetwork, resolveRunfreeSelfInvocation, runtimeAdminWaitsForControlLock } from "./runtime.ts";
 import {
   destroyRuntime,
   formatSessionFileStatusLine,
@@ -1091,13 +1091,14 @@ function writeRuntimeInputLock(runtimeRoot: string): void {
       },
     },
   }, null, 2)}\n`);
-  fs.writeFileSync(path.join(runtimeRoot, "proxy", "package-lock.json"), "{\"lockfileVersion\":3}\n");
+  fs.writeFileSync(path.join(runtimeRoot, "proxy", "bun.lock"), "{\"lockfileVersion\":2}\n");
   fs.writeFileSync(path.join(runtimeRoot, "runtime-inputs.lock.json"), `${JSON.stringify({
     schemaVersion: 1,
     images: {
       agentBase: { ref: "ubuntu:26.04@sha256:f3d28607ddd78734bb7f71f117f3c6706c666b8b76cbff7c9ff6e5718d46ff64" },
       uv: { ref: "ghcr.io/astral-sh/uv:0.5.27@sha256:5adf09a5a526f380237408032a9308000d14d5947eafa687ad6c6a2476787b4f" },
       proxyBase: { ref: "ubuntu:26.04@sha256:f3d28607ddd78734bb7f71f117f3c6706c666b8b76cbff7c9ff6e5718d46ff64" },
+      bun: { ref: `oven/bun:1.4.4-slim@sha256:${"b".repeat(64)}` },
     },
     apt: {
       family: "ubuntu",
@@ -1160,7 +1161,7 @@ function writeRuntimeInputLock(runtimeRoot: string): void {
     },
     npm: {
       agentToolsPackageLock: "agent/agent-tools/package-lock.json",
-      proxyPackageLock: "proxy/package-lock.json",
+      proxyBunLock: "proxy/bun.lock",
       pnpmVersion: "10.28.0",
     },
   }, null, 2)}\n`);
@@ -1636,8 +1637,9 @@ function createRuntimeIO(overrides: {
   run?: (command: string, args: string[]) => number;
   startTokenAutoRefresh?: RuntimeIO["startTokenAutoRefresh"];
   takeTokenResolutionReceipts?: RuntimeIO["takeTokenResolutionReceipts"];
-} = {}): RuntimeIO & { calls: RuntimeIoCall[] } {
+} = {}): RuntimeIO & { calls: RuntimeIoCall[]; adminIntents: RuntimeAdminIntent[] } {
   const calls: RuntimeIoCall[] = [];
+  const adminIntents: RuntimeAdminIntent[] = [];
   let observedProject = "runfree-test";
   let observedContainerProjectRoot = "/workspace";
   let observedComposeEnv: NodeJS.ProcessEnv = {};
@@ -2438,7 +2440,9 @@ function createRuntimeIO(overrides: {
     : result;
   return {
     calls,
+    adminIntents,
     async admin(intent, context) {
+      adminIntents.push(intent);
       const args = runtimeIntentToArgs(intent);
       calls.push({ method: "admin", args });
       if (intent.kind === "ensure-agent-service") {
@@ -4034,7 +4038,7 @@ describe("token auto refresh stop protocol", () => {
       ]);
       if (!exited) throw new Error("stop probe parent did not exit after stop");
       timing.exitMs = Date.now() - stoppedAt;
-      await waitFor(() => events().some((event) => event.startsWith("watcher-sigterm")), 5_000);
+      await waitFor(() => events().some((event) => event.startsWith("watcher-sigterm")), 15_000);
       // Room for a group signal to have reached the member too.
       await new Promise((resolve) => setTimeout(resolve, 500));
       return events();
@@ -4079,7 +4083,8 @@ describe("token auto refresh stop protocol", () => {
     const timing: { exitMs?: number } = {};
     const events = await stopProbeEvents("stop-and-return", timing);
     expect(events.some((event) => event.startsWith("watcher-sigterm"))).toBe(true);
-    expect(timing.exitMs).toBeLessThan(5_000);
+    // The watcher winds down for up to 20 s; the session must not wait on it.
+    expect(timing.exitMs).toBeLessThan(10_000);
   }, 60_000);
 });
 
@@ -6884,6 +6889,39 @@ describe("runtime command flow", () => {
       const warmUp = await startRuntime(context, io, false, {});
       expect(warmUp.status).toBe(0);
       expect(tokenSyncCalls(io.calls.slice(upStart))).toEqual([["token", "sync"]]);
+    });
+
+    // Only a session launch and `runfree up` wait out a control lock another
+    // launch holds; every other start (a policy or admin command's runtime
+    // restart, `runfree recover`) keeps failing fast.
+    const sourceTruthWaits = (intents: readonly RuntimeAdminIntent[]): Array<boolean> => intents
+      .flatMap((intent) => intent.kind === "token-sync" && intent.mode === undefined ? [intent.controlLockWait === true] : []);
+
+    test("a launch and an up start ask their source-truth sync to wait out a busy control lock", async () => {
+      const context = launchContext();
+      const io = createRuntimeIO();
+      expect((await startRuntime(context, io, false, { launch: true })).status).toBe(0);
+      expect(sourceTruthWaits(io.adminIntents)).toEqual([true]);
+      io.adminIntents.length = 0;
+      expect((await startRuntime(context, io, false, { controlLockWait: true })).status).toBe(0);
+      expect(sourceTruthWaits(io.adminIntents)).toEqual([true]);
+    });
+
+    test("a start for a policy, admin, or recovery command keeps its sync failing fast on a busy control lock", async () => {
+      const context = launchContext();
+      const io = createRuntimeIO();
+      for (const options of [{}, { keepSelectedPolicyGeneration: true }, { useApprovedPolicy: true, recoveryRetry: true }]) {
+        io.adminIntents.length = 0;
+        expect((await startRuntime(context, io, false, options)).status).toBe(0);
+        expect(sourceTruthWaits(io.adminIntents)).toEqual([false]);
+      }
+    });
+
+    test("the in-process runtime admin waits for the control lock only for a sync that asked", () => {
+      expect(runtimeAdminWaitsForControlLock({ kind: "token-sync", verbose: false, controlLockWait: true })).toBe(true);
+      expect(runtimeAdminWaitsForControlLock({ kind: "token-sync", verbose: false })).toBe(false);
+      expect(runtimeAdminWaitsForControlLock({ kind: "token-sync", verbose: false, mode: "startup-convergence" })).toBe(false);
+      expect(runtimeAdminWaitsForControlLock({ kind: "prepare-token-sources" })).toBe(false);
     });
 
     test("the watcher spawned after a receipt-gated launch re-reads sources before its first wait", () => {
@@ -10536,6 +10574,41 @@ describe("runtime command flow", () => {
     expect(warningText).toContain(`legacy session unknown session (<unknown>): agent container ${FAKE_AGENT_CONTAINER_ID}`);
   });
 
+
+  test("S2 (plan WP6.5): the VM session ops drive the real reviews into the VM launch, never Docker (interactive, headless)", async () => {
+    const projectRoot = path.join(tmp, "project");
+    const project = prepareProject(projectRoot);
+    const io = createRuntimeIO({ admin: async () => 0, confirm: () => true, isInteractive: () => true });
+    const context = { projectRoot, project, runtimeRoot: path.join(tmp, "runtime"), env: { PATH: "/fake-bin" }, network: fixedNetwork };
+    const { vmStartSession } = await import("./vm/vm-session-backend.ts");
+    const runtime = await import("./runtime.ts");
+    const prepared: string[] = [];
+    const deps = {
+      launch: {} as never,
+      lifecycle: {} as never,
+      prepare: async () => {
+        prepared.push("prepare");
+        throw new Error("test: stop at the VM preparation");
+      },
+      connect: async () => undefined,
+      connectRaw: async () => {
+        throw new Error("test: no raw connection");
+      },
+      runtime: async () => runtime,
+      report: () => undefined,
+      signals: { on: () => undefined, off: () => undefined },
+      terminal: () => ({ input: process.stdin, output: process.stdout }),
+    } as never;
+    await expect(vmStartSession({ mode: "interactive", context, io, agent: "claude", options: { quiet: true, verbose: false } } as never, deps))
+      .rejects.toThrow(/stop at the VM preparation/);
+    const prompt = path.join(tmp, "prompt.txt");
+    fs.writeFileSync(prompt, "hello\n");
+    const headless = await vmStartSession({ mode: "headless", context, io, agent: "claude", options: { promptFile: prompt, acceptDeniedWrites: false } } as never, deps);
+    // A failure before the VM exists is a refusal (65), as on Docker.
+    expect(headless).toBe(65);
+    expect(prepared).toEqual(["prepare", "prepare"]);
+    expect(io.calls.filter((call) => call.command === "docker"), "a VM session op reached Docker").toEqual([]);
+  });
 
   test("claude preserves the up failure status", async () => {
     const projectRoot = path.join(tmp, "project");

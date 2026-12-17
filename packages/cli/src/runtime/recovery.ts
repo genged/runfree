@@ -264,6 +264,14 @@ export type RecoveryLiveInputs = {
    * identity, lease — never by probing or trusting an old container.
    */
   sessionContainers?: SessionContainerRecoveryInputs;
+  /**
+   * The VM backend's live agent VMs (plan WP6.5, D3): each VM's process
+   * table, pid → start time (`/proc/<pid>/stat` field 22), read over exec.
+   * A Claude registry entry whose exact pid and start time is in one of them
+   * is active. The caller refuses before classifying when a VM could not be
+   * read, so a missing view never counts as "gone".
+   */
+  vmProcesses?: readonly ReadonlyMap<number, string>[];
 };
 
 /**
@@ -1786,6 +1794,7 @@ function probeClaudeRegistry(
     ...(live.agentContainerId ? [live.agentContainerId] : []),
     ...claudeSessionContainerIds(live.sessionContainers),
   ];
+  if (live.vmProcesses?.some((processes) => processes.get(registry.pid) === registry.procStart) === true) return "active";
   const pass = containerProbePassState(live);
   let indecisive = live.sessionContainers?.unreadable === true;
   for (const containerId of candidates) {

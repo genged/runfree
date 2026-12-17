@@ -4,6 +4,8 @@ import {
   createDenialEventEmitter,
   displayHostname,
   displayMethod,
+  formatMiB,
+  REQUEST_BODY_LIMIT_BYTES,
   safePathname,
   syntheticDenialBody,
   UNPARSEABLE_HOST,
@@ -34,6 +36,7 @@ describe("denial display helpers", () => {
     expect(safePathname("/\\evil.example/x")).toBe("//evil.example/x");
     expect(safePathname("/.\\\\")).toBe("//");
     expect(safePathname("//")).toBe("//");
+    expect(safePathname(safePathname(".\\\\"))).toBe(safePathname(".\\\\"));
     const long = `/${"a".repeat(500)}`;
     expect(safePathname(long)).toHaveLength(256);
   });
@@ -293,6 +296,37 @@ describe("oauth-endpoint-not-mediated denial bodies", () => {
     const text = body({ oauthEndpoint: { finding: "grant-shaped", providers: ["mcp:evil\x1b[31m\nname", "a", "b", "c", "d"], target: "record-only-host" } });
     expect(text).toContain("OAuth providers involved: mcp:evil--31m-name, a, b, c\n");
     expect(text).not.toContain("\x1b");
+  });
+});
+
+describe("request-body-too-large denial bodies", () => {
+  const body = (details: Parameters<typeof syntheticDenialBody>[2]) => syntheticDenialBody("uploads.example.com", "request-body-too-large", details);
+
+  test("a declared size names both sizes, the method and path (never the query), and no policy remedy", () => {
+    const text = body({ method: "POST", path: "/upload?token=secret", requestBody: { declaredBytes: 256 * 1024 * 1024, limitBytes: REQUEST_BODY_LIMIT_BYTES } });
+    expect(text).toContain("host:   uploads.example.com");
+    expect(text).toContain("method: POST");
+    expect(text).toContain("path:   /upload");
+    expect(text).not.toContain("secret");
+    expect(text).toContain("reason: the request body is larger than the proxy's limit of 64 MiB");
+    expect(text).toContain("The request declared a body of 256 MiB; the proxy accepts at most 64 MiB per request.");
+    expect(text).toContain("The request was not sent, and no credential was added to it.");
+    expect(text).toContain("No policy change raises this limit.");
+    expect(text).not.toContain("runfree host add");
+    expect(text).not.toContain("runfree host rules");
+  });
+
+  test("a body that grew past the limit says so without a declared size", () => {
+    const text = body({ method: "PUT", path: "/blob", requestBody: { limitBytes: REQUEST_BODY_LIMIT_BYTES } });
+    expect(text).toContain("The request body grew past 64 MiB, the most the proxy accepts per request.");
+    expect(text).not.toContain("declared a body");
+  });
+
+  test("the limit is 64 MiB and sizes render with at most one decimal", () => {
+    expect(REQUEST_BODY_LIMIT_BYTES).toBe(64 * 1024 * 1024);
+    expect(formatMiB(64 * 1024 * 1024)).toBe("64 MiB");
+    expect(formatMiB(64 * 1024 * 1024 + 1)).toBe("64.0 MiB");
+    expect(formatMiB(1.5 * 1024 * 1024)).toBe("1.5 MiB");
   });
 });
 

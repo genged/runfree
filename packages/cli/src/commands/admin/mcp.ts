@@ -9,7 +9,7 @@ import type { ArgumentsCamelCase, Argv } from "yargs";
 
 import { MCP_AGENT_IDS } from "../../agents.ts";
 import { createAdminState } from "../../admin/context.ts";
-import { activateApprovedControlsAfterMutation } from "../../control/activation.ts";
+import { runtimeBackend } from "../../runtime/backend.ts";
 import { activationReportLine } from "../../control/activation-report.ts";
 import {
   type McpConfigureInput,
@@ -31,7 +31,6 @@ import { printable, type McpLoopbackDeps, type McpRevokeResult } from "../../adm
 import { gatherOAuthStateClearEvidence, oauthStateClearLine } from "../../admin/mcp-oauth-clear.ts";
 import { readActiveEffectiveControl } from "../../control/effective.ts";
 import { probeHostPortOwner } from "../../host-service-port-owner.ts";
-import { mcpAuthRuntime } from "../../runtime/mcp-auth.ts";
 import { nodeRuntimeIO } from "../../runtime.ts";
 import type { RunfreeCommandContext } from "../context.ts";
 import { withExamples } from "../examples.ts";
@@ -141,7 +140,7 @@ export const mcpCommand: CommandModule = {
                   result = await mcpConfigureIntent(intent, { loopback: mcpLoopbackDeps(context) });
                 });
                 if (status !== 0 || !result.auth) return status;
-                return mcpAuthRuntime(result.auth, context.runtimeContext(), nodeRuntimeIO);
+                return runtimeBackend().mcpCallback(result.auth, context.runtimeContext(), nodeRuntimeIO);
               })();
             }),
           )
@@ -209,7 +208,7 @@ export const mcpCommand: CommandModule = {
                   result = await mcpEnableIntent(intent, { loopback: mcpLoopbackDeps(context) });
                 });
                 if (status !== 0 || !result.applied) return status;
-                const activation = await activateApprovedControlsAfterMutation(context.runtimeContext(), nodeRuntimeIO);
+                const activation = await runtimeBackend().setPolicy(context.runtimeContext(), nodeRuntimeIO);
                 console.log(activationReportLine(activation));
                 if (!result.login) return 0;
                 if (!argv.login || !interactive) {
@@ -217,7 +216,7 @@ export const mcpCommand: CommandModule = {
                   if (result.loginCommand) console.log(`log in with: ${result.loginCommand}`);
                   return 0;
                 }
-                return mcpAuthRuntime(result.login, context.runtimeContext(), nodeRuntimeIO);
+                return runtimeBackend().mcpCallback(result.login, context.runtimeContext(), nodeRuntimeIO);
               })();
             }),
           )
@@ -234,7 +233,7 @@ export const mcpCommand: CommandModule = {
                 server: argv.server,
                 source: parseMcpSource(argv.source),
               };
-              return mcpAuthRuntime(intent, context.runtimeContext(), nodeRuntimeIO);
+              return runtimeBackend().mcpCallback(intent, context.runtimeContext(), nodeRuntimeIO);
             }),
           )
           .command(
@@ -276,7 +275,7 @@ export const mcpCommand: CommandModule = {
                 });
                 if (status !== 0 || !revoked) return status;
                 const runtimeContext = context.runtimeContext();
-                const activation = await activateApprovedControlsAfterMutation(runtimeContext, nodeRuntimeIO);
+                const activation = await runtimeBackend().setPolicy(runtimeContext, nodeRuntimeIO);
                 console.log(activationReportLine(activation));
                 console.log(oauthStateClearLine({
                   agent: intent.agent,

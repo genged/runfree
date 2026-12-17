@@ -25,7 +25,7 @@ that the Enforced line names.
 | Topic | Rules |
 | --- | --- |
 | [Common rules](#common-rules) | `R-1` to `R-3` |
-| [Network](#network) | `NET-1` to `NET-9` |
+| [Network](#network) | `NET-1` to `NET-10` |
 | [Policy](#policy) | `POL-1` to `POL-8` |
 | [Credentials](#credentials) | `CRED-1` to `CRED-8` |
 | [Git Over HTTPS](#git-over-https) | `GIT-1` to `GIT-10` |
@@ -259,6 +259,33 @@ Why: a compromised request proxy must not change the firewall.
 
 Enforced: [entrypoint.ts](../packages/proxy/src/entrypoint.ts) `serverPrivilegeDropArgs`, `waitForServerPrivilegeProofOrKill`, [route.ts](../packages/proxy/src/firewall/route.ts) `ensureDefaultRoute`  
 Tests: [entrypoint.test.ts](../packages/proxy/src/entrypoint.test.ts), [route.test.ts](../packages/proxy/src/firewall/route.test.ts).
+
+### NET-10. A request body is at most 64 MiB.
+
+- A request whose `Content-Length` is over 64 MiB gets a 413 without
+  waiting for the body. A chunked or undeclared body that grows past 64 MiB
+  gets a 413 when it does. The proxy keeps nothing past the limit, and it
+  keeps no record of a request after it is done.
+- The refusal comes before credential injection, DNS lookup and upstream
+  connect. After the 413 the proxy ends the connection: on HTTP/1.1 it
+  reads and drops the rest of the body until the client closes or is quiet
+  for 5 s, for at most 30 s, so the client reads the 413 instead of a
+  reset; on HTTP/2 it resets only that stream.
+- On HTTP/1.1 the proxy refuses every later request on that connection,
+  such as one the client pipelined after the body. That request gets no
+  credential and reaches no upstream. The next request on a new connection
+  is unaffected.
+- The limit is the same on every backend, because there is one proxy flow.
+  No policy setting raises it. The denial reason is
+  `request-body-too-large`.
+
+Why: the proxy holds a request body in memory before it decides, at a peak
+of about five times the body. Without a limit, one upload is a denial of
+service on the proxy, and where the proxy has a fixed memory it ends every
+session of the project.
+
+Enforced: [mockttp-adapter.ts](../packages/proxy/src/mockttp-adapter.ts) `installSecurityPatches`, `createMockttpAdapter`, `stopRefusedBody`, `markConnectionRefused`, `runMockttpAdapterSelfTest`, [denial.ts](../packages/proxy/src/denial.ts) `REQUEST_BODY_LIMIT_BYTES`, [server.ts](../packages/proxy/src/server.ts) `requestBodyTooLargeResponse`, `proxyBufferedConnection`  
+Tests: [server-body-limit.test.ts](../packages/proxy/src/server-body-limit.test.ts), [mockttp-adapter-body.test.ts](../packages/proxy/src/mockttp-adapter-body.test.ts), [mockttp-adapter.test.ts](../packages/proxy/src/mockttp-adapter.test.ts), [denial.test.ts](../packages/proxy/src/denial.test.ts), [domain-diagnostics.test.ts](../scripts/domain-diagnostics.test.ts).
 
 ## Policy
 
@@ -1293,7 +1320,11 @@ These are the only exceptions:
 ### FILE-3. Host code treats agent-writable state as hostile input.
 
 - Agent-writable state is Codex config, the Claude session registry, Claude
-  conversation files, and Codex rollout and session-index files.
+  conversation files, Codex rollout and session-index files, and Claude's
+  `~/.claude.json`.
+- `~/.claude.json` lives alone in a Runfree-owned folder. Before each launch,
+  Runfree moves aside a link, a hard link, a special file, an oversized file,
+  or any other name in that folder, and starts a fresh empty file in its place.
 - Host code opens only fixed directories, or directories that it derives
   from its own session timestamps. It never lists `sessions/` to find one.
 - Every directory entry counts against an entry budget and a time limit.
@@ -1305,8 +1336,8 @@ These are the only exceptions:
 
 Why: the agent can write any content, names, and links into this state.
 
-Enforced: [codex-rollouts.ts](../packages/cli/src/runtime/codex-rollouts.ts) `scanCodexThreads`, [claude-transcripts.ts](../packages/cli/src/runtime/claude-transcripts.ts) `indexClaudeTranscripts`, [resume-selection.ts](../packages/cli/src/runtime/resume-selection.ts) `sanitizeAgentText`  
-Tests: [codex-rollouts.test.ts](../packages/cli/src/runtime/codex-rollouts.test.ts), [recovery.test.ts](../packages/cli/src/runtime/recovery.test.ts), [resume-selection.test.ts](../packages/cli/src/runtime/resume-selection.test.ts)
+Enforced: [codex-rollouts.ts](../packages/cli/src/runtime/codex-rollouts.ts) `scanCodexThreads`, [claude-transcripts.ts](../packages/cli/src/runtime/claude-transcripts.ts) `indexClaudeTranscripts`, [resume-selection.ts](../packages/cli/src/runtime/resume-selection.ts) `sanitizeAgentText`, [claude-json.ts](../packages/cli/src/claude-json.ts) `ensureClaudeJson`, `updateClaudeJson`  
+Tests: [codex-rollouts.test.ts](../packages/cli/src/runtime/codex-rollouts.test.ts), [recovery.test.ts](../packages/cli/src/runtime/recovery.test.ts), [resume-selection.test.ts](../packages/cli/src/runtime/resume-selection.test.ts), [claude-json.test.ts](../packages/cli/src/claude-json.test.ts)
 
 ### FILE-4. Runfree reads terminal identifiers only from the host launcher's own environment.
 

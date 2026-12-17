@@ -46,7 +46,8 @@ function sortedUnique(values: readonly string[], label: string): string[] {
   return sorted;
 }
 
-function exactEnvironment(value: unknown, label: string): Record<string, string> {
+/** Docker session env rules (names, control characters, size bounds); the VM backend reuses them (vm/session-env.ts). */
+export function exactEnvironment(value: unknown, label: string): Record<string, string> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`session image ${label} is malformed`);
   }

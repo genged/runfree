@@ -133,7 +133,9 @@ describe("launch latency: sub-second launch plan Phase B", () => {
     dockerOrThrow("restart the proxy in place", ["restart", proxyId]);
     const restarted = launchClaudeTimed(fixture);
     const verdicts = timing(restarted.output, "validation:warm-proof");
-    expect(verdicts.some((verdict) => verdict.startsWith("mismatch:")), describeOutput(restarted.output)).toBe(true);
+    // The verdicts themselves in the failure: the launch output is long enough
+    // that a shortened description drops the line that names them.
+    expect(verdicts, describeOutput(restarted.output)).toContainEqual(expect.stringMatching(/^mismatch:/u));
     expect(milliseconds(restarted.output, "validation:topology")).toBeGreaterThan(0);
     // And the one after it is warm on the new incarnation.
     const warm = launchClaudeTimed(fixture);
@@ -213,13 +215,15 @@ describe("launch latency: sub-second launch plan Phase B", () => {
         warmProof: timing(launched.output, "validation:warm-proof").at(-1),
         handoff: timing(launched.output, "launch-handoff").at(-1),
         teardownPath: timing(launched.output, "teardown-path").at(-1),
+        imageCleanup: timing(launched.output, "image-cleanup").at(-1),
+        tokenSync: timing(launched.output, "token-sync").at(-1),
       });
     }
     const report = process.env.LAUNCH_LATENCY_REPORT;
     if (report) fs.writeFileSync(report, `${JSON.stringify({ runs, samples }, null, 2)}\n`);
     for (const sample of samples) {
-      expect(sample.warmProof).toBe("match");
-      expect(sample.handoff).toBe("minted");
+      expect(sample.warmProof, JSON.stringify(sample)).toBe("match");
+      expect(sample.handoff, JSON.stringify(sample)).toBe("minted");
     }
     const bound = process.env.LAUNCH_LATENCY_P95_MS;
     if (bound !== undefined) {

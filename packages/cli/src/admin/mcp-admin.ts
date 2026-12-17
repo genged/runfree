@@ -10,6 +10,7 @@ import {
 import type { HostServicesJson } from "@runfree/runtime-contracts/host-services";
 import { confirm as confirmPrompt, isCancel, select, text } from "@clack/prompts";
 import { agentChoiceLabel, isMcpAgentId, MCP_AGENT_IDS } from "../agents.ts";
+import { claudeJsonPath } from "../claude-json.ts";
 import { gatewayReachableListener, type HostPortOwner } from "../host-service-port-owner.ts";
 import {
   loopbackHostServiceName,
@@ -1224,7 +1225,7 @@ export function prepareEffectiveRuntimeIntent(input: {
   const result = prepareMcpRuntime({
     approvalPath: mcpApprovalPath(stateDir()),
     callbackPort: Number.parseInt(childEnv().RUNFREE_MCP_OAUTH_CALLBACK_PORT ?? "", 10) || mcpOAuthCallbackPort(projectRoot()),
-    claudeConfigPath: childEnv().RUNFREE_CLAUDE_JSON ?? path.join(stateDir(), "claude.json"),
+    claudeConfigPath: childEnv().RUNFREE_CLAUDE_JSON ?? claudeJsonPath(stateDir()),
     claudeMcpConfigPath: childEnv().RUNFREE_CLAUDE_MCP_CONFIG_HOST_PATH ?? path.join(stateDir(), "mounts", "claude-mcp.json"),
     codexDir: childEnv().RUNFREE_CODEX_HOME ?? path.join(stateDir(), "codex"),
     env: childEnv(),

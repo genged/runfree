@@ -30,7 +30,7 @@ function projectInfo(projectRoot: string): ProjectInfo {
     paths: {
       runfreeDir,
       agentEnvPath: path.join(runfreeDir, "config", "agent.env"),
-      claudeConfigPath: path.join(stateDir, "claude.json"),
+      claudeConfigPath: path.join(stateDir, "claude-json", "claude.json"),
       claudeMcpConfigPath: path.join(stateDir, "mounts", "claude-mcp.json"),
       claudeDir: path.join(stateDir, "claude"),
       codexDir: path.join(stateDir, "codex"),
@@ -81,7 +81,7 @@ describe("runtime environment", () => {
       RUNFREE_INBOX_DIR: path.join(tmp, "state", "inbox"),
       RUNFREE_INBOX_CONTAINER_DIR: "/runfree/inbox",
       RUNFREE_AGENT_STATE_CLAUDE_CONFIG_DIR: path.join(tmp, "state", "claude"),
-      RUNFREE_AGENT_STATE_CLAUDE_CONFIG_JSON: path.join(tmp, "state", "claude.json"),
+      RUNFREE_AGENT_STATE_CLAUDE_CONFIG_JSON: path.join(tmp, "state", "claude-json", "claude.json"),
       RUNFREE_AGENT_STATE_CODEX_HOME: path.join(tmp, "state", "codex"),
       RUNFREE_AGENT_STATE_PI_AGENT_DIR: path.join(tmp, "state", "pi"),
       RUNFREE_MCP_OPERATION_POLICY_HOST_PATH: path.join(tmp, "state", "mcp-operation-policy.json"),
@@ -135,7 +135,7 @@ describe("runtime environment", () => {
       "packages/agent-runtime/agent/agent-tools/package-lock.json",
       path.join(runtimeRoot, "agent", "agent-tools", "package-lock.json"),
     );
-    fs.copyFileSync("packages/proxy/package-lock.json", path.join(runtimeRoot, "proxy", "package-lock.json"));
+    fs.copyFileSync("packages/proxy/bun.lock", path.join(runtimeRoot, "proxy", "bun.lock"));
 
     expect(runtimeInputBuildEnvironment(runtimeRoot)).toMatchObject({
       RUNFREE_AGENT_BASE_IMAGE: expect.stringMatching(/^.+@sha256:[a-f0-9]{64}$/),

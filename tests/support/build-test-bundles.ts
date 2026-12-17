@@ -21,7 +21,8 @@ import {
   CLI_BINARY_PATH,
   CREDENTIAL_WATCH_HARNESS_BUNDLE_PATH,
   CREDENTIAL_WATCH_HARNESS_ENTRY_SOURCE,
-  PROXY_SERVER_BUNDLE_PATH,
+  PROXY_TEST_BINARY_PATH,
+  PROXY_TEST_ENTRY_SOURCE,
   repoRoot,
   SESSION_ADMISSION_CRASH_BUNDLE_PATH,
   SESSION_ADMISSION_CRASH_ENTRY_SOURCE,
@@ -32,50 +33,35 @@ import {
 // The bundle entry is the real CLI module, not the `src/cli.ts` delegate,
 // mirroring `scripts/build-bin.ts`.
 const CLI_BUNDLE_ENTRY = path.join(repoRoot, "packages", "cli", "src", "cli.ts");
-const PROXY_SERVER_BUNDLE_ENTRY = path.join(repoRoot, "packages", "proxy", "src", "server.ts");
 
 export type BundleSpec = Readonly<{
   entry: string;
   outfile: string;
   external: readonly string[];
-  /** Compile an executable with the release flags instead of a Node bundle. */
-  compile?: boolean;
+  /** Compile an executable with these `bun build` flags instead of a Node bundle. */
+  compile?: readonly string[];
 }>;
 
 // The executable `pnpm build:bin` ships, built with the same flags: every
 // spawned CLI (`cliCommand()`) is the CLI users run.
-const CLI_BINARY: BundleSpec = { entry: CLI_BUNDLE_ENTRY, outfile: CLI_BINARY_PATH, external: [], compile: true };
+const CLI_BINARY: BundleSpec = { entry: CLI_BUNDLE_ENTRY, outfile: CLI_BINARY_PATH, external: [], compile: BUN_COMPILE_FLAGS };
 
-/**
- * A package's third-party dependencies, as `bun build --external` patterns.
- *
- * Workspace dependencies are left out, so they are bundled: their exports
- * point at TypeScript sources that plain Node cannot load (NodeNext `.js`
- * specifiers name files that exist only as `.ts`).
- */
-function thirdPartyExternals(packageDir: string): readonly string[] {
-  const manifest = JSON.parse(fs.readFileSync(path.join(packageDir, "package.json"), "utf8")) as {
-    dependencies?: Record<string, string>;
-  };
-  return Object.entries(manifest.dependencies ?? {})
-    .filter(([, version]) => !version.startsWith("workspace:"))
-    .flatMap(([name]) => [name, `${name}/*`]);
-}
+// The proxy under test: the compiled Bun build (spec VM-T-7), with the flags
+// `packages/proxy/Dockerfile` compiles the shipped `runfree-proxy` with (no
+// bytecode) plus an inline source map for stack traces. Everything is bundled,
+// mockttp included, as in the shipped binary: the adapter binds mockttp's
+// internals through static imports, so there is one instance.
+const PROXY_TEST_BINARY: BundleSpec = {
+  entry: PROXY_TEST_ENTRY_SOURCE,
+  outfile: PROXY_TEST_BINARY_PATH,
+  external: [],
+  compile: ["--compile", "--sourcemap=inline"],
+};
 
 /** What the ordinary (non-Docker) suite spawns. */
 export const UNIT_BUNDLES: readonly BundleSpec[] = [
   CLI_BINARY,
-  // Third-party dependencies stay external: `mockttp-adapter.ts` pins mockttp
-  // internals through `createRequire`, and a bundled second mockttp instance
-  // would not share the trusted-socket metadata of the one loaded from disk
-  // (the server startup self-test catches exactly that). External resolution
-  // from the bundle's location reaches `packages/proxy/node_modules`, matching
-  // how the tsx-run server resolved the same modules.
-  {
-    entry: PROXY_SERVER_BUNDLE_ENTRY,
-    outfile: PROXY_SERVER_BUNDLE_PATH,
-    external: thirdPartyExternals(path.join(repoRoot, "packages", "proxy")),
-  },
+  PROXY_TEST_BINARY,
   // Each credential watcher cancellation case boots it twice (session parent
   // and watcher); through tsx that was most of the case's time.
   { entry: CREDENTIAL_WATCH_HARNESS_ENTRY_SOURCE, outfile: CREDENTIAL_WATCH_HARNESS_BUNDLE_PATH, external: [] },
@@ -111,21 +97,25 @@ function sourceMapPath(outfile: string): string {
   return `${outfile}.map`;
 }
 
-function compileBinary(bun: string, entry: string, outfile: string): void {
+function compileBinary(bun: string, entry: string, outfile: string, flags: readonly string[]): void {
   fs.mkdirSync(path.dirname(outfile), { recursive: true });
-  // Staged and renamed into place, like a bundle.
+  // Staged and renamed into place, like a bundle. The staged executable keeps
+  // its final basename, because Bun embeds that name.
   const staging = `${outfile}.building-${process.pid}`;
-  const result = childProcess.spawnSync(bun, ["build", entry, ...BUN_COMPILE_FLAGS, `--outfile=${staging}`], {
+  const stagedBinary = path.join(staging, path.basename(outfile));
+  fs.mkdirSync(staging, { recursive: true });
+  const result = childProcess.spawnSync(bun, ["build", entry, ...flags, `--outfile=${stagedBinary}`], {
     cwd: repoRoot,
     encoding: "utf8",
   });
-  if (result.error || result.status !== 0 || !fs.existsSync(staging)) {
-    fs.rmSync(staging, { force: true });
+  if (result.error || result.status !== 0 || !fs.existsSync(stagedBinary)) {
+    fs.rmSync(staging, { recursive: true, force: true });
     throw new Error(
       `test bundle build failed for ${path.relative(repoRoot, entry)}:\n${result.stderr ?? String(result.error)}`,
     );
   }
-  fs.renameSync(staging, outfile);
+  fs.renameSync(stagedBinary, outfile);
+  fs.rmSync(staging, { recursive: true, force: true });
 }
 
 function buildBundle(bun: string, entry: string, outfile: string, external: readonly string[]): void {
@@ -185,7 +175,7 @@ export function buildAll(bundles: readonly BundleSpec[], bunw: string = BUNW_PAT
     return;
   }
   for (const { entry, outfile, external, compile } of bundles) {
-    if (compile) compileBinary(resolution.bun, entry, outfile);
+    if (compile) compileBinary(resolution.bun, entry, outfile, compile);
     else buildBundle(resolution.bun, entry, outfile, external);
   }
 }

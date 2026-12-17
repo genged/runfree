@@ -6,14 +6,12 @@
 import type { ArgumentsCamelCase } from "yargs";
 
 import { createAdminState } from "../../admin/context.ts";
-import { doctorIntent, reloadProxy, runAdminAction } from "../../admin/options.ts";
+import { doctorIntent, runAdminAction } from "../../admin/options.ts";
 import type { RunfreeCommandContext } from "../context.ts";
 import { withExamples } from "../examples.ts";
 import type { CommandHandlerFactory, CommandModule } from "../types.ts";
-import { startRuntime } from "../../runtime/startup.ts";
 import { nodeRuntimeIO } from "../../runtime.ts";
-import { readControlPlaneRebindTransaction } from "../../runtime/control-plane-rebind.ts";
-import { projectHash, composeProjectName } from "../../runtime/env.ts";
+import { runtimeBackend } from "../../runtime/backend.ts";
 
 type DoctorArgs = { "post-failure"?: boolean; tail?: string };
 
@@ -55,16 +53,30 @@ export const runtimeAdminCommand: CommandModule = {
           "Reload runtime policy and sync credentials",
           (cmd) => cmd.option("force", { type: "boolean", default: false, describe: "Authorize proxy restart while sessions are live" })
             .epilogue("Restart the proxy, reload policy, and re-sync proxy-managed tokens. Live sessions require --force."),
-          handler((argv: ArgumentsCamelCase<{ force: boolean }>) => adminRun(context, () => reloadProxy({ force: argv.force }))),
+          handler((argv: ArgumentsCamelCase<{ force: boolean }>) => adminRun(context, () => runtimeBackend().restart({ force: argv.force }, () => context.runtimeContext()))),
         );
         built.command("recover", "Resume the pending compatible proxy replacement",
           (cmd) => cmd.option("retry", { type: "boolean", default: false, describe: "Grant this transaction a new 120-second, two-creation allowance" }),
-          handler(async (argv: ArgumentsCamelCase<{ retry: boolean }>) => {
-            const runtimeContext = context.runtimeContext();
-            const transaction = readControlPlaneRebindTransaction(runtimeContext.project.paths.stateDir,
-              { projectId: projectHash(runtimeContext.projectRoot), composeProject: composeProjectName(runtimeContext.projectRoot) });
-            if (!transaction) throw new Error("no proxy replacement is pending; use runfree up to prove the current runtime");
-            return (await startRuntime(runtimeContext, nodeRuntimeIO, false, { useApprovedPolicy: true, recoveryRetry: argv.retry })).status;
+          handler(async (argv: ArgumentsCamelCase<{ retry: boolean }>) =>
+            runtimeBackend().recover(context.runtimeContext(), nodeRuntimeIO, { retry: argv.retry })));
+        // Hidden: the VM runtime's project daemon and its sync one-shot (VM
+        // runtime plan WP2.3, D-2, D-3). Started by runfree itself, never by
+        // users; not in help.
+        built.command("projectd", false,
+          (cmd) => cmd.option("project", { type: "string", demandOption: true }).option("idle-seconds", { type: "number" }).strict(),
+          handler(async (argv: ArgumentsCamelCase<{ project: string; "idle-seconds"?: number }>) =>
+            (await import("../../vm/projectd/command.ts")).runProjectdCommand({ project: argv.project, idleSeconds: argv["idle-seconds"] })));
+        built.command("projectd-call", false,
+          (cmd) => cmd.option("project", { type: "string", demandOption: true }).strict(),
+          handler(async (argv: ArgumentsCamelCase<{ project: string }>) =>
+            (await import("../../vm/projectd/command.ts")).runProjectdCallCommand({ project: argv.project })));
+        // Hidden: the VM runtime's dialer (D28, plan WP2.5). projectd starts
+        // it under `rfconfine run --net host`; its control comes over stdin.
+        built.command("dialer", false,
+          (cmd) => cmd.option("socket", { type: "string", demandOption: true }).option("dns-server", { type: "string", array: true, default: [] }).strict(),
+          handler(async (argv: ArgumentsCamelCase<{ socket: string; "dns-server": string[] }>) => {
+            const { dialerArgs, dialerProcessMain } = await import("../../vm/projectd/dialer-process.ts");
+            return dialerProcessMain(dialerArgs(argv.socket, argv["dns-server"]));
           }));
         return withExamples(built, "runtime").demandCommand(1);
       },

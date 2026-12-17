@@ -149,6 +149,14 @@ export type HeadlessRunDeps = Readonly<{
   now: () => Date;
   stdout: (line: string) => void;
   /**
+   * Whether the run lock records the allocated session (default true). A
+   * Docker session container can outlive its holder, so a dead holder's lock
+   * is reclaimed only once Docker proves the container gone; a VM ends with
+   * its CLI's daemon connection (spec VM-PD-4a), so the VM backend records
+   * none.
+   */
+  recordSessionInLock?: boolean;
+  /**
    * The never-ask preflight: nonzero when
    * a credential source may ask a person, or a connection login cannot be
    * read or checked with 1Password. It reads no credential value; it prints
@@ -516,7 +524,7 @@ async function runUnderLock(input: RunInput): Promise<number> {
               observer: {
                 allocated: (allocated) => {
                   session.sessionId = allocated.sessionId;
-                  lock.recordSession(allocated);
+                  if (deps.recordSessionInLock !== false) lock.recordSession(allocated);
                 },
                 containerCreated: (containerId) => {
                   session.containerId = containerId;

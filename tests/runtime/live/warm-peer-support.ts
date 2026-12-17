@@ -12,8 +12,8 @@ import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-import { startRunfree, type AsyncCliRun } from "./attached-support.ts";
-import { docker } from "./docker.ts";
+import { servedSessionFiles, startRunfree, type AsyncCliRun } from "./attached-support.ts";
+import { composeProjectName, composeServiceContainerId, containerAddressOnNetwork, docker, internalNetworkId } from "./docker.ts";
 import { describeOutput, MANAGED_HELD_RELATIVE_PATH, MANAGED_HOLD_RELATIVE_PATH, type LiveFixture } from "./fixture.ts";
 import { milliseconds, sessionContainers, timing } from "./launch-timing-support.ts";
 import { answeredByUpstream, curlProbeCommand, parseProbeAnswer } from "./proxy-answer.ts";
@@ -33,6 +33,81 @@ async function waitFor<T>(probe: () => T | undefined, timeoutMs: number, label: 
   throw new Error(`timed out waiting for ${label}`);
 }
 
+/** The project's lifecycle lock directory (`sessions.ts` `projectLifecycleLockPath`). */
+export function lifecycleLockPath(fixture: LiveFixture): string {
+  const result = fixture.runfree(["project-id"]);
+  const projectId = result.stdout.trim();
+  if (result.status !== 0 || !/^[a-f0-9]{12}$/u.test(projectId)) throw new Error(`could not read the project id: ${describeOutput(result.output)}`);
+  return path.join(fixture.env.XDG_STATE_HOME as string, "runfree", "projects", projectId, "runtime-lifecycle.lock");
+}
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function processGroupOf(pid: number): number | undefined {
+  const result = childProcess.spawnSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" });
+  const group = Number(result.stdout.trim());
+  return result.status === 0 && Number.isSafeInteger(group) && group > 0 ? group : undefined;
+}
+
+/**
+ * Whether a live process holds the lifecycle lock; with `group`, only a
+ * holder in that process group counts. A lock directory whose PID is dead (a
+ * killed owner's) is not held: the next launch reclaims it. A directory
+ * being created or removed reads as held until its PID file says otherwise.
+ */
+export function lifecycleLockHeld(lockPath: string, group?: number): boolean {
+  if (!fs.existsSync(lockPath)) return false;
+  let pid: number;
+  try {
+    pid = Number.parseInt(fs.readFileSync(path.join(lockPath, "pid"), "utf8").trim(), 10);
+  } catch {
+    return fs.existsSync(lockPath);
+  }
+  if (!Number.isSafeInteger(pid) || pid < 1) return true;
+  if (!processAlive(pid)) return false;
+  if (group === undefined) return true;
+  const holderGroup = processGroupOf(pid);
+  return holderGroup === undefined ? processAlive(pid) : holderGroup === group;
+}
+
+/** Waits until no live process (in `group`, when given) holds the lifecycle lock. */
+export async function waitForLifecycleLockFree(fixture: LiveFixture, label: string, group?: number, timeoutMs = 60_000): Promise<void> {
+  const lockPath = lifecycleLockPath(fixture);
+  await waitFor(() => (lifecycleLockHeld(lockPath, group) ? undefined : true), timeoutMs, label);
+}
+
+/**
+ * Stops a peer owner's whole process group at a moment it holds no lifecycle
+ * lock. Stopped first, then checked: a stopped group cannot take the lock, so
+ * the observation cannot go stale. Held: let it run and try again.
+ */
+export async function stopGroupOutsideLifecycleLock(fixture: LiveFixture, group: number, timeoutMs = 60_000): Promise<void> {
+  const lockPath = lifecycleLockPath(fixture);
+  await waitFor(() => {
+    process.kill(-group, "SIGSTOP");
+    if (!lifecycleLockHeld(lockPath, group)) return true;
+    process.kill(-group, "SIGCONT");
+    return undefined;
+  }, timeoutMs, "the peer owner to stop while it holds no lifecycle lock");
+}
+
+/**
+ * Whether the proxy serves a current (wall-clock active) session file for
+ * `container`. Resolved on every call: a launch may recreate the proxy.
+ */
+function sessionFileCurrent(fixture: LiveFixture, container: string): boolean {
+  const project = composeProjectName(fixture);
+  const address = containerAddressOnNetwork(container, internalNetworkId(project));
+  return servedSessionFiles(composeServiceContainerId(project, "proxy")).some((file) => file.sourceIp === address && file.wallActive === true);
+}
+
 /**
  * Starts `count` `claude` sessions on a fixture whose Claude stand-in honors
  * the managed hold marker, one at a time, each held up by that marker. The
@@ -40,44 +115,72 @@ async function waitFor<T>(probe: () => T | undefined, timeoutMs: number, label: 
  * removes it first. That is safe only once every peer's stand-in has read the
  * marker: it reads it once, at its own start, which comes after the session
  * entry and so after the container is already running. Each peer therefore
- * counts as started only when its stand-in has acknowledged the hold.
+ * counts as started only when its stand-in has acknowledged the hold, and
+ * as settled (returned) only when its owner holds no lifecycle lock and the
+ * proxy serves its current session file: the next step (a launch judging it,
+ * a SIGKILL or SIGSTOP of its owner) then meets a peer in one known state, not
+ * one still finishing its own start. `settle: false` returns at the
+ * acknowledgement, for a case that kills the owner wherever its start is.
+ *
+ * All or nothing: when one peer cannot start, the peers this call already
+ * started, and the failed launch itself, are ended before the error is
+ * raised. A caller only learns about peers this function returns, so a peer
+ * left running here would outlive the test and surface as unexplained session
+ * residue in its cleanup check instead of as this failure. The error carries
+ * the failed launch's own output, which is the only record of why it ended.
  */
 export async function startHeldPeers(
   fixture: LiveFixture,
   count: number,
   extraEnv: NodeJS.ProcessEnv = {},
+  options: Readonly<{ settle?: boolean }> = {},
 ): Promise<HeldPeer[]> {
+  const settle = options.settle ?? true;
   const holdMarker = path.join(fixture.projectRoot, MANAGED_HOLD_RELATIVE_PATH);
   fs.mkdirSync(path.dirname(holdMarker), { recursive: true });
   fs.writeFileSync(holdMarker, "");
   const peers: HeldPeer[] = [];
+  const lockPath = settle ? lifecycleLockPath(fixture) : "";
   for (let index = 0; index < count; index += 1) {
     const before = new Set(sessionContainers(fixture));
     const run = startRunfree(fixture, ["claude"], extraEnv);
-    let exited = false;
-    // Kept so an early exit reports why the peer ended, not only that it did.
-    let ended = "";
+    let ended: string | undefined;
     void run.completion.then(
       (result) => {
-        exited = true;
         // Timeline lines (`RUNFREE_TIMINGS=1`) fill the kept tail; the cause of an
         // early exit is in the other lines.
         const reasons = result.output.split("\n").filter((line) => !line.includes(" timing: timeline ")).join("\n");
-        ended = ` (status ${String(result.status)}): ${describeOutput(reasons, 4000)}`;
+        ended = `status ${String(result.status)}: ${describeOutput(reasons, 4000)}`;
       },
-      (error: unknown) => { exited = true; ended = `: ${error instanceof Error ? error.message : String(error)}`; },
+      (error: unknown) => { ended = `spawn error: ${String(error)}`; },
     );
-    const container = await waitFor(() => {
-      if (exited) throw new Error(`held peer ${index} ended before its session started${ended}`);
-      const id = sessionContainers(fixture).find((candidate) => !before.has(candidate));
-      if (!id) return undefined;
-      const state = docker(["inspect", "-f", "{{.State.Running}}", id]);
-      return state.status === 0 && state.stdout.trim() === "true" ? id : undefined;
-    }, HELD_PEER_START_TIMEOUT_MS, `held peer ${index}`);
-    await waitFor(() => {
-      if (exited) throw new Error(`held peer ${index} ended before its stand-in acknowledged the hold${ended}`);
-      return heldAcknowledged(fixture, container) ? true : undefined;
-    }, HELD_PEER_START_TIMEOUT_MS, `held peer ${index}'s hold acknowledgement`);
+    let container: string | undefined;
+    try {
+      container = await waitFor(() => {
+        if (ended !== undefined) throw new Error(`held peer ${index} ended before its session started (${ended})`);
+        const id = sessionContainers(fixture).find((candidate) => !before.has(candidate));
+        if (!id) return undefined;
+        const state = docker(["inspect", "-f", "{{.State.Running}}", id]);
+        return state.status === 0 && state.stdout.trim() === "true" ? id : undefined;
+      }, HELD_PEER_START_TIMEOUT_MS, `held peer ${index}`);
+      const started = container;
+      await waitFor(() => {
+        if (ended !== undefined) throw new Error(`held peer ${index} ended before its stand-in acknowledged the hold (${ended})`);
+        return heldAcknowledged(fixture, started) ? true : undefined;
+      }, HELD_PEER_START_TIMEOUT_MS, `held peer ${index}'s hold acknowledgement`);
+      if (settle) {
+        await waitFor(() => {
+          if (ended !== undefined) throw new Error(`held peer ${index} ended before it settled (${ended})`);
+          if (run.pid !== undefined && lifecycleLockHeld(lockPath, run.pid)) return undefined;
+          return sessionFileCurrent(fixture, started) ? true : undefined;
+        }, HELD_PEER_START_TIMEOUT_MS, `held peer ${index} to settle (its owner off the lifecycle lock, its session file current)`);
+      }
+    } catch (error) {
+      if (container === undefined && ended === undefined) run.cancel();
+      await endHeldPeers(container === undefined ? peers : [...peers, Object.freeze({ container, run })]);
+      if (container === undefined) await run.completion.catch(() => undefined);
+      throw error;
+    }
     peers.push(Object.freeze({ container, run }));
   }
   return peers;
@@ -104,13 +207,16 @@ export async function startConcurrentHeldLaunches(
   fs.writeFileSync(holdMarker, "");
   const before = new Set(sessionContainers(fixture));
   const runs = Array.from({ length: count }, () => startRunfree(fixture, ["claude"], extraEnv));
-  const exited = runs.map(() => false);
+  const exited: Array<string | undefined> = runs.map(() => undefined);
   runs.forEach((run, index) => {
-    void run.completion.then(() => { exited[index] = true; }, () => { exited[index] = true; });
+    void run.completion.then(
+      (result) => { exited[index] = `status ${String(result.status)}: ${describeOutput(result.output, 4000)}`; },
+      (error: unknown) => { exited[index] = `spawn error: ${String(error)}`; },
+    );
   });
   const containers = await waitFor(() => {
-    const ended = exited.findIndex(Boolean);
-    if (ended !== -1) throw new Error(`concurrent held launch ${ended} ended before its session was held`);
+    const ended = exited.findIndex((detail) => detail !== undefined);
+    if (ended !== -1) throw new Error(`concurrent held launch ${ended} ended before its session was held (${exited[ended] ?? ""})`);
     const held = sessionContainers(fixture).filter((id) => !before.has(id) && heldAcknowledged(fixture, id));
     return held.length >= count ? held : undefined;
   }, HELD_PEER_START_TIMEOUT_MS, `${count} concurrent held launches`);

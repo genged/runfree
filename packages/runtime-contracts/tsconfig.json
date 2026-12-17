@@ -17,5 +17,5 @@
     "outDir": "dist"
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["src/**/*.test.ts"]
+  "exclude": ["src/**/*.test.ts", "src/vm-exec-frames.ts", "src/vm-mux-frames.ts", "src/projectd-api.ts"]
 }

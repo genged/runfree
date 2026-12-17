@@ -1,0 +1,564 @@
+{
+  "description": "Shared exec channel vectors (VM runtime spec §8). Read by packages/runtime-contracts/src/vm-exec-frames.test.ts and by the vsockbridge cargo tests. Bytes are hex. A decoder for `direction` must decode each valid vector to exactly `frames` (data frames carry their payload as `hex`), and the host encoder must produce exactly `hex` from `frames` unless `canonical` is false (the encoder emits one fixed key order; a decoder accepts any). Each invalid vector must be refused with `error`; `stderr: false` means pty mode, where R frames are not allowed.",
+  "maxPayloadBytes": 1048576,
+  "valid": [
+    {
+      "name": "S pipe mode, minimal",
+      "direction": "host-to-guest",
+      "hex": "530000003f7474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d74727565",
+      "frames": [
+        {
+          "type": "S",
+          "start": {
+            "tty": false,
+            "rows": 24,
+            "cols": 80,
+            "uid": 1000,
+            "gid": 1000,
+            "cwd": "/workspace",
+            "env": [],
+            "argv": [
+              "true"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "S pty mode with env (value holds '=' and is empty), argv with empty and UTF-8 args",
+      "direction": "host-to-guest",
+      "hex": "53000000847474793d3100726f77733d353000636f6c733d323030007569643d30006769643d30006377643d2f00656e763d504154483d2f7573722f6c6f63616c2f62696e3a2f7573722f62696e3a2f62696e00656e763d413d623d6300656e763d454d5054593d006172673d7368006172673d2d63006172673d006172673dc3a963686f20e29883",
+      "frames": [
+        {
+          "type": "S",
+          "start": {
+            "tty": true,
+            "rows": 50,
+            "cols": 200,
+            "uid": 0,
+            "gid": 0,
+            "cwd": "/",
+            "env": [
+              [
+                "PATH",
+                "/usr/local/bin:/usr/bin:/bin"
+              ],
+              [
+                "A",
+                "b=c"
+              ],
+              [
+                "EMPTY",
+                ""
+              ]
+            ],
+            "argv": [
+              "sh",
+              "-c",
+              "",
+              "écho ☃"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "S keys in another order, numeric bounds",
+      "direction": "host-to-guest",
+      "canonical": false,
+      "hex": "53000000456172673d6964006377643d2f612062006769643d34323934393637323935007569643d3432393439363732393500636f6c733d3000726f77733d3635353335007474793d30",
+      "frames": [
+        {
+          "type": "S",
+          "start": {
+            "tty": false,
+            "rows": 65535,
+            "cols": 0,
+            "uid": 4294967295,
+            "gid": 4294967295,
+            "cwd": "/a b",
+            "env": [],
+            "argv": [
+              "id"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "S then stdin, empty stdin, resize, signals, end",
+      "direction": "host-to-guest",
+      "hex": "530000003f7474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d74727565490000000668656c6c6f0a49000000005700000004002800844b00000001024b00000001404b00000001014500000000",
+      "frames": [
+        {
+          "type": "S",
+          "start": {
+            "tty": false,
+            "rows": 24,
+            "cols": 80,
+            "uid": 1000,
+            "gid": 1000,
+            "cwd": "/workspace",
+            "env": [],
+            "argv": [
+              "true"
+            ]
+          }
+        },
+        {
+          "type": "I",
+          "hex": "68656c6c6f0a"
+        },
+        {
+          "type": "I",
+          "hex": ""
+        },
+        {
+          "type": "W",
+          "rows": 40,
+          "cols": 132
+        },
+        {
+          "type": "K",
+          "signal": 2
+        },
+        {
+          "type": "K",
+          "signal": 64
+        },
+        {
+          "type": "K",
+          "signal": 1
+        },
+        {
+          "type": "E"
+        }
+      ]
+    },
+    {
+      "name": "pipe mode output then exit 0",
+      "direction": "guest-to-host",
+      "stderr": true,
+      "hex": "4f000000036f75745200000003ff001b4f00000000580000000400000000",
+      "frames": [
+        {
+          "type": "O",
+          "hex": "6f7574"
+        },
+        {
+          "type": "R",
+          "hex": "ff001b"
+        },
+        {
+          "type": "O",
+          "hex": ""
+        },
+        {
+          "type": "X",
+          "status": 0
+        }
+      ]
+    },
+    {
+      "name": "pty mode output then exit 130 (128 + SIGINT)",
+      "direction": "guest-to-host",
+      "stderr": false,
+      "hex": "4f000000041b5b324a580000000400000082",
+      "frames": [
+        {
+          "type": "O",
+          "hex": "1b5b324a"
+        },
+        {
+          "type": "X",
+          "status": 130
+        }
+      ]
+    },
+    {
+      "name": "exit 1",
+      "direction": "guest-to-host",
+      "stderr": true,
+      "hex": "580000000400000001",
+      "frames": [
+        {
+          "type": "X",
+          "status": 1
+        }
+      ]
+    },
+    {
+      "name": "exit 126",
+      "direction": "guest-to-host",
+      "stderr": true,
+      "hex": "58000000040000007e",
+      "frames": [
+        {
+          "type": "X",
+          "status": 126
+        }
+      ]
+    },
+    {
+      "name": "exit 127",
+      "direction": "guest-to-host",
+      "stderr": true,
+      "hex": "58000000040000007f",
+      "frames": [
+        {
+          "type": "X",
+          "status": 127
+        }
+      ]
+    },
+    {
+      "name": "exit 129",
+      "direction": "guest-to-host",
+      "stderr": true,
+      "hex": "580000000400000081",
+      "frames": [
+        {
+          "type": "X",
+          "status": 129
+        }
+      ]
+    },
+    {
+      "name": "exit 143",
+      "direction": "guest-to-host",
+      "stderr": true,
+      "hex": "58000000040000008f",
+      "frames": [
+        {
+          "type": "X",
+          "status": 143
+        }
+      ]
+    },
+    {
+      "name": "exit 255",
+      "direction": "guest-to-host",
+      "stderr": true,
+      "hex": "5800000004000000ff",
+      "frames": [
+        {
+          "type": "X",
+          "status": 255
+        }
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "name": "unknown type byte",
+      "direction": "host-to-guest",
+      "hex": "5a00000000",
+      "error": "unknown-type"
+    },
+    {
+      "name": "unknown type byte 0x00",
+      "direction": "guest-to-host",
+      "stderr": true,
+      "hex": "0000000000",
+      "error": "unknown-type"
+    },
+    {
+      "name": "guest type on host stream",
+      "direction": "host-to-guest",
+      "hex": "530000003f7474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d747275654f0000000178",
+      "error": "unknown-type"
+    },
+    {
+      "name": "host type on guest stream",
+      "direction": "guest-to-host",
+      "stderr": true,
+      "hex": "490000000178",
+      "error": "unknown-type"
+    },
+    {
+      "name": "lowercase type",
+      "direction": "guest-to-host",
+      "stderr": true,
+      "hex": "780000000400000000",
+      "error": "unknown-type"
+    },
+    {
+      "name": "R in pty mode",
+      "direction": "guest-to-host",
+      "stderr": false,
+      "hex": "4f0000000161520000000162",
+      "error": "unknown-type"
+    },
+    {
+      "name": "oversize length 1 MiB + 1 (header only)",
+      "direction": "guest-to-host",
+      "stderr": true,
+      "hex": "4f00100001",
+      "error": "oversize"
+    },
+    {
+      "name": "oversize length u32 max (header only)",
+      "direction": "host-to-guest",
+      "hex": "53ffffffff",
+      "error": "oversize"
+    },
+    {
+      "name": "oversize I after S",
+      "direction": "host-to-guest",
+      "hex": "530000003f7474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d747275654980000000",
+      "error": "oversize"
+    },
+    {
+      "name": "truncated header",
+      "direction": "guest-to-host",
+      "stderr": true,
+      "hex": "4f000000",
+      "error": "truncated"
+    },
+    {
+      "name": "truncated payload",
+      "direction": "guest-to-host",
+      "stderr": true,
+      "hex": "4f000000056869",
+      "error": "truncated"
+    },
+    {
+      "name": "truncated S",
+      "direction": "host-to-guest",
+      "hex": "530000003f7474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d747275",
+      "error": "truncated"
+    },
+    {
+      "name": "first frame not S",
+      "direction": "host-to-guest",
+      "hex": "4500000000",
+      "error": "order"
+    },
+    {
+      "name": "second S",
+      "direction": "host-to-guest",
+      "hex": "530000003f7474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d74727565530000003f7474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d74727565",
+      "error": "order"
+    },
+    {
+      "name": "frame after X",
+      "direction": "guest-to-host",
+      "stderr": true,
+      "hex": "5800000004000000004f000000046c617465",
+      "error": "order"
+    },
+    {
+      "name": "E with payload",
+      "direction": "host-to-guest",
+      "hex": "530000003f7474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d74727565450000000178",
+      "error": "malformed"
+    },
+    {
+      "name": "W 3 bytes",
+      "direction": "host-to-guest",
+      "hex": "530000003f7474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d747275655700000003001800",
+      "error": "malformed"
+    },
+    {
+      "name": "W 5 bytes",
+      "direction": "host-to-guest",
+      "hex": "530000003f7474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d7472756557000000050018005000",
+      "error": "malformed"
+    },
+    {
+      "name": "K signal 0",
+      "direction": "host-to-guest",
+      "hex": "530000003f7474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d747275654b0000000100",
+      "error": "malformed"
+    },
+    {
+      "name": "K signal 65",
+      "direction": "host-to-guest",
+      "hex": "530000003f7474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d747275654b0000000141",
+      "error": "malformed"
+    },
+    {
+      "name": "K 2 bytes",
+      "direction": "host-to-guest",
+      "hex": "530000003f7474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d747275654b000000020009",
+      "error": "malformed"
+    },
+    {
+      "name": "K empty",
+      "direction": "host-to-guest",
+      "hex": "530000003f7474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d747275654b00000000",
+      "error": "malformed"
+    },
+    {
+      "name": "X 3 bytes",
+      "direction": "guest-to-host",
+      "stderr": true,
+      "hex": "5800000003000000",
+      "error": "malformed"
+    },
+    {
+      "name": "X negative",
+      "direction": "guest-to-host",
+      "stderr": true,
+      "hex": "5800000004ffffffff",
+      "error": "malformed"
+    },
+    {
+      "name": "X 256",
+      "direction": "guest-to-host",
+      "stderr": true,
+      "hex": "580000000400000100",
+      "error": "malformed"
+    },
+    {
+      "name": "S empty payload",
+      "direction": "host-to-guest",
+      "hex": "5300000000",
+      "error": "malformed"
+    },
+    {
+      "name": "S no arg",
+      "direction": "host-to-guest",
+      "hex": "53000000367474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365",
+      "error": "malformed"
+    },
+    {
+      "name": "S empty arg 0",
+      "direction": "host-to-guest",
+      "hex": "53000000417474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d006172673d78",
+      "error": "malformed"
+    },
+    {
+      "name": "S missing tty",
+      "direction": "host-to-guest",
+      "hex": "5300000039726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S missing cwd",
+      "direction": "host-to-guest",
+      "hex": "53000000307474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S duplicate rows",
+      "direction": "host-to-guest",
+      "hex": "53000000477474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b737061636500726f77733d3235006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S unknown key",
+      "direction": "host-to-guest",
+      "hex": "53000000497474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b737061636500757365723d726f6f74006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S field without '='",
+      "direction": "host-to-guest",
+      "hex": "53000000437474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b737061636500747479006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S empty key",
+      "direction": "host-to-guest",
+      "hex": "53000000427474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365003d78006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S trailing NUL (empty field)",
+      "direction": "host-to-guest",
+      "hex": "53000000407474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d7472756500",
+      "error": "malformed"
+    },
+    {
+      "name": "S double NUL (empty field)",
+      "direction": "host-to-guest",
+      "hex": "53000000407474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b737061636500006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S tty=2",
+      "direction": "host-to-guest",
+      "hex": "530000003f7474793d3200726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S tty=true",
+      "direction": "host-to-guest",
+      "hex": "53000000427474793d7472756500726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S rows 65536",
+      "direction": "host-to-guest",
+      "hex": "53000000427474793d3000726f77733d363535333600636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S rows leading zero",
+      "direction": "host-to-guest",
+      "hex": "53000000407474793d3000726f77733d30323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S rows plus sign",
+      "direction": "host-to-guest",
+      "hex": "53000000407474793d3000726f77733d2b323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S rows empty",
+      "direction": "host-to-guest",
+      "hex": "530000003d7474793d3000726f77733d00636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S uid negative",
+      "direction": "host-to-guest",
+      "hex": "530000003d7474793d3000726f77733d323400636f6c733d3830007569643d2d31006769643d31303030006377643d2f776f726b7370616365006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S uid 4294967296",
+      "direction": "host-to-guest",
+      "hex": "53000000457474793d3000726f77733d323400636f6c733d3830007569643d34323934393637323936006769643d31303030006377643d2f776f726b7370616365006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S gid with space",
+      "direction": "host-to-guest",
+      "hex": "53000000407474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d2031303030006377643d2f776f726b7370616365006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S cwd relative",
+      "direction": "host-to-guest",
+      "hex": "530000003e7474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d776f726b7370616365006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S cwd empty",
+      "direction": "host-to-guest",
+      "hex": "53000000357474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S env without '='",
+      "direction": "host-to-guest",
+      "hex": "53000000487474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b737061636500656e763d50415448006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S env empty name",
+      "direction": "host-to-guest",
+      "hex": "53000000467474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b737061636500656e763d3d78006172673d74727565",
+      "error": "malformed"
+    },
+    {
+      "name": "S not UTF-8",
+      "direction": "host-to-guest",
+      "hex": "530000003d7474793d3000726f77733d323400636f6c733d3830007569643d31303030006769643d31303030006377643d2f776f726b7370616365006172673dc328",
+      "error": "malformed"
+    }
+  ]
+}

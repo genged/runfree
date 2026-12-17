@@ -24,6 +24,8 @@ import type { CaptureResult, RuntimeIO } from "./types.ts";
  *   exec [-i] [--user U|-u U] [-e E]… ID CMD… exec(ID, [CMD…], { interactive, user, env })
  *   exec -d … (via io.run)                    terminal.exec(ID, [CMD…], { detach: true, … })
  *   run FLAGS… IMAGE CMD… (incl. --label L…)  runContainer([[flag], [flag, value]…], IMAGE, [CMD…])
+ *   container create FLAGS… IMAGE CMD…        createContainer([[flag], [flag, value]…], IMAGE, [CMD…])
+ *   container export ID (streamed, spawned)   dockerExportCommand(ID)
  *   rm [-f] ID… / container rm [--force] ID…  removeContainers([ID…], { force })
  *   rm -f ID… (via io.run)                    terminal.removeContainers([ID…], { force: true })
  *   stop|container stop --time N ID…          stopContainers([ID…], N)
@@ -115,6 +117,8 @@ export type DockerCaptureMethods<R> = Readonly<{
   logs(containerId: string, query: Readonly<{ tail?: number; since?: string }>, options?: DockerCallOptions): R;
   exec(containerId: string, command: readonly string[], exec?: DockerExecOptions, options?: DockerCallOptions): R;
   runContainer(flags: readonly DockerRunFlag[], image: string, command?: readonly string[], options?: DockerCallOptions): R;
+  /** `docker container create`: the same flags as `run`; the container is never started by this call. */
+  createContainer(flags: readonly DockerRunFlag[], image: string, command?: readonly string[], options?: DockerCallOptions): R;
   removeContainers(ids: readonly string[], query?: Readonly<{ force?: boolean }>, options?: DockerCallOptions): R;
   stopContainers(ids: readonly string[], timeSeconds: number, options?: DockerCallOptions): R;
   startContainer(id: string, options?: DockerCallOptions): R;
@@ -188,6 +192,7 @@ function captureMethods<R>(capture: (args: string[], options?: DockerCallOptions
     ], options),
     exec: (containerId, command, exec, options) => capture(execArgs(containerId, command, exec), options),
     runContainer: (flags, image, command = [], options) => capture(["run", ...flags.flatMap((flag) => [...flag]), image, ...command], options),
+    createContainer: (flags, image, command = [], options) => capture(["container", "create", ...flags.flatMap((flag) => [...flag]), image, ...command], options),
     removeContainers: (ids, query = {}, options) => capture(removeArgs(ids, query.force), options),
     stopContainers: (ids, timeSeconds, options) => capture(["container", "stop", "--time", String(timeSeconds), ...ids], options),
     startContainer: (id, options) => capture(["container", "start", id], options),
@@ -219,6 +224,15 @@ export function createDockerClient(io: DockerIo, base: childProcess.SpawnSyncOpt
       removeVolumes: (names: readonly string[], options?: DockerCallOptions) => run(["volume", "rm", ...names], options),
     }),
   });
+}
+
+/**
+ * `docker container export ID`: its stdout is the container's file system as
+ * a tar stream, too large to capture, so the caller spawns this command and
+ * reads the stream (the VM image converter, VM runtime spec VM-IC-2).
+ */
+export function dockerExportCommand(containerId: string): Readonly<{ command: string; args: readonly string[] }> {
+  return Object.freeze({ command: "docker", args: Object.freeze(["container", "export", containerId]) });
 }
 
 /**

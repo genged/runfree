@@ -122,7 +122,7 @@ describe("per-session admission refuses and its controls are load-bearing", () =
       const pids = fs.readdirSync("/proc").filter((pid) => {
         if (!/^[0-9]+$/.test(pid)) return false;
         try { return /^Uid:\\s+1001\\s/m.test(fs.readFileSync("/proc/" + pid + "/status", "utf8"))
-          && fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").includes("/app/proxy/server.js"); }
+          && fs.readFileSync("/proc/" + pid + "/cmdline", "utf8") === "/app/proxy/runfree-proxy\\0server\\0"; }
         catch { return false; }
       });
       if (pids.length !== 1) throw new Error("request proxy identity is ambiguous");

@@ -16,7 +16,8 @@ import type { HostServicesJson } from "@runfree/runtime-contracts/host-services"
 import type { ArgumentsCamelCase, Argv } from "yargs";
 
 import { type ProjectInfo, projectControlPaths } from "../../config.ts";
-import { activateApprovedControlsAfterMutation, type ControlActivationResult } from "../../control/activation.ts";
+import type { ControlActivationResult } from "../../control/activation.ts";
+import { runtimeBackend } from "../../runtime/backend.ts";
 import { activationReportLine } from "../../control/activation-report.ts";
 import {
   readActiveControlSelection,
@@ -174,7 +175,7 @@ async function runMutation(
     console.log("effective policy: unchanged (--no-reload)");
     return;
   }
-  const activation = await activateApprovedControlsAfterMutation(runtime, nodeRuntimeIO);
+  const activation = await runtimeBackend().setPolicy(runtime, nodeRuntimeIO);
   console.log(activationReportLine(activation));
   await refreshRegistry(
     runtime,

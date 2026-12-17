@@ -172,6 +172,32 @@ describe("runtime bundle build", () => {
     expect(logicalDockerfileLines(dockerfile)).toEqual(["RUN echo hello", "RUN echo world"]);
   });
 
+  // Spec D25 / plan WP0.2: the proxy image runs one compiled Bun binary.
+  test("proxy Dockerfile compiles the binary offline and ships no npm or node_modules", () => {
+    const dockerfile = fs.readFileSync(path.join(repoRoot, "packages", "proxy", "Dockerfile"), "utf8");
+    const lines = logicalDockerfileLines(dockerfile);
+    const stages = lines.filter((line) => line.startsWith("FROM "));
+    expect(stages).toEqual(["FROM ${RUNFREE_BUN_IMAGE} AS proxy-build", "FROM ${RUNFREE_PROXY_BASE_IMAGE}"]);
+    const runtimeStage = lines.slice(lines.indexOf("FROM ${RUNFREE_PROXY_BASE_IMAGE}"));
+    const buildStage = lines.slice(0, lines.indexOf("FROM ${RUNFREE_PROXY_BASE_IMAGE}"));
+
+    // Only the locked install reaches the network; every compile runs without it (S6).
+    const buildRuns = buildStage.filter((line) => line.startsWith("RUN "));
+    expect(buildRuns.filter((line) => !line.startsWith("RUN --network=none "))).toEqual([
+      "RUN bun install --frozen-lockfile --production --omit optional --ignore-scripts",
+    ]);
+    expect(buildRuns.filter((line) => line.includes("bun build")).every((line) => line.startsWith("RUN --network=none ")))
+      .toBe(true);
+    // Two compiles to the same basename, compared byte for byte.
+    expect(dockerfile).toContain("cmp /out/runfree-proxy /check/runfree-proxy");
+
+    const runtime = runtimeStage.join("\n");
+    expect(runtime).not.toMatch(/\bnpm\b|node_modules|RUNFREE_APT_PACKAGE_NPM/);
+    expect(runtime).toContain("COPY --from=proxy-build --chown=0:0 --chmod=0755 /out/runfree-proxy /app/proxy/runfree-proxy");
+    expect(runtimeStage.filter((line) => line.startsWith("COPY ")).every((line) => line.includes("--chown=0:0"))).toBe(true);
+    expect(runtimeStage.at(-1)).toBe('CMD ["/app/proxy/runfree-proxy", "entrypoint"]');
+  });
+
   test("entrypoint detection handles URL-encoded checkout paths", () => {
     expect(isDirectEntrypoint(
       "file:///tmp/runfree%20checkout/scripts/build-runtime.ts",
@@ -209,8 +235,11 @@ describe("runtime bundle build", () => {
     expect(fs.existsSync(path.join(runtimeRoot, "runtime-inputs.lock.json"))).toBe(true);
 
     const proxyDockerfile = read("proxy/Dockerfile");
-    expect(proxyDockerfile).toContain('CMD ["node", "/app/proxy/entrypoint.js"]');
+    expect(proxyDockerfile).toContain('CMD ["/app/proxy/runfree-proxy", "entrypoint"]');
     expect(proxyDockerfile).not.toContain("tsx");
+    expect(fs.existsSync(path.join(runtimeRoot, "proxy", "main.js"))).toBe(true);
+    expect(fs.existsSync(path.join(runtimeRoot, "proxy", "bun.lock"))).toBe(true);
+    expect(fs.existsSync(path.join(runtimeRoot, "proxy", "package-lock.json"))).toBe(false);
 
     const agentDockerfile = read("agent/Dockerfile");
     expect(agentDockerfile).toContain("COPY claude-runfree.sh /usr/local/libexec/runfree/claude");

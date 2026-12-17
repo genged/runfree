@@ -219,7 +219,7 @@ export type ObservedSections = Readonly<{
 export type AfterIncarnation =
   | Readonly<{ kind: "started"; startedAt: string }>
   | Readonly<{ kind: "refused"; message: string }>
-  | Readonly<{ kind: "unavailable"; reason: string }>;
+  | Readonly<{ kind: "unavailable"; reason: string; timedOut?: true }>;
 
 export type CredentialObservationInput = Readonly<{
   phase: CredentialObservationPhase;
@@ -252,7 +252,8 @@ export type CredentialObservation = ObservedSections & Readonly<{
 
 export type CredentialObservationResult =
   | Readonly<{ kind: "observed"; observation: CredentialObservation }>
-  | Readonly<{ kind: "unavailable"; reason: string }>
+  /** `timedOut`: a Docker call was cut at its time bound, so it observed nothing. */
+  | Readonly<{ kind: "unavailable"; reason: string; timedOut?: true }>
   | Readonly<{ kind: "mismatch"; reason: string }>
   | Readonly<{ kind: "refused"; message: string }>;
 
@@ -263,10 +264,10 @@ export function readProxyObservationSections(input: Readonly<{
   paths: ProxyObservationPaths;
   docker: CredentialObservationDocker;
   isTokenName: (name: string) => boolean;
-}>): Readonly<{ ok: true; sections: ObservedSections }> | Readonly<{ ok: false; reason: string }> {
+}>): Readonly<{ ok: true; sections: ObservedSections }> | Readonly<{ ok: false; reason: string; timedOut?: true }> {
   const script = credentialObservationBatchScript(input.sections, input.paths);
   const result = input.docker.exec(input.proxyId, ["sh", "-c", script], { user: "0:0" });
-  if (result.status !== 0) return { ok: false, reason: "proxy observation exec failed" };
+  if (result.status !== 0) return { ok: false, reason: "proxy observation exec failed", ...(result.timedOut ? { timedOut: true as const } : {}) };
   const parsed = parseCredentialObservationBatch(result.stdout, input.sections);
   if (!parsed.ok) return { ok: false, reason: parsed.reason };
   const present = (section: ProxyObservationSection): string | undefined => {
@@ -297,12 +298,12 @@ export function readProxyObservationSections(input: Readonly<{
  */
 export function observeCredentialRuntime(input: CredentialObservationInput): CredentialObservationResult {
   const read = readProxyObservationSections(input);
-  if (!read.ok) return { kind: "unavailable", reason: read.reason };
+  if (!read.ok) return { kind: "unavailable", reason: read.reason, ...(read.timedOut ? { timedOut: true as const } : {}) };
   const after = input.after
     ? input.after(read.sections)
     : startedAtInspect(input.docker, input.proxyId);
   if (after.kind === "refused") return { kind: "refused", message: after.message };
-  if (after.kind === "unavailable") return { kind: "unavailable", reason: after.reason };
+  if (after.kind === "unavailable") return { kind: "unavailable", reason: after.reason, ...(after.timedOut ? { timedOut: true as const } : {}) };
   if (after.startedAt !== input.before) {
     return { kind: "mismatch", reason: "the proxy restarted while its credential runtime was observed" };
   }
@@ -322,7 +323,8 @@ export function observeCredentialRuntime(input: CredentialObservationInput): Cre
 function startedAtInspect(docker: CredentialObservationDocker, proxyId: string): AfterIncarnation {
   const result = docker.inspect([proxyId], { format: STARTED_AT_INSPECT_FIELD });
   const startedAt = result.status === 0 ? validStartedAt(result.stdout) : undefined;
-  return startedAt ? { kind: "started", startedAt } : { kind: "unavailable", reason: "proxy StartedAt could not be inspected" };
+  if (startedAt) return { kind: "started", startedAt };
+  return { kind: "unavailable", reason: "proxy StartedAt could not be inspected", ...(result.timedOut ? { timedOut: true as const } : {}) };
 }
 
 /**

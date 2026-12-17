@@ -110,11 +110,26 @@ describe("captureAsync", () => {
   });
 
   test("two calls run concurrently", async () => {
-    const sleep = ["-e", "setTimeout(() => {}, 1_000)"];
-    const startedAt = performance.now();
-    const results = await Promise.all([captureAsync(node, sleep), captureAsync(node, sleep)]);
-    expect(results.map((result) => result.status)).toEqual([0, 0]);
-    expect(performance.now() - startedAt).toBeLessThan(1_800);
+    // A barrier, not a stopwatch: each child marks itself started and exits
+    // only once the other has started too. Calls run one after the other would
+    // leave the first child waiting until its timeout (status 124).
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-async-capture-"));
+    try {
+      const child = (self: string, other: string) => [
+        "-e",
+        "const fs=require('node:fs');const [self,other]=process.argv.slice(1);fs.writeFileSync(self,'');" +
+          "const t=setInterval(()=>{if(fs.existsSync(other)){clearInterval(t);}},10);",
+        path.join(directory, self),
+        path.join(directory, other),
+      ];
+      const results = await Promise.all([
+        captureAsync(node, child("a", "b"), { timeout: 20_000 }),
+        captureAsync(node, child("b", "a"), { timeout: 20_000 }),
+      ]);
+      expect(results.map((result) => result.status)).toEqual([0, 0]);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   test("large input to a child that exits without reading stdin still resolves", async () => {

@@ -152,6 +152,58 @@ describe("release workflow", () => {
     expect(uploadIndex).toBeGreaterThan(acceptIndex);
   });
 
+  test("builds the VM parts twice and compares them before linux-x64 packaging (D22)", () => {
+    const build = releaseJobs.build;
+    const partsIndex = build.indexOf("make vm-parts-reproducible");
+    const packageIndex = build.indexOf("run: scripts/package-homebrew-artifacts.sh");
+    expect(partsIndex).toBeGreaterThan(0);
+    expect(build.lastIndexOf("if: matrix.target == 'linux-x64'", partsIndex)).toBeGreaterThan(build.lastIndexOf("- name:", partsIndex));
+    expect(packageIndex).toBeGreaterThan(partsIndex);
+    expect(build.slice(build.lastIndexOf("- name:", packageIndex), packageIndex)).toContain(
+      "RUNFREE_VM_PARTS_DIR: ${{ github.workspace }}/dist/vm-parts/libexec/runfree/${{ needs.resolve.outputs.version }}",
+    );
+  });
+
+  test("until the cutover the VM parts are checked, then discarded; the release never flips the layout switch (D33)", () => {
+    const build = releaseJobs.build;
+    const step = build.slice(build.indexOf("make vm-parts-reproducible"));
+    // From the cutover on, packaging also gets the proxy build label the parts build wrote (OLD-2).
+    expect(step.slice(0, step.indexOf("- name:"))).toMatch(
+      /make vm-parts-reproducible\n\s+if scripts\/stage-release-archive\.sh has-vm-parts linux-x64; then\n(?:\s+#.*\n)?\s+printf 'RUNFREE_VM_PROXY_BUILD=%s\\n' "\$\(cat dist\/vm-parts\/proxy-build\)" >> "\$\{GITHUB_ENV\}"\n\s+else\n\s+make vm-parts-clean\n\s+fi/,
+    );
+    expect(releaseWorkflow).not.toContain("RUNFREE_VM_RELEASE_LAYOUT");
+    expect(fs.readFileSync(path.join(repoRoot, "scripts/stage-release-archive.sh"), "utf8")).toMatch(/^vm_release_layout="\$\{RUNFREE_VM_RELEASE_LAYOUT:-0\}"$/m);
+  });
+
+  test("darwin-arm64 VM parts (phase M): guest parts on Linux after verify, the Mac helpers on the darwin-arm64 runner, then discarded; publish does not wait", () => {
+    const guest = releaseJobs["vm-parts-darwin-guest"] as string;
+    const host = releaseJobs["vm-parts-darwin-host"] as string;
+    expect(guest).toContain("needs: [resolve, prepare, verify]");
+    expect(guest).toContain("ref: ${{ needs.resolve.outputs.sha }}");
+    expect(guest).toContain("run: make vm-parts-darwin-arm64-reproducible");
+    // Not a release candidate: publish downloads release_<tag>_* only.
+    expect(guest).toContain("name: vm-parts-darwin-arm64_${{ needs.resolve.outputs.tag }}");
+    expect(guest).toContain("dist/vm-parts-darwin-arm64/proxy-build");
+
+    expect(host).toContain("needs: [resolve, vm-parts-darwin-guest]");
+    expect(host).toContain("ref: ${{ needs.resolve.outputs.sha }}");
+    // The runner of the darwin-arm64 row in the central target list.
+    const runner = /^darwin-arm64\s+(\S+)/m.exec(readRepoFile("scripts/release-targets.txt"))?.[1];
+    expect(host).toContain(`runs-on: ${runner}`);
+    const body = shellBodies(host).join("\n");
+    const add = body.indexOf("scripts/vm-parts-darwin-host.ts add-helpers");
+    const module = body.indexOf('scripts/vm-parts-manifest.ts module "${parts}" "${VERSION}" darwin-arm64 --proxy-build "$(cat dist/vm-parts-darwin-arm64/proxy-build)"');
+    const clean = body.indexOf("make vm-parts-clean");
+    const diff = body.indexOf("git diff --exit-code -- packages/cli/src/vm/parts-manifest.generated.ts");
+    expect(add).toBeGreaterThanOrEqual(0);
+    expect(module).toBeGreaterThan(add);
+    expect(clean).toBeGreaterThan(module);
+    expect(diff).toBeGreaterThan(clean);
+    // Nothing from these jobs ships before the cutover.
+    expect(releaseJobs.publish).toContain("needs: [resolve, prepare, verify, build]");
+    expect(host).not.toContain("upload-artifact");
+  });
+
   test("signs the candidate ad-hoc, with no Apple credentials anywhere in the release", () => {
     expect(shellBodies(releaseWorkflow).filter((body) => body.includes("sign-adhoc-macos-target.sh"))).toHaveLength(1);
     // An ad-hoc binary has no publisher identity and no notarization ticket, so

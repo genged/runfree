@@ -1,0 +1,2173 @@
+{
+  "description": "Shared mux vectors (VM runtime spec \u00a77, VM-MX-1..9, VM-BR-3). Read by packages/runtime-contracts/src/vm-mux-frames.test.ts and by the vsockbridge cargo tests. Bytes are hex. `frames.valid`: a decoder must decode `hex` (plus `repeat`: `count` copies of the `repeat.hex` byte) to exactly `items`; `rest` is what follows a sync header. An encoder must produce exactly `hex` for each non-sync item list. `frames.invalid`: refused with `error`; `headerOnly` means the bytes are one header and the refusal comes before any payload. `scripts`: one mux's rules (`side` is the side under test) fed peer frames (`peer`, encoded by the test; DATA carries `bytes` bytes of 0x61) and local actions; `expect` lists the verdict for each peer frame in order, and a `fatal` ends the script. `openMany` opens `count` peer streams from id `first` in steps of 2, each expected to open. `live` and `budget` assert the live stream count and the granted-but-unconsumed receive bytes. `limits` overrides the defaults.",
+  "limits": {
+    "maxPayloadBytes": 65536,
+    "maxStreams": 512,
+    "initialWindow": 32768,
+    "maxWindow": 262144,
+    "budget": 33554432
+  },
+  "sync": {
+    "magicHex": "52464d55582d53594e432d7631000000",
+    "nonceBytes": 16,
+    "fillerBytes": 65544,
+    "fillerByte": 255
+  },
+  "services": {
+    "exec": 7000,
+    "ingress": 7001,
+    "time": 7002,
+    "egress": 8080,
+    "control": 930,
+    "dialer": 9200,
+    "sessionBase": 100000,
+    "sessionSlots": [
+      1,
+      4096
+    ],
+    "hostServiceBase": 200000
+  },
+  "frames": {
+    "valid": [
+      {
+        "name": "OPEN guest egress",
+        "hex": "000000010100000400001f90",
+        "items": [
+          {
+            "type": "open",
+            "id": 1,
+            "service": 8080
+          }
+        ]
+      },
+      {
+        "name": "OPEN host session slot 4096",
+        "hex": "0000000201000004000196a0",
+        "items": [
+          {
+            "type": "open",
+            "id": 2,
+            "service": 104096
+          }
+        ]
+      },
+      {
+        "name": "DATA 5 bytes",
+        "hex": "000000030200000568656c6c6f",
+        "items": [
+          {
+            "type": "data",
+            "id": 3,
+            "hex": "68656c6c6f"
+          }
+        ]
+      },
+      {
+        "name": "DATA 1 byte, max id",
+        "hex": "ffffffff0200000100",
+        "items": [
+          {
+            "type": "data",
+            "id": 4294967295,
+            "hex": "00"
+          }
+        ]
+      },
+      {
+        "name": "DATA 64 KiB (largest payload)",
+        "hex": "0000000502010000",
+        "repeat": {
+          "hex": "ab",
+          "count": 65536
+        },
+        "items": [
+          {
+            "type": "data",
+            "id": 5,
+            "repeat": {
+              "hex": "ab",
+              "count": 65536
+            }
+          }
+        ]
+      },
+      {
+        "name": "CREDIT 1 and CREDIT 256 KiB",
+        "hex": "000000020300000400000001000000020300000400040000",
+        "items": [
+          {
+            "type": "credit",
+            "id": 2,
+            "credit": 1
+          },
+          {
+            "type": "credit",
+            "id": 2,
+            "credit": 262144
+          }
+        ]
+      },
+      {
+        "name": "FIN and RST",
+        "hex": "0000000704000000fffffffe05000000",
+        "items": [
+          {
+            "type": "fin",
+            "id": 7
+          },
+          {
+            "type": "rst",
+            "id": 4294967294
+          }
+        ]
+      },
+      {
+        "name": "id 0 decodes (the rules refuse it)",
+        "hex": "000000000100000400001f90",
+        "items": [
+          {
+            "type": "open",
+            "id": 0,
+            "service": 8080
+          }
+        ]
+      },
+      {
+        "name": "frame, then sync filler: decoder stops, rest kept for the MAGIC scan",
+        "hex": "0000000104000000ffffffffffffffffffff5246",
+        "items": [
+          {
+            "type": "fin",
+            "id": 1
+          },
+          {
+            "type": "sync"
+          }
+        ],
+        "rest": "ffff5246"
+      },
+      {
+        "name": "type 0xFF with any other header bytes is a sync, not an error",
+        "hex": "00000001ff000005",
+        "items": [
+          {
+            "type": "sync"
+          }
+        ],
+        "rest": ""
+      }
+    ],
+    "invalid": [
+      {
+        "name": "unknown type 0",
+        "hex": "0000000100000000",
+        "error": "unknown-type",
+        "headerOnly": true
+      },
+      {
+        "name": "unknown type 6",
+        "hex": "0000000106000004",
+        "error": "unknown-type",
+        "headerOnly": true
+      },
+      {
+        "name": "unknown type 0xFE",
+        "hex": "00000001fe000000",
+        "error": "unknown-type",
+        "headerOnly": true
+      },
+      {
+        "name": "oversize DATA 64 KiB + 1 (header only, nothing buffered)",
+        "hex": "0000000102010001",
+        "error": "oversize",
+        "headerOnly": true
+      },
+      {
+        "name": "oversize DATA u24 max (header only)",
+        "hex": "0000000102ffffff",
+        "error": "oversize",
+        "headerOnly": true
+      },
+      {
+        "name": "oversize OPEN (length checked before shape)",
+        "hex": "0000000101010001",
+        "error": "oversize",
+        "headerOnly": true
+      },
+      {
+        "name": "OPEN 3 bytes",
+        "hex": "0000000101000003",
+        "error": "malformed",
+        "headerOnly": true
+      },
+      {
+        "name": "OPEN 5 bytes",
+        "hex": "0000000101000005",
+        "error": "malformed",
+        "headerOnly": true
+      },
+      {
+        "name": "DATA 0 bytes",
+        "hex": "0000000102000000",
+        "error": "malformed",
+        "headerOnly": true
+      },
+      {
+        "name": "CREDIT 3 bytes",
+        "hex": "0000000103000003",
+        "error": "malformed",
+        "headerOnly": true
+      },
+      {
+        "name": "CREDIT 0",
+        "hex": "000000010300000400000000",
+        "error": "malformed"
+      },
+      {
+        "name": "CREDIT 256 KiB + 1",
+        "hex": "000000010300000400040001",
+        "error": "malformed"
+      },
+      {
+        "name": "CREDIT u32 max",
+        "hex": "0000000103000004ffffffff",
+        "error": "malformed"
+      },
+      {
+        "name": "FIN with 1 byte",
+        "hex": "0000000104000001",
+        "error": "malformed",
+        "headerOnly": true
+      },
+      {
+        "name": "RST with 4 bytes",
+        "hex": "0000000105000004",
+        "error": "malformed",
+        "headerOnly": true
+      },
+      {
+        "name": "valid frame, then unknown type",
+        "hex": "00000001040000000000000109000000",
+        "error": "unknown-type"
+      },
+      {
+        "name": "run ends inside a header",
+        "hex": "0000000104",
+        "error": "truncated"
+      },
+      {
+        "name": "run ends inside a payload",
+        "hex": "00000001020000036162",
+        "error": "truncated"
+      }
+    ]
+  },
+  "scripts": [
+    {
+      "name": "SEC-1: agent rf.net accepts guest egress only",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 8080
+            }
+          ],
+          "expect": [
+            {
+              "open": 1,
+              "service": 8080
+            }
+          ]
+        },
+        {
+          "peer": [
+            {
+              "open": 3,
+              "service": 7000
+            },
+            {
+              "open": 5,
+              "service": 7001
+            },
+            {
+              "open": 7,
+              "service": 930
+            },
+            {
+              "open": 9,
+              "service": 9200
+            },
+            {
+              "open": 11,
+              "service": 100001
+            },
+            {
+              "open": 13,
+              "service": 200443
+            },
+            {
+              "open": 15,
+              "service": 0
+            },
+            {
+              "open": 17,
+              "service": 8081
+            }
+          ],
+          "expect": [
+            {
+              "refuse": 3,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 5,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 7,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 9,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 11,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 13,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 15,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 17,
+              "reason": "forbidden"
+            }
+          ]
+        },
+        {
+          "live": 1
+        }
+      ]
+    },
+    {
+      "name": "SEC-1: agent rf.ctl refuses every guest open",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.ctl",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 7000
+            },
+            {
+              "open": 3,
+              "service": 7001
+            },
+            {
+              "open": 5,
+              "service": 8080
+            },
+            {
+              "open": 7,
+              "service": 930
+            },
+            {
+              "open": 9,
+              "service": 100001
+            }
+          ],
+          "expect": [
+            {
+              "refuse": 1,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 3,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 5,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 7,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 9,
+              "reason": "forbidden"
+            }
+          ]
+        },
+        {
+          "local": "open",
+          "service": 7000,
+          "id": 2
+        },
+        {
+          "local": "open",
+          "service": 7001,
+          "id": 4
+        },
+        {
+          "local": "open",
+          "service": 8080,
+          "refuse": "forbidden"
+        },
+        {
+          "local": "open",
+          "service": 930,
+          "refuse": "forbidden"
+        },
+        {
+          "live": 2
+        }
+      ]
+    },
+    {
+      "name": "host refuses a guest open with an even id",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 2,
+              "service": 8080
+            },
+            {
+              "open": 0,
+              "service": 8080
+            }
+          ],
+          "expect": [
+            {
+              "refuse": 2,
+              "reason": "parity"
+            },
+            {
+              "refuse": 0,
+              "reason": "parity"
+            }
+          ]
+        },
+        {
+          "live": 0
+        }
+      ]
+    },
+    {
+      "name": "VM-MX-3: ids only increase; OPEN of a live id is fatal",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 5,
+              "service": 8080
+            }
+          ],
+          "expect": [
+            {
+              "open": 5,
+              "service": 8080
+            }
+          ]
+        },
+        {
+          "peer": [
+            {
+              "open": 3,
+              "service": 8080
+            }
+          ],
+          "expect": [
+            {
+              "refuse": 3,
+              "reason": "stale-id"
+            }
+          ]
+        },
+        {
+          "peer": [
+            {
+              "open": 5,
+              "service": 8080
+            }
+          ],
+          "expect": [
+            {
+              "fatal": "duplicate-id"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a refused id counts as used",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 7,
+              "service": 7000
+            }
+          ],
+          "expect": [
+            {
+              "refuse": 7,
+              "reason": "forbidden"
+            }
+          ]
+        },
+        {
+          "peer": [
+            {
+              "open": 7,
+              "service": 8080
+            }
+          ],
+          "expect": [
+            {
+              "refuse": 7,
+              "reason": "stale-id"
+            }
+          ]
+        },
+        {
+          "peer": [
+            {
+              "open": 9,
+              "service": 8080
+            }
+          ],
+          "expect": [
+            {
+              "open": 9,
+              "service": 8080
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "VM-MX-1: DATA beyond the initial window is fatal",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "data": 1,
+              "bytes": 32768
+            }
+          ],
+          "expect": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "data": 1,
+              "bytes": 32768
+            }
+          ]
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 1
+            }
+          ],
+          "expect": [
+            {
+              "fatal": "credit-overrun"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "credit returned for consumed bytes, window grows to 256 KiB",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "data": 1,
+              "bytes": 32768
+            }
+          ],
+          "expect": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "data": 1,
+              "bytes": 32768
+            }
+          ]
+        },
+        {
+          "local": "consume",
+          "id": 1,
+          "bytes": 32768,
+          "credit": 65536
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 65536
+            }
+          ],
+          "expect": [
+            {
+              "data": 1,
+              "bytes": 65536
+            }
+          ]
+        },
+        {
+          "local": "consume",
+          "id": 1,
+          "bytes": 65536,
+          "credit": 131072
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 65536
+            },
+            {
+              "data": 1,
+              "bytes": 65536
+            }
+          ],
+          "expect": [
+            {
+              "data": 1,
+              "bytes": 65536
+            },
+            {
+              "data": 1,
+              "bytes": 65536
+            }
+          ]
+        },
+        {
+          "local": "consume",
+          "id": 1,
+          "bytes": 131072,
+          "credit": 262144
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 65536
+            },
+            {
+              "data": 1,
+              "bytes": 65536
+            },
+            {
+              "data": 1,
+              "bytes": 65536
+            },
+            {
+              "data": 1,
+              "bytes": 65536
+            }
+          ],
+          "expect": [
+            {
+              "data": 1,
+              "bytes": 65536
+            },
+            {
+              "data": 1,
+              "bytes": 65536
+            },
+            {
+              "data": 1,
+              "bytes": 65536
+            },
+            {
+              "data": 1,
+              "bytes": 65536
+            }
+          ]
+        },
+        {
+          "local": "consume",
+          "id": 1,
+          "bytes": 262144,
+          "credit": 262144
+        },
+        {
+          "budget": 262144
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 65536
+            },
+            {
+              "data": 1,
+              "bytes": 65536
+            },
+            {
+              "data": 1,
+              "bytes": 65536
+            },
+            {
+              "data": 1,
+              "bytes": 65536
+            }
+          ],
+          "expect": [
+            {
+              "data": 1,
+              "bytes": 65536
+            },
+            {
+              "data": 1,
+              "bytes": 65536
+            },
+            {
+              "data": 1,
+              "bytes": 65536
+            },
+            {
+              "data": 1,
+              "bytes": 65536
+            }
+          ]
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 1
+            }
+          ],
+          "expect": [
+            {
+              "fatal": "credit-overrun"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a partial consume returns credit without overrun",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "data": 1,
+              "bytes": 1000
+            }
+          ],
+          "expect": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "data": 1,
+              "bytes": 1000
+            }
+          ]
+        },
+        {
+          "local": "consume",
+          "id": 1,
+          "bytes": 1000,
+          "credit": 33768
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 31768
+            },
+            {
+              "data": 1,
+              "bytes": 33768
+            }
+          ],
+          "expect": [
+            {
+              "data": 1,
+              "bytes": 31768
+            },
+            {
+              "data": 1,
+              "bytes": 33768
+            }
+          ]
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 1
+            }
+          ],
+          "expect": [
+            {
+              "fatal": "credit-overrun"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "CREDIT lifting the sender over 256 KiB is fatal",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "credit": 1,
+              "value": 229376
+            }
+          ],
+          "expect": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "credit": 1
+            }
+          ]
+        },
+        {
+          "local": "data",
+          "id": 1,
+          "bytes": 262144
+        },
+        {
+          "peer": [
+            {
+              "credit": 1,
+              "value": 262144
+            }
+          ],
+          "expect": [
+            {
+              "credit": 1
+            }
+          ]
+        },
+        {
+          "peer": [
+            {
+              "credit": 1,
+              "value": 1
+            }
+          ],
+          "expect": [
+            {
+              "fatal": "bad-credit"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "CREDIT over the window on a fresh stream is fatal",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "credit": 1,
+              "value": 229377
+            }
+          ],
+          "expect": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "fatal": "bad-credit"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "DATA after the peer's FIN is fatal",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "fin": 1
+            }
+          ],
+          "expect": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "fin": 1
+            }
+          ]
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 1
+            }
+          ],
+          "expect": [
+            {
+              "fatal": "after-fin"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "second FIN is fatal",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "fin": 1
+            },
+            {
+              "fin": 1
+            }
+          ],
+          "expect": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "fin": 1
+            },
+            {
+              "fatal": "after-fin"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "VM-MX-4: guest ends first, host half stays open",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "data": 1,
+              "bytes": 10
+            },
+            {
+              "fin": 1
+            }
+          ],
+          "expect": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "data": 1,
+              "bytes": 10
+            },
+            {
+              "fin": 1
+            }
+          ]
+        },
+        {
+          "live": 1
+        },
+        {
+          "local": "data",
+          "id": 1,
+          "bytes": 32768
+        },
+        {
+          "peer": [
+            {
+              "credit": 1,
+              "value": 100
+            }
+          ],
+          "expect": [
+            {
+              "credit": 1
+            }
+          ]
+        },
+        {
+          "local": "data",
+          "id": 1,
+          "bytes": 100
+        },
+        {
+          "local": "fin",
+          "id": 1
+        },
+        {
+          "live": 0
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 5
+            },
+            {
+              "credit": 1,
+              "value": 5
+            }
+          ],
+          "expect": [
+            {
+              "dropped": 1
+            },
+            {
+              "dropped": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "VM-MX-4: host ends first, guest half stays open",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 8080
+            }
+          ],
+          "expect": [
+            {
+              "open": 1,
+              "service": 8080
+            }
+          ]
+        },
+        {
+          "local": "fin",
+          "id": 1
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 10
+            },
+            {
+              "data": 1,
+              "bytes": 20
+            }
+          ],
+          "expect": [
+            {
+              "data": 1,
+              "bytes": 10
+            },
+            {
+              "data": 1,
+              "bytes": 20
+            }
+          ]
+        },
+        {
+          "live": 1
+        },
+        {
+          "peer": [
+            {
+              "fin": 1
+            }
+          ],
+          "expect": [
+            {
+              "fin": 1
+            }
+          ]
+        },
+        {
+          "live": 0
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 1
+            }
+          ],
+          "expect": [
+            {
+              "dropped": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "RST closes both halves; late frames dropped",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "rst": 1
+            }
+          ],
+          "expect": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "reset": 1
+            }
+          ]
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 5
+            },
+            {
+              "credit": 1,
+              "value": 5
+            },
+            {
+              "fin": 1
+            },
+            {
+              "rst": 1
+            }
+          ],
+          "expect": [
+            {
+              "dropped": 1
+            },
+            {
+              "dropped": 1
+            },
+            {
+              "dropped": 1
+            },
+            {
+              "dropped": 1
+            }
+          ]
+        },
+        {
+          "live": 0
+        },
+        {
+          "budget": 0
+        }
+      ]
+    },
+    {
+      "name": "frames for a never-opened id are dropped, not fatal",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "data": 9,
+              "bytes": 3
+            },
+            {
+              "credit": 9,
+              "value": 1
+            },
+            {
+              "fin": 9
+            },
+            {
+              "rst": 9
+            }
+          ],
+          "expect": [
+            {
+              "dropped": 9
+            },
+            {
+              "dropped": 9
+            },
+            {
+              "dropped": 9
+            },
+            {
+              "dropped": 9
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "local reset frees the stream",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.ctl",
+      "steps": [
+        {
+          "local": "open",
+          "service": 7000,
+          "id": 2
+        },
+        {
+          "local": "reset",
+          "id": 2
+        },
+        {
+          "live": 0
+        },
+        {
+          "peer": [
+            {
+              "data": 2,
+              "bytes": 1
+            }
+          ],
+          "expect": [
+            {
+              "dropped": 2
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "VM-BR-3: 513th stream refused with RST",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "openMany": {
+            "first": 1,
+            "count": 512,
+            "service": 8080
+          }
+        },
+        {
+          "live": 512
+        },
+        {
+          "peer": [
+            {
+              "open": 1025,
+              "service": 8080
+            }
+          ],
+          "expect": [
+            {
+              "refuse": 1025,
+              "reason": "cap"
+            }
+          ]
+        },
+        {
+          "peer": [
+            {
+              "rst": 1
+            }
+          ],
+          "expect": [
+            {
+              "reset": 1
+            }
+          ]
+        },
+        {
+          "peer": [
+            {
+              "open": 1027,
+              "service": 8080
+            }
+          ],
+          "expect": [
+            {
+              "open": 1027,
+              "service": 8080
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "VM-MX-9: budget refuses an open before the cap",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "open": 3,
+              "service": 8080
+            },
+            {
+              "open": 5,
+              "service": 8080
+            },
+            {
+              "open": 7,
+              "service": 8080
+            },
+            {
+              "open": 9,
+              "service": 8080
+            }
+          ],
+          "expect": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "open": 3,
+              "service": 8080
+            },
+            {
+              "open": 5,
+              "service": 8080
+            },
+            {
+              "open": 7,
+              "service": 8080
+            },
+            {
+              "open": 9,
+              "service": 8080
+            }
+          ]
+        },
+        {
+          "budget": 40
+        },
+        {
+          "peer": [
+            {
+              "open": 11,
+              "service": 8080
+            }
+          ],
+          "expect": [
+            {
+              "refuse": 11,
+              "reason": "budget"
+            }
+          ]
+        },
+        {
+          "peer": [
+            {
+              "rst": 9
+            }
+          ],
+          "expect": [
+            {
+              "reset": 9
+            }
+          ]
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 8
+            }
+          ],
+          "expect": [
+            {
+              "data": 1,
+              "bytes": 8
+            }
+          ]
+        },
+        {
+          "local": "consume",
+          "id": 1,
+          "bytes": 8,
+          "credit": 8
+        },
+        {
+          "budget": 32
+        },
+        {
+          "peer": [
+            {
+              "open": 13,
+              "service": 8080
+            }
+          ],
+          "expect": [
+            {
+              "open": 13,
+              "service": 8080
+            }
+          ]
+        },
+        {
+          "budget": 40
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 9
+            }
+          ],
+          "expect": [
+            {
+              "fatal": "credit-overrun"
+            }
+          ]
+        }
+      ],
+      "limits": {
+        "maxStreams": 8,
+        "initialWindow": 8,
+        "maxWindow": 32,
+        "budget": 40
+      }
+    },
+    {
+      "name": "VM-MX-9: grown windows never refuse an open under the cap (review R5)",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "data": 1,
+              "bytes": 8
+            }
+          ],
+          "expect": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "data": 1,
+              "bytes": 8
+            }
+          ]
+        },
+        {
+          "local": "consume",
+          "id": 1,
+          "bytes": 8,
+          "credit": 16
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 16
+            }
+          ],
+          "expect": [
+            {
+              "data": 1,
+              "bytes": 16
+            }
+          ]
+        },
+        {
+          "local": "consume",
+          "id": 1,
+          "bytes": 16,
+          "credit": 32
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 32
+            }
+          ],
+          "expect": [
+            {
+              "data": 1,
+              "bytes": 32
+            }
+          ]
+        },
+        {
+          "local": "consume",
+          "id": 1,
+          "bytes": 32,
+          "credit": 40
+        },
+        {
+          "budget": 40
+        },
+        {
+          "peer": [
+            {
+              "open": 3,
+              "service": 8080
+            },
+            {
+              "open": 5,
+              "service": 8080
+            },
+            {
+              "open": 7,
+              "service": 8080
+            }
+          ],
+          "expect": [
+            {
+              "open": 3,
+              "service": 8080
+            },
+            {
+              "open": 5,
+              "service": 8080
+            },
+            {
+              "open": 7,
+              "service": 8080
+            }
+          ]
+        },
+        {
+          "budget": 64
+        },
+        {
+          "peer": [
+            {
+              "data": 1,
+              "bytes": 40
+            }
+          ],
+          "expect": [
+            {
+              "data": 1,
+              "bytes": 40
+            }
+          ]
+        },
+        {
+          "local": "consume",
+          "id": 1,
+          "bytes": 40,
+          "credit": 40
+        },
+        {
+          "budget": 64
+        }
+      ],
+      "limits": {
+        "maxStreams": 4,
+        "initialWindow": 8,
+        "maxWindow": 64,
+        "budget": 64
+      }
+    },
+    {
+      "name": "small cap",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "open": 3,
+              "service": 8080
+            },
+            {
+              "open": 5,
+              "service": 8080
+            }
+          ],
+          "expect": [
+            {
+              "open": 1,
+              "service": 8080
+            },
+            {
+              "open": 3,
+              "service": 8080
+            },
+            {
+              "refuse": 5,
+              "reason": "cap"
+            }
+          ]
+        }
+      ],
+      "limits": {
+        "maxStreams": 2,
+        "initialWindow": 8,
+        "maxWindow": 32,
+        "budget": 1024
+      }
+    },
+    {
+      "name": "local open refused by the budget",
+      "side": "host",
+      "vm": "agent",
+      "port": "rf.ctl",
+      "steps": [
+        {
+          "local": "open",
+          "service": 7000,
+          "id": 2
+        },
+        {
+          "local": "open",
+          "service": 7000,
+          "refuse": "budget"
+        }
+      ],
+      "limits": {
+        "maxStreams": 8,
+        "initialWindow": 8,
+        "maxWindow": 32,
+        "budget": 12
+      }
+    },
+    {
+      "name": "SEC-2 / VM-HS-1: proxy rf.net guest opens dialer and approved host services only",
+      "side": "host",
+      "vm": "proxy",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 9200
+            },
+            {
+              "open": 3,
+              "service": 208443
+            },
+            {
+              "open": 5,
+              "service": 200080
+            },
+            {
+              "open": 7,
+              "service": 100001
+            },
+            {
+              "open": 9,
+              "service": 930
+            },
+            {
+              "open": 11,
+              "service": 7000
+            },
+            {
+              "open": 13,
+              "service": 8080
+            },
+            {
+              "open": 15,
+              "service": 200000
+            },
+            {
+              "open": 17,
+              "service": 265536
+            }
+          ],
+          "expect": [
+            {
+              "open": 1,
+              "service": 9200
+            },
+            {
+              "open": 3,
+              "service": 208443
+            },
+            {
+              "refuse": 5,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 7,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 9,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 11,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 13,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 15,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 17,
+              "reason": "forbidden"
+            }
+          ]
+        },
+        {
+          "local": "open",
+          "service": 100001,
+          "id": 2
+        },
+        {
+          "local": "open",
+          "service": 104096,
+          "id": 4
+        },
+        {
+          "local": "open",
+          "service": 100000,
+          "refuse": "forbidden"
+        },
+        {
+          "local": "open",
+          "service": 104097,
+          "refuse": "forbidden"
+        },
+        {
+          "local": "open",
+          "service": 9200,
+          "refuse": "forbidden"
+        },
+        {
+          "local": "open",
+          "service": 930,
+          "refuse": "forbidden"
+        }
+      ],
+      "approved": [
+        8443
+      ]
+    },
+    {
+      "name": "SEC-2: proxy rf.ctl control is host-opened only",
+      "side": "host",
+      "vm": "proxy",
+      "port": "rf.ctl",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 930
+            }
+          ],
+          "expect": [
+            {
+              "refuse": 1,
+              "reason": "forbidden"
+            }
+          ]
+        },
+        {
+          "local": "open",
+          "service": 930,
+          "id": 2
+        },
+        {
+          "local": "open",
+          "service": 7000,
+          "refuse": "forbidden"
+        }
+      ]
+    },
+    {
+      "name": "converter rf.ctl: exec only",
+      "side": "host",
+      "vm": "converter",
+      "port": "rf.ctl",
+      "steps": [
+        {
+          "local": "open",
+          "service": 7000,
+          "id": 2
+        },
+        {
+          "local": "open",
+          "service": 7001,
+          "refuse": "forbidden"
+        },
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 7000
+            }
+          ],
+          "expect": [
+            {
+              "refuse": 1,
+              "reason": "forbidden"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "converter rf.net: nothing",
+      "side": "host",
+      "vm": "converter",
+      "port": "rf.net",
+      "steps": [
+        {
+          "local": "open",
+          "service": 8080,
+          "refuse": "forbidden"
+        },
+        {
+          "peer": [
+            {
+              "open": 1,
+              "service": 8080
+            }
+          ],
+          "expect": [
+            {
+              "refuse": 1,
+              "reason": "forbidden"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "guest: agent rf.ctl serves host exec and ingress only",
+      "side": "guest",
+      "vm": "agent",
+      "port": "rf.ctl",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 2,
+              "service": 7000
+            },
+            {
+              "open": 4,
+              "service": 7001
+            },
+            {
+              "open": 6,
+              "service": 8080
+            },
+            {
+              "open": 8,
+              "service": 930
+            },
+            {
+              "open": 7,
+              "service": 7000
+            }
+          ],
+          "expect": [
+            {
+              "open": 2,
+              "service": 7000
+            },
+            {
+              "open": 4,
+              "service": 7001
+            },
+            {
+              "refuse": 6,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 8,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 7,
+              "reason": "parity"
+            }
+          ]
+        },
+        {
+          "local": "open",
+          "service": 8080,
+          "refuse": "forbidden"
+        }
+      ]
+    },
+    {
+      "name": "guest: agent rf.net opens egress with odd ids, refuses host opens",
+      "side": "guest",
+      "vm": "agent",
+      "port": "rf.net",
+      "steps": [
+        {
+          "local": "open",
+          "service": 8080,
+          "id": 1
+        },
+        {
+          "local": "open",
+          "service": 8080,
+          "id": 3
+        },
+        {
+          "peer": [
+            {
+              "open": 2,
+              "service": 8080
+            }
+          ],
+          "expect": [
+            {
+              "refuse": 2,
+              "reason": "forbidden"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "guest: proxy VM tables",
+      "side": "guest",
+      "vm": "proxy",
+      "port": "rf.net",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 2,
+              "service": 100001
+            },
+            {
+              "open": 4,
+              "service": 9200
+            },
+            {
+              "open": 6,
+              "service": 930
+            }
+          ],
+          "expect": [
+            {
+              "open": 2,
+              "service": 100001
+            },
+            {
+              "refuse": 4,
+              "reason": "forbidden"
+            },
+            {
+              "refuse": 6,
+              "reason": "forbidden"
+            }
+          ]
+        },
+        {
+          "local": "open",
+          "service": 9200,
+          "id": 1
+        },
+        {
+          "local": "open",
+          "service": 265535,
+          "id": 3
+        },
+        {
+          "local": "open",
+          "service": 200000,
+          "refuse": "forbidden"
+        },
+        {
+          "local": "open",
+          "service": 100001,
+          "refuse": "forbidden"
+        }
+      ]
+    },
+    {
+      "name": "guest: proxy rf.ctl serves host control",
+      "side": "guest",
+      "vm": "proxy",
+      "port": "rf.ctl",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 2,
+              "service": 930
+            },
+            {
+              "open": 4,
+              "service": 100001
+            }
+          ],
+          "expect": [
+            {
+              "open": 2,
+              "service": 930
+            },
+            {
+              "refuse": 4,
+              "reason": "forbidden"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "guest: credit overrun from the host is fatal too",
+      "side": "guest",
+      "vm": "agent",
+      "port": "rf.ctl",
+      "steps": [
+        {
+          "peer": [
+            {
+              "open": 2,
+              "service": 7000
+            },
+            {
+              "data": 2,
+              "bytes": 32768
+            },
+            {
+              "data": 2,
+              "bytes": 1
+            }
+          ],
+          "expect": [
+            {
+              "open": 2,
+              "service": 7000
+            },
+            {
+              "data": 2,
+              "bytes": 32768
+            },
+            {
+              "fatal": "credit-overrun"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

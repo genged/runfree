@@ -16,7 +16,7 @@
     "outDir": "dist"
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["src/**/*.test.ts", "src/**/*.test-harness.ts"],
+  "exclude": ["src/**/*.test.ts", "src/**/*.test-harness.ts", "src/**/*.test-entry.ts"],
   "references": [
     { "path": "../runtime-contracts" }
   ]

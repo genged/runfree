@@ -44,6 +44,7 @@ import {
   writeMcpRules,
   type McpInventoryEntry,
 } from "./mcp.ts";
+import type { ControlActivationResult } from "../control/activation.ts";
 import type { CaptureResult, RuntimeContext, RuntimeIO } from "./types.ts";
 import { remedy } from "../remedies.ts";
 import { hostTerminalInteractive } from "../terminal-mode.ts";
@@ -291,6 +292,55 @@ function writeDecision(
     message: result.stderr.trim() || "docker exec failed",
   };
 }
+
+// --- Approval channel ----------------------------------------------------------
+//
+// The commands below reach the proxy only through one `ApprovalChannel`.
+// The Docker channel is the root `docker exec` transport above, unchanged;
+// the VM backend passes its own (projectd `pending`, `decide`, `clearDeny`,
+// packages/cli/src/vm/vm-backend.ts). Either way the host decides and the
+// proxy owns hold lifetime; the channel only carries the records.
+
+export type ApprovalDecisionResult = { ok: boolean; alreadyDecided: boolean; message: string };
+
+export type ApprovalChannel = Readonly<{
+  /** Every pending record, soonest expiry first; undefined when unreadable. */
+  pending(): Promise<PendingApprovalRecord[] | undefined>;
+  /** Renews the attached approver's heartbeat; false when it could not. */
+  heartbeat(): Promise<boolean>;
+  /** The proxy's write-approval snapshot; undefined when unreadable. */
+  status(): Promise<WriteApprovalsStatus | undefined>;
+  clearDeny(denyId: string): Promise<{ ok: boolean; message: string }>;
+  decide(decision: Omit<ApprovalDecisionRecord, "decidedAt">): Promise<ApprovalDecisionResult>;
+  /** Applies a saved MCP rule through the fenced policy activation (OLD-2). */
+  activatePolicy(): Promise<ControlActivationResult>;
+  close(): void;
+}>;
+
+export type ApprovalChannelOpener = Readonly<{
+  /** The channel to the running proxy, or undefined when none runs. */
+  open(context: RuntimeContext, io: RuntimeIO): Promise<ApprovalChannel | undefined>;
+  /** What the commands print when no proxy runs. */
+  noProxyMessage: string;
+}>;
+
+export const dockerApprovalChannel: ApprovalChannelOpener = Object.freeze({
+  noProxyMessage: "no running proxy container — start one with: runfree up",
+  open: async (context: RuntimeContext, io: RuntimeIO): Promise<ApprovalChannel | undefined> => {
+    const proxyId = runningProxyId(context, io);
+    if (!proxyId) return undefined;
+    return {
+      pending: async () => readPendingApprovalsSnapshot(context, io, proxyId),
+      heartbeat: async () => touchWatcherHeartbeat(context, io, proxyId),
+      status: async () => readWriteApprovalsStatus(context, io),
+      clearDeny: async (denyId) => writeClearWriteDeny(context, io, proxyId, denyId),
+      decide: async (decision) => writeDecision(context, io, proxyId, decision),
+      // Loaded lazily: activation pulls in the runtime startup graph.
+      activatePolicy: async () => (await import("../control/activation.ts")).activateApprovedControlsAfterMutation(context, io),
+      close: () => undefined,
+    };
+  },
+});
 
 // --- Human-facing language (Tier 2 built-in category table) -----------------
 
@@ -550,7 +600,7 @@ export function saveMcpRuleForApproval(
 
 async function applyPreDecisionSideEffects(
   context: RuntimeContext,
-  io: RuntimeIO,
+  channel: ApprovalChannel,
   record: PendingApprovalRecord,
   decision: Omit<ApprovalDecisionRecord, "decidedAt">,
 ): Promise<boolean> {
@@ -564,12 +614,10 @@ async function applyPreDecisionSideEffects(
   // The MCP operation policy reaches the proxy only inside a published
   // effective policy generation, so the saved rule goes through the same
   // fenced activation as `mcp enable`: a proxy of another build is replaced
-  // or waited on first, then prepare, publish, and converge. Loaded lazily:
-  // activation pulls in the runtime startup graph.
-  const { activateApprovedControlsAfterMutation } = await import("../control/activation.ts");
-  let activation: Awaited<ReturnType<typeof activateApprovedControlsAfterMutation>>;
+  // or waited on first, then prepare, publish, and converge.
+  let activation: ControlActivationResult;
   try {
-    activation = await activateApprovedControlsAfterMutation(context, io);
+    activation = await channel.activatePolicy();
   } catch (error) {
     runfreeLog(`saved MCP rule, but policy activation failed (${error instanceof Error ? error.message : String(error)}); leaving the held request pending`);
     return false;
@@ -688,9 +736,9 @@ async function pickDecision(record: PendingApprovalRecord, signal: AbortSignal):
   return { v: 1, id: record.id, processEpoch: record.processEpoch, decision: "approve", scope: choice as "request" | "session" };
 }
 
-async function runPickerLoop(context: RuntimeContext, io: RuntimeIO, proxyId: string, remaining?: Set<string>): Promise<string[]> {
+async function runPickerLoop(context: RuntimeContext, channel: ApprovalChannel, remaining?: Set<string>): Promise<string[]> {
   while (true) {
-    const pending = readPendingApprovalsSnapshot(context, io, proxyId);
+    const pending = await channel.pending();
     if (pending === undefined) {
       if (remaining !== undefined) return [...remaining];
       await new Promise((resolve) => setTimeout(resolve, WATCH_POLL_MS));
@@ -699,12 +747,14 @@ async function runPickerLoop(context: RuntimeContext, io: RuntimeIO, proxyId: st
     const record = pending.find((item) => remaining === undefined || remaining.has(item.id));
     if (!record) return [];
     const cancellation = new AbortController();
-    const stillPending = () => readPendingApprovalsSnapshot(context, io, proxyId)
+    const stillPending = async () => (await channel.pending())
       ?.some((current) => current.id === record.id && current.processEpoch === record.processEpoch);
     // The proxy owns hold lifetime. Observe its records, rather than using
     // the host clock or treating an open prompt as authority to extend a hold.
     const poll = setInterval(() => {
-      if (stillPending() === false) cancellation.abort();
+      void stillPending().then((still) => {
+        if (still === false) cancellation.abort();
+      });
     }, WATCH_POLL_MS);
     let decision: Omit<ApprovalDecisionRecord, "decidedAt"> | undefined;
     try {
@@ -717,7 +767,7 @@ async function runPickerLoop(context: RuntimeContext, io: RuntimeIO, proxyId: st
       console.log(`leaving ${shortId(record.id)} pending — ignoring a prompt never decides anything`);
       return [...(remaining ?? [])];
     }
-    const current = stillPending();
+    const current = await stillPending();
     if (current === undefined && !cancellation.signal.aborted) {
       console.log(`could not verify approval ${shortId(record.id)}; waiting to retry`);
       if (remaining !== undefined) return [...remaining];
@@ -733,11 +783,11 @@ async function runPickerLoop(context: RuntimeContext, io: RuntimeIO, proxyId: st
       console.log(`leaving ${shortId(record.id)} pending — ignoring a prompt never decides anything`);
       return [...(remaining ?? [])];
     }
-    if (!await applyPreDecisionSideEffects(context, io, record, decision)) {
+    if (!await applyPreDecisionSideEffects(context, channel, record, decision)) {
       console.log(`leaving ${shortId(record.id)} pending — saved-rule approval did not complete`);
       return [...(remaining ?? [])];
     }
-    const result = writeDecision(context, io, proxyId, decision);
+    const result = await channel.decide(decision);
     if (!result.ok) {
       if (result.alreadyDecided) {
         console.log(`approval ${shortId(record.id)} was already decided`);
@@ -820,15 +870,10 @@ export function grantRemainingSeconds(
   return grant.expiresInSeconds - Math.max(0, Math.round((nowMs - publishedMs) / 1000));
 }
 
-async function approvalsList(context: RuntimeContext, io: RuntimeIO): Promise<number> {
-  const proxyId = runningProxyId(context, io);
-  if (!proxyId) {
-    console.log("no running proxy container — start one with: runfree up");
-    return 1;
-  }
-  const pending = readPendingApprovals(context, io, proxyId);
+async function approvalsList(context: RuntimeContext, channel: ApprovalChannel): Promise<number> {
+  const pending = (await channel.pending()) ?? [];
   console.log(`write approvals: ${approvalsPostureLine(pending.length)}`);
-  for (const line of standingAuthorityLines(readWriteApprovalsStatus(context, io))) console.log(line);
+  for (const line of standingAuthorityLines(await channel.status())) console.log(line);
   if (pending.length === 0) {
     return 0;
   }
@@ -843,7 +888,7 @@ async function approvalsList(context: RuntimeContext, io: RuntimeIO): Promise<nu
   console.log("watch:    runfree approvals --watch");
   console.log("clear:    runfree approvals --clear-deny");
   if (interactiveTty()) {
-    await runPickerLoop(context, io, proxyId);
+    await runPickerLoop(context, channel);
   }
   return 0;
 }
@@ -870,15 +915,18 @@ export async function approvalsClearDeny(
   context: RuntimeContext,
   io: RuntimeIO,
   options: { confirmPollMs?: number; confirmAttempts?: number } = {},
+  opener: ApprovalChannelOpener = dockerApprovalChannel,
+): Promise<number> {
+  return withApprovalChannel(context, io, opener, (channel) => clearDenyOnChannel(channel, options));
+}
+
+async function clearDenyOnChannel(
+  channel: ApprovalChannel,
+  options: { confirmPollMs?: number; confirmAttempts?: number },
 ): Promise<number> {
   const confirmPollMs = options.confirmPollMs ?? CLEAR_CONFIRM_POLL_MS;
   const confirmAttempts = options.confirmAttempts ?? CLEAR_CONFIRM_ATTEMPTS;
-  const proxyId = runningProxyId(context, io);
-  if (!proxyId) {
-    console.log("no running proxy container — start one with: runfree up");
-    return 1;
-  }
-  const status = readWriteApprovalsStatus(context, io);
+  const status = await channel.status();
   if (!status) {
     runfreeLog("could not read the proxy write-approval state; is the proxy healthy?");
     return 1;
@@ -891,7 +939,7 @@ export async function approvalsClearDeny(
   // Name every decision this revokes. A clear that reports only a count leaves
   // the operator unable to tell which explicit "no" they just took back.
   for (const line of clearPlanLines(status)) console.log(line);
-  const result = writeClearWriteDeny(context, io, proxyId, status.denyId);
+  const result = await channel.clearDeny(status.denyId);
   if (!result.ok) {
     runfreeLog(`could not issue the clear: ${result.message}`);
     return 1;
@@ -900,7 +948,7 @@ export async function approvalsClearDeny(
   // state, so confirm rather than assume.
   for (let attempt = 0; attempt < confirmAttempts; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, confirmPollMs));
-    const next = readWriteApprovalsStatus(context, io);
+    const next = await channel.status();
     if (next && next.grants.every((grant) => grant.effect !== "deny")) {
       console.log("write deny cleared — writes are held for approval again (runfree approvals)");
       return 0;
@@ -915,21 +963,16 @@ function nonTtyWatchLine(nowMs: number, state: string, record: PendingApprovalRe
   return `${time} ${state.padEnd(8)} ${shortId(record.id)} ${actionPhrase(record)} expires ${formatExpires(nowMs, record.expiresAt)}`;
 }
 
-async function approvalsWatch(context: RuntimeContext, io: RuntimeIO, bell: boolean): Promise<number> {
-  const proxyId = runningProxyId(context, io);
-  if (!proxyId) {
-    console.log("no running proxy container — start one with: runfree up");
-    return 1;
-  }
-  if (!touchWatcherHeartbeat(context, io, proxyId)) {
+async function approvalsWatch(context: RuntimeContext, channel: ApprovalChannel, bell: boolean): Promise<number> {
+  if (!await channel.heartbeat()) {
     runfreeLog("could not register the approver heartbeat; held writes will fast-deny");
   }
   console.log("watching for held writes (Ctrl+C to leave) — approver heartbeat registered");
-  for (const line of standingAuthorityLines(readWriteApprovalsStatus(context, io))) console.log(line);
+  for (const line of standingAuthorityLines(await channel.status())) console.log(line);
   const seen = new Set<string>();
   // Keep the watcher attached while a picker (including the duration prompt)
   // waits for input. The outer watch loop cannot refresh it during that wait.
-  const heartbeat = setInterval(() => touchWatcherHeartbeat(context, io, proxyId), WATCH_HEARTBEAT_MS);
+  const heartbeat = setInterval(() => void channel.heartbeat(), WATCH_HEARTBEAT_MS);
   let interrupted = false;
   const onInterrupt = () => {
     interrupted = true;
@@ -938,7 +981,7 @@ async function approvalsWatch(context: RuntimeContext, io: RuntimeIO, bell: bool
   try {
     while (!interrupted) {
       const nowMs = Date.now();
-      const pending = readPendingApprovals(context, io, proxyId);
+      const pending = (await channel.pending()) ?? [];
       const fresh = pending.filter((record) => !seen.has(record.id));
       for (const record of fresh) {
         seen.add(record.id);
@@ -946,7 +989,7 @@ async function approvalsWatch(context: RuntimeContext, io: RuntimeIO, bell: bool
         console.log(nonTtyWatchLine(nowMs, "held", record));
       }
       if (fresh.length > 0 && interactiveTty()) {
-        const retries = await runPickerLoop(context, io, proxyId, new Set(fresh.map((record) => record.id)));
+        const retries = await runPickerLoop(context, channel, new Set(fresh.map((record) => record.id)));
         for (const id of retries) seen.delete(id);
       }
       await new Promise((resolve) => setTimeout(resolve, WATCH_POLL_MS));
@@ -955,7 +998,7 @@ async function approvalsWatch(context: RuntimeContext, io: RuntimeIO, bell: bool
     clearInterval(heartbeat);
     process.removeListener("SIGINT", onInterrupt);
   }
-  const remaining = readPendingApprovals(context, io, proxyId).length;
+  const remaining = ((await channel.pending()) ?? []).length;
   console.log(`leaving watch — ${remaining} ${remaining === 1 ? "write" : "writes"} still pending`);
   return 0;
 }
@@ -969,16 +1012,46 @@ function parentAlive(pid: number): boolean {
   }
 }
 
-async function approvalsHeartbeat(context: RuntimeContext, io: RuntimeIO, parentPid: number): Promise<number> {
+async function approvalsHeartbeat(context: RuntimeContext, io: RuntimeIO, parentPid: number, opener: ApprovalChannelOpener): Promise<number> {
   while (parentAlive(parentPid)) {
-    const proxyId = runningProxyId(context, io);
-    if (proxyId) touchWatcherHeartbeat(context, io, proxyId);
+    // A fresh channel each round: the proxy may be replaced while the session lives.
+    const channel = await opener.open(context, io);
+    if (channel) {
+      try {
+        await channel.heartbeat();
+      } finally {
+        channel.close();
+      }
+    }
     await new Promise((resolve) => setTimeout(resolve, WATCH_HEARTBEAT_MS));
   }
   return 0;
 }
 
-export async function approvalsRuntime(input: ApprovalsInput, context: RuntimeContext, io: RuntimeIO): Promise<number> {
+async function withApprovalChannel(
+  context: RuntimeContext,
+  io: RuntimeIO,
+  opener: ApprovalChannelOpener,
+  action: (channel: ApprovalChannel) => Promise<number>,
+): Promise<number> {
+  const channel = await opener.open(context, io);
+  if (!channel) {
+    console.log(opener.noProxyMessage);
+    return 1;
+  }
+  try {
+    return await action(channel);
+  } finally {
+    channel.close();
+  }
+}
+
+export async function approvalsRuntime(
+  input: ApprovalsInput,
+  context: RuntimeContext,
+  io: RuntimeIO,
+  opener: ApprovalChannelOpener = dockerApprovalChannel,
+): Promise<number> {
   if (input.kind === "watch") {
     if (input.clearDenyFirst) {
       // A failed revocation must not be followed by a watch that looks
@@ -987,27 +1060,31 @@ export async function approvalsRuntime(input: ApprovalsInput, context: RuntimeCo
       // the failure scrolled off above. "Nothing was denied" is not a failure
       // and returns 0, so that case proceeds to watch: the goal state — no
       // deny, approver attached — is exactly what they asked for.
-      const cleared = await approvalsClearDeny(context, io);
+      const cleared = await approvalsClearDeny(context, io, {}, opener);
       if (cleared !== 0) return cleared;
     }
-    return approvalsWatch(context, io, input.bell);
+    return withApprovalChannel(context, io, opener, (channel) => approvalsWatch(context, channel, input.bell));
   }
-  if (input.kind === "heartbeat") return approvalsHeartbeat(context, io, input.parentPid);
-  if (input.kind === "clear-deny") return approvalsClearDeny(context, io);
-  return approvalsList(context, io);
+  if (input.kind === "heartbeat") return approvalsHeartbeat(context, io, input.parentPid, opener);
+  if (input.kind === "clear-deny") return approvalsClearDeny(context, io, {}, opener);
+  return withApprovalChannel(context, io, opener, (channel) => approvalsList(context, channel));
 }
 
-export async function approveRuntime(input: ApproveInput, context: RuntimeContext, io: RuntimeIO): Promise<number> {
-  const proxyId = runningProxyId(context, io);
-  if (!proxyId) {
-    console.log("no running proxy container — start one with: runfree up");
-    return 1;
-  }
+export async function approveRuntime(
+  input: ApproveInput,
+  context: RuntimeContext,
+  io: RuntimeIO,
+  opener: ApprovalChannelOpener = dockerApprovalChannel,
+): Promise<number> {
+  return withApprovalChannel(context, io, opener, (channel) => approveOnChannel(input, context, channel));
+}
+
+async function approveOnChannel(input: ApproveInput, context: RuntimeContext, channel: ApprovalChannel): Promise<number> {
   const prefix = input.id.toLowerCase();
   if (!/^[0-9a-f]{4,32}$/.test(prefix)) {
     die(`invalid approval id: ${input.id} (use at least 4 hex characters from runfree approvals)`);
   }
-  const pending = readPendingApprovals(context, io, proxyId);
+  const pending = (await channel.pending()) ?? [];
   const matches = pending.filter((record) => record.id.startsWith(prefix));
   if (matches.length === 0) {
     runfreeLog(`no pending approval matches ${input.id} — run runfree approvals`);
@@ -1059,8 +1136,8 @@ export async function approveRuntime(input: ApproveInput, context: RuntimeContex
     };
   }
 
-  if (!await applyPreDecisionSideEffects(context, io, record, decision)) return 1;
-  const result = writeDecision(context, io, proxyId, decision);
+  if (!await applyPreDecisionSideEffects(context, channel, record, decision)) return 1;
+  const result = await channel.decide(decision);
   if (!result.ok) {
     runfreeLog(result.alreadyDecided
       ? `approval ${shortId(record.id)} was already decided`

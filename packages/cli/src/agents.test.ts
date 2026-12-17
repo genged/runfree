@@ -72,7 +72,7 @@ describe("built-in agent descriptors", () => {
       .toBe(path.join("/tmp", "runfree-state", "claude"));
     expect(agentStateEnvironment(project)).toEqual({
       RUNFREE_AGENT_STATE_CLAUDE_CONFIG_DIR: path.join("/tmp", "runfree-state", "claude"),
-      RUNFREE_AGENT_STATE_CLAUDE_CONFIG_JSON: path.join("/tmp", "runfree-state", "claude.json"),
+      RUNFREE_AGENT_STATE_CLAUDE_CONFIG_JSON: path.join("/tmp", "runfree-state", "claude-json", "claude.json"),
       RUNFREE_AGENT_STATE_CODEX_HOME: path.join("/tmp", "runfree-state", "codex"),
       RUNFREE_AGENT_STATE_PI_AGENT_DIR: path.join("/tmp", "runfree-state", "pi"),
       RUNFREE_AGENT_STATE_ANTIGRAVITY_GEMINI_DIR: path.join("/tmp", "runfree-state", "antigravity-gemini"),

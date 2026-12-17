@@ -74,6 +74,12 @@ const SLOW_PROBE_HOLD_S = 6;
 const FAST_STOP_BOUND_MS = 5_000;
 const SIGTERM_EXIT = 143;
 const SIGINT_EXIT = 130;
+/**
+ * How long a recovered proxy may take to serve a surviving session again: the
+ * heartbeat adopts the replacement on its next beat, which after a run of
+ * failed beats is its backoff ceiling (30 s, ±20 %) plus one beat.
+ */
+const SESSION_REFILL_WAIT_MS = 90_000;
 
 /**
  * Wraps the base image's readiness probe so a successful poll is held before
@@ -143,6 +149,34 @@ function handoffOf(containerId: string): string {
   ]).trim().split(/\s+/u);
   const top = dockerOrThrow("list the session processes", ["container", "top", containerId, "-o", "pid,ppid,args"]);
   return parseSessionContainerTopHandoff(top, { anchorPid: Number(pid), init: init === "true" });
+}
+
+/**
+ * The one session container whose entry holds a successful readiness answer:
+ * the staged probe's `sleep` runs only after the real probe saw the session
+ * active, and only until the entry execs the agent. Read from the daemon.
+ */
+function sessionContainerHoldingGrant(project: string): string | undefined {
+  const ids = dockerOrThrow("list session containers", [
+    "ps", "-q", "--no-trunc", "--filter", "label=io.runfree.session-id",
+    "--filter", `label=io.runfree.compose-project=${project}`,
+  ]).trim().split("\n").filter(Boolean);
+  if (ids.length !== 1) return undefined;
+  // The daemon needs the pid column; the args are the rest of each row.
+  const top = docker(["container", "top", ids[0] as string, "-o", "pid,args"]);
+  if (top.status !== 0) return undefined;
+  const holding = top.stdout.split("\n").some((line) => /^\s*\d+\s+(.*)$/u.exec(line)?.[1]?.trim() === `sleep ${SLOW_PROBE_HOLD_S}`);
+  return holding ? ids[0] : undefined;
+}
+
+async function pollUntilValue<T>(probe: () => T | undefined, timeoutMs: number, label: string): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = probe();
+    if (value !== undefined) return value;
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 }
 
 function attachedContainerId(run: LaunchRun): string {
@@ -273,23 +307,27 @@ describe("agent session containers run under Docker's init", () => {
     if (state.gone) expect(parseLaunchReport(ended).outcome?.status, describeOutput(ended.output, 3000)).toBe(SIGINT_EXIT);
   }, TEST_TIMEOUT_MS);
 
-  // Availability, not discrimination: once the proxy is gone the entry cannot
-  // hand off, so the launch reaches its handoff ceiling (or the entry's held
-  // probe was already past the proxy) and releases the lock; the recovery then
-  // restores the proxy and the heartbeat refills the file inside the entry's
-  // own 60 s bound. The case above is the one that tells the handoff wait
-  // apart from the old grant-time release.
+  // Availability, not discrimination: the proxy is lost after the entry has
+  // seen the grant (its held probe is past the proxy) and before it execs the
+  // agent. The launch keeps the lock until the handoff, so the recovery runs
+  // after it; the agent starts, and the recovered proxy serves the session
+  // again once its heartbeat adopts the replacement.
   //
-  // Skipped: intermittent. When the recovery takes longer than the entry's
-  // 60 s bound, the entry exits 111 and the agent never starts (passing runs
-  // took 54-65 s; a failing run took 71 s). Re-enable it when the entry
-  // survives a proxy replacement that outlasts its bound.
-  test.skip("a proxy lost between the grant and the handoff is recovered after it, and the agent still starts", async () => {
+  // The proxy is stopped only once the entry has seen the grant, never on the
+  // proxy's own grant alone: a proxy lost before the entry's first answer
+  // leaves the entry waiting on the recovery, and whether a full compatible
+  // proxy replacement finishes inside the entry's own 60 s bound is the host's
+  // speed, not the product's. That ordering gives up with exit 111 by design.
+  test("a proxy lost between the grant and the handoff is recovered after it, and the agent still starts", async () => {
     const proxyBefore = composeServiceContainerId(project, "proxy");
     const run = startAttachedLaunch(fixture, { extraEnv: FAST_HEARTBEAT_ENV });
-    // The grant: the proxy serves the new session's file. The slowed probe
-    // keeps the entry gated for seconds after that.
-    await pollUntil(() => servedSourceIps(proxyBefore).length === 1, 180_000, "the session file to be served");
+    // The grant as the entry saw it: the slowed probe holds a successful answer
+    // for seconds before the entry execs the agent.
+    const heldContainer = await pollUntilValue(
+      () => sessionContainerHoldingGrant(project),
+      180_000,
+      "the session entry to see the grant",
+    );
     dockerOrThrow("stop the proxy inside the handoff window", ["stop", "--time", "2", proxyBefore]);
     // The recovery needs the lifecycle lock the launch holds until its handoff
     // (or its ceiling), so it runs after that window instead of inside it.
@@ -299,9 +337,13 @@ describe("agent session containers run under Docker's init", () => {
     const launched = await run;
     const containerId = attachedContainerId(launched);
     try {
+      expect(containerId).toBe(heldContainer);
       await awaitAgentStarted(containerId, "the session across the recovery");
       expect(containerExitState(containerId).running, "the session survived the lost proxy").toBe(true);
       expect(launched.output()).not.toContain("giving up");
+      // Recovered, not only alive: the replacement proxy serves the session.
+      const proxyAfter = composeServiceContainerId(project, "proxy");
+      await pollUntil(() => servedSourceIps(proxyAfter).length === 1, SESSION_REFILL_WAIT_MS, "the recovered proxy to serve the session");
     } finally {
       docker(["kill", containerId]);
       await launchEnded(launched);

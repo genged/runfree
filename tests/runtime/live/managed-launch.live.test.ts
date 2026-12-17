@@ -70,12 +70,24 @@ function sessionExec(containerId: string, script: string): CaptureResult {
   return docker(["exec", containerId, "zsh", "-lc", script]);
 }
 
-/** The last argv the recording Claude stand-in captured, from the workspace file. */
-function lastRecordedClaudeArgv(fixture: LiveFixture): readonly string[] {
+/** The managed Claude argv file's current length, or 0 before the first record. */
+function recordedClaudeArgvBytes(fixture: LiveFixture): number {
   const file = path.join(fixture.projectRoot, MANAGED_CLAUDE_ARGV_RELATIVE_PATH);
-  const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+  return fs.existsSync(file) ? fs.statSync(file).size : 0;
+}
+
+/**
+ * The last argv the recording Claude stand-in captured, from the workspace
+ * file. With `sinceBytes`, only what was appended past that length counts.
+ * The host never truncates the file: on Docker Desktop the VM's file-sharing
+ * cache can keep the old size, so the stand-in's append lands at the old
+ * offset and the host reads zeros before it.
+ */
+function lastRecordedClaudeArgv(fixture: LiveFixture, sinceBytes = 0): readonly string[] {
+  const file = path.join(fixture.projectRoot, MANAGED_CLAUDE_ARGV_RELATIVE_PATH);
+  const lines = fs.readFileSync(file).subarray(sinceBytes).toString("utf8").split("\n").filter(Boolean);
   const last = lines.at(-1);
-  if (!last) throw new Error(`no managed Claude argv was recorded in ${file}`);
+  if (!last) throw new Error(`no managed Claude argv was recorded in ${file} past byte ${sinceBytes}`);
   return JSON.parse(last) as readonly string[];
 }
 
@@ -252,12 +264,12 @@ describe("managed built-in launch", () => {
       // --no-discover: no network call, no login prompt.
       const approved = fixture.runfree(["mcp", "enable", "claude", "hostSentinel", "--source", "project", "--no-discover"]);
       expect(approved.status, `mcp enable failed: ${describeOutput(approved.output)}`).toBe(0);
-      // Truncate first so the recorded line is unambiguously this launch's.
-      fs.writeFileSync(path.join(fixture.projectRoot, MANAGED_CLAUDE_ARGV_RELATIVE_PATH), "");
+      // Only lines appended past this length are this launch's.
+      const before = recordedClaudeArgvBytes(fixture);
       // The real Claude has no credentials and exits non-zero; the launch's exit
       // status is not the claim, its recorded argv is (matching the sandbox).
       fixture.runfree(["mcp", "auth", "claude", "hostSentinel", "--source", "project"]);
-      assertStrictManagedClaudeArgv(lastRecordedClaudeArgv(fixture), "mcp auth launch");
+      assertStrictManagedClaudeArgv(lastRecordedClaudeArgv(fixture, before), "mcp auth launch");
     }, TEST_TIMEOUT_MS);
 
     test("a customized agent is refused before any Docker effect with the exact D-3 guidance", () => {

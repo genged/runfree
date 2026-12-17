@@ -54,6 +54,7 @@ import {
   validateHostServiceGateway,
   type HostServiceGatewayPlan,
 } from "./firewall/host-service-gateway.js";
+import { DRAIN_IDLE_MS, endThenDestroy } from "./host-service-tunnel.js";
 
 /** Fallback poll of the effective selection; `fs.watch` normally reacts first. */
 export const HOST_RELAY_POLL_MS = 250;
@@ -83,6 +84,8 @@ export type HostRelayDeps = Readonly<{
   /** Whether a wildcard listener (0.0.0.0:P or [::]:P) owns `port` on this host. */
   wildcardListener(port: number): boolean;
   log(line: string): void;
+  /** After the host service closes, how long the proxy's side may make no progress before it is destroyed. Default `DRAIN_IDLE_MS`. */
+  drainIdleMs?: number;
 }>;
 
 export type HostRelay = Readonly<{
@@ -115,6 +118,7 @@ type PortEntry = {
 };
 
 export function createHostRelay(config: HostRelayConfig, deps: HostRelayDeps): HostRelay {
+  const drainIdleMs = deps.drainIdleMs ?? DRAIN_IDLE_MS;
   const ports = new Map<number, PortEntry>();
   let closed = false;
 
@@ -146,10 +150,23 @@ export function createHostRelay(config: HostRelayConfig, deps: HostRelayDeps): H
       client.destroy();
       upstream.destroy();
     };
+    let upstreamFailed = false;
     client.on("error", teardown);
     client.on("close", teardown);
-    upstream.on("error", teardown);
-    upstream.on("close", teardown);
+    upstream.on("error", () => {
+      upstreamFailed = true;
+      teardown();
+    });
+    // A clean close of the host service's side may leave piped bytes queued
+    // for the proxy: a lingering close lets them go out (bounded). The pair
+    // stays counted until the client closes. The other direction is
+    // unchanged: the client's close destroys the host service's side at
+    // once, because a proxy cut reaches the relay as a FIN, and no byte sent
+    // before it may reach the host service after the revocation.
+    upstream.on("close", () => {
+      if (upstreamFailed || client.destroyed) teardown();
+      else endThenDestroy(client, { idleMs: drainIdleMs });
+    });
     client.pipe(upstream);
     upstream.pipe(client);
     client.resume();

@@ -1,0 +1,4 @@
+# Static binaries: the host runs them from the asset folder on any Linux
+# x86_64, so they must not depend on the host's shared libraries.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-feature=+crt-static"]

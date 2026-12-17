@@ -56,7 +56,7 @@ describe("runtime asset materialization", () => {
     expect(containerPaths).toContain("runtime/agent/session-entry.sh");
     expect(containerPaths).toContain("runtime/agent/session-ready-probe.cjs");
     expect(containerPaths).toContain("runtime/agent/host-service-relay.cjs");
-    expect(containerPaths).toContain("runtime/proxy/package-lock.json");
+    expect(containerPaths).toContain("runtime/proxy/bun.lock");
     expect(containerPaths).toContain("runtime/proxy/server.js");
     expect(containerPaths).toContain("runtime/proxy/contracts/network-policy.js");
     expect(RUNFREE_RUNTIME_DIGEST).toBe(digestManifestEntries(containerPaths));
@@ -65,7 +65,7 @@ describe("runtime asset materialization", () => {
     expect(RUNFREE_RUNTIME_DIGEST).not.toBe(digestManifestEntries(containerPaths
       .filter((relativePath) => relativePath !== "runtime/agent/agent-tools/package-lock.json")));
     expect(RUNFREE_RUNTIME_DIGEST).not.toBe(digestManifestEntries(containerPaths
-      .filter((relativePath) => relativePath !== "runtime/proxy/package-lock.json")));
+      .filter((relativePath) => relativePath !== "runtime/proxy/bun.lock")));
     expect(RUNFREE_RUNTIME_DIGEST).not.toBe(digestManifestEntries(containerPaths
       .filter((relativePath) => relativePath !== "runtime/proxy/contracts/network-policy.js")));
   });
@@ -90,9 +90,14 @@ describe("runtime asset materialization", () => {
       lockfileVersion?: number;
       packages?: Record<string, unknown>;
     };
-    const proxyLock = JSON.parse(embeddedAssetContent("runtime/proxy/package-lock.json")) as {
+    // bun.lock is JSON with trailing commas.
+    const proxyLock = JSON.parse(embeddedAssetContent("runtime/proxy/bun.lock").replace(/,(\s*[}\]])/g, "$1")) as {
       lockfileVersion?: number;
+      workspaces?: Record<string, { dependencies?: Record<string, string> }>;
       packages?: Record<string, unknown>;
+    };
+    const proxyPackage = JSON.parse(embeddedAssetContent("runtime/proxy/package.json")) as {
+      dependencies?: Record<string, string>;
     };
 
     expect(lock.apt?.family).toBe("ubuntu");
@@ -111,7 +116,7 @@ describe("runtime asset materialization", () => {
       },
     });
     expect(lock.npm?.agentToolsPackageLock).toBe("agent/agent-tools/package-lock.json");
-    expect(lock.npm?.proxyPackageLock).toBe("proxy/package-lock.json");
+    expect(lock.npm?.proxyBunLock).toBe("proxy/bun.lock");
 
     expect(agentToolsPackage.dependencies).toMatchObject({
       "@openai/codex": expect.any(String),
@@ -121,7 +126,12 @@ describe("runtime asset materialization", () => {
     expect(agentToolsLock.lockfileVersion).toBe(3);
     expect(agentToolsLock.packages).toHaveProperty("node_modules/@earendil-works/pi-coding-agent");
     expect(agentToolsLock.packages).toHaveProperty("node_modules/pnpm");
-    expect(proxyLock.lockfileVersion).toBe(3);
+    expect(proxyLock.lockfileVersion).toBe(2);
+    // `bun install --frozen-lockfile` in the proxy image build refuses a lock
+    // that does not match the shipped package.json; catch that here instead.
+    expect(proxyLock.workspaces?.[""]?.dependencies).toEqual(proxyPackage.dependencies);
+    expect(proxyLock.packages).toHaveProperty("mockttp");
+    expect(proxyLock.packages).toHaveProperty("read-tls-client-hello");
   });
 
   test("runtime APT pins use Ubuntu packages with relative-worktree Git and Node 22", () => {

@@ -2,7 +2,6 @@ import fs from "node:fs";
 import { SESSION_IP_REUSE_DIR } from "@runfree/runtime-contracts/session-file";
 import path from "node:path";
 import { spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
-import { pathToFileURL } from "node:url";
 import {
   auditMarkerPathFromEnv,
   auditSpoolPathFromEnv,
@@ -17,6 +16,7 @@ import {
   type FirewallRefreshResult,
 } from "./firewall/index.js";
 import { loadProxyPolicy } from "./policy.js";
+import { PROXY_UPSTREAM_ENV } from "./proxy-upstream.js";
 import {
   createSessionAdmissionWatch,
   sessionAdmissionWatchEnabled,
@@ -57,15 +57,18 @@ type ServerLaunchCommand = {
   options: { shell: false };
 };
 
-type ServerDeniedCommandProbe = {
+export type ServerDeniedCommandProbe = {
   command: string;
   args: string[];
   cleanup?: string[];
+  // When set, the probe passes only on exactly this exit status (it reports
+  // its own refusal); otherwise any failing status other than 127 passes.
+  deniedStatus?: number;
 };
 
 type ServerDeniedCommandResult = Pick<SpawnSyncReturns<string>, "status" | "signal" | "stdout" | "stderr" | "error">;
 
-type ServerDeniedCommandRunner = (probe: ServerDeniedCommandProbe) => ServerDeniedCommandResult;
+export type ServerDeniedCommandRunner = (probe: ServerDeniedCommandProbe) => ServerDeniedCommandResult;
 
 // A controller whose refresh may report what it did; a test double that
 // resolves to nothing is read as "resolved as asked".
@@ -106,26 +109,32 @@ type SessionAdmissionSchedulerInput = {
   createWatch?: (onChange: () => void) => SessionAdmissionWatch;
 };
 
-export function serverLaunchCommand(): ServerLaunchCommand {
+// The Docker runtime drops NET_ADMIN and NET_RAW from the bounding set (the
+// container never grants more). The proxy VM's init holds every capability,
+// so there the server drops the whole bounding set.
+export type ServerBoundingSet = "network" | "all";
+
+export function serverLaunchCommand(bounding: ServerBoundingSet = "network"): ServerLaunchCommand {
   return {
     command: "setpriv",
     args: [
-      ...serverPrivilegeDropArgs(),
-      "node",
-      "/app/proxy/server.js",
+      ...serverPrivilegeDropArgs(bounding),
+      // The one proxy binary (main.ts) re-execs itself in the server role.
+      process.execPath,
+      "server",
     ],
     options: { shell: false },
   };
 }
 
-function serverPrivilegeDropArgs(): string[] {
+function serverPrivilegeDropArgs(bounding: ServerBoundingSet = "network"): string[] {
   return [
     `--reuid=${SERVER_UID}`,
     `--regid=${SERVER_GID}`,
     "--clear-groups",
     "--inh-caps=-all",
     "--ambient-caps=-all",
-    "--bounding-set=-net_admin,-net_raw",
+    bounding === "all" ? "--bounding-set=-all" : "--bounding-set=-net_admin,-net_raw",
     "--no-new-privs",
   ];
 }
@@ -201,6 +210,19 @@ export function ensureProxyOwnedStateDirs(): void {
   }
   ensureOwnedDir(approvalsPendingDirFromEnv(), serverUid, serverGid, 0o700);
   ensureOwnedDir(approvalsDecisionsDirFromEnv(), 0, 0, 0o755);
+}
+
+/**
+ * The privilege proof with another set of must-fail probes. The proxy VM has
+ * no firewall, so its probes are the authority files and the control socket
+ * (spec VM-PX-4); the identity, no-new-privs and capability checks are the
+ * same on both backends.
+ */
+export function serverPrivilegeProof(
+  verifyDenied: () => void,
+  options: { requireNoCapabilities?: boolean } = {},
+): (child: ChildProcess) => Promise<void> {
+  return async (child) => await waitForServerPrivilegeProof(child, verifyDenied, options.requireNoCapabilities === true);
 }
 
 export async function waitForServerPrivilegeProofOrKill(
@@ -344,6 +366,10 @@ export function createSessionAdmissionScheduler(input: SessionAdmissionScheduler
 }
 
 export async function main(): Promise<number> {
+  // The upstream seam (spec VM-PX-2) belongs to the proxy VM only: here the
+  // firewall and Docker networks are the egress path, so a container that
+  // carries it was not made by this CLI. Refused before any side effect.
+  assertNoProxyUpstreamInDocker();
   // Refuse before any side effect — no state-dir mutation, no nftables setup,
   // and the request-proxy child never starts — when the source-ip session
   // identity configuration is absent or wrong. There is no fallback mode.
@@ -437,7 +463,17 @@ function startServer(): ChildProcess {
   return child;
 }
 
-async function waitForServerPrivilegeProof(child: ChildProcess): Promise<void> {
+export function assertNoProxyUpstreamInDocker(env: NodeJS.ProcessEnv = process.env): void {
+  if (env[PROXY_UPSTREAM_ENV] !== undefined) {
+    throw new Error(`refusing to start: ${PROXY_UPSTREAM_ENV} is for the proxy VM only (vm-entry sets it); the Docker proxy reaches upstream directly`);
+  }
+}
+
+async function waitForServerPrivilegeProof(
+  child: ChildProcess,
+  verifyDenied: () => void = () => verifyServerDeniedCommands(),
+  requireNoCapabilities = false,
+): Promise<void> {
   if (!child.pid) throw new Error("server child did not expose a process id");
   const started = Date.now();
   let lastError: unknown = new Error("proxy server privilege proof did not run before its deadline");
@@ -446,7 +482,7 @@ async function waitForServerPrivilegeProof(child: ChildProcess): Promise<void> {
       throw new Error(`server child exited before privilege verification: code=${child.exitCode} signal=${child.signalCode}`);
     }
     try {
-      verifyServerProcessStatus(child.pid);
+      verifyServerProcessStatus(child.pid, verifyDenied, requireNoCapabilities);
       return;
     } catch (error) {
       lastError = error;
@@ -457,8 +493,19 @@ async function waitForServerPrivilegeProof(child: ChildProcess): Promise<void> {
   throw lastError;
 }
 
-function verifyServerProcessStatus(pid: number): void {
-  const status = parseProcStatus(fs.readFileSync(`/proc/${pid}/status`, "utf8"));
+function verifyServerProcessStatus(pid: number, verifyDenied: () => void, requireNoCapabilities: boolean): void {
+  verifyServerStatusText(fs.readFileSync(`/proc/${pid}/status`, "utf8"), requireNoCapabilities);
+  verifyDenied();
+  console.log("proxy-firewall: proxy server privilege proof uid=1001 gid=1001 no_new_privs=1 net_admin=absent net_raw=absent");
+}
+
+/**
+ * The identity half of the proof, from `/proc/<pid>/status` text. With
+ * `requireNoCapabilities` (the proxy VM) every capability set must be empty,
+ * not only free of the network ones.
+ */
+export function verifyServerStatusText(raw: string, requireNoCapabilities = false): void {
+  const status = parseProcStatus(raw);
   assertEveryValue(status.Uid, SERVER_UID, "Uid");
   assertEveryValue(status.Gid, SERVER_GID, "Gid");
   const groups = (status.Groups ?? "").trim().split(/\s+/).filter(Boolean);
@@ -474,13 +521,15 @@ function verifyServerProcessStatus(pid: number): void {
     if (hasCapability(value, NET_ADMIN_BIT) || hasCapability(value, NET_RAW_BIT)) {
       throw new Error(`proxy server ${field} retains network administration capabilities`);
     }
+    if (requireNoCapabilities && value !== 0n) throw new Error(`proxy server ${field} is not empty`);
   }
-  verifyServerDeniedCommands();
-  console.log("proxy-firewall: proxy server privilege proof uid=1001 gid=1001 no_new_privs=1 net_admin=absent net_raw=absent");
 }
 
-export function verifyServerDeniedCommands(run: ServerDeniedCommandRunner = runServerDeniedCommand): void {
-  for (const probe of serverDeniedCommandProbes()) {
+export function verifyServerDeniedCommands(
+  run: ServerDeniedCommandRunner = runServerDeniedCommand,
+  probes: readonly ServerDeniedCommandProbe[] = serverDeniedCommandProbes(),
+): void {
+  for (const probe of probes) {
     const result = run(probe);
     if (result.status === 0) {
       if (probe.cleanup) {
@@ -493,6 +542,9 @@ export function verifyServerDeniedCommands(run: ServerDeniedCommandRunner = runS
     }
     if (result.status === 127) {
       throw new Error(`proxy server privilege probe command was unavailable: ${probe.command} ${probe.args.join(" ")}${formatProbeDetail(result)}`);
+    }
+    if (probe.deniedStatus !== undefined && result.status !== probe.deniedStatus) {
+      throw new Error(`proxy server privilege probe did not report a refusal: ${probe.command} ${probe.args.join(" ")} exited ${result.status}${formatProbeDetail(result)}`);
     }
   }
 }
@@ -509,8 +561,8 @@ function serverDeniedCommandProbes(): ServerDeniedCommandProbe[] {
   ];
 }
 
-function runServerDeniedCommand(probe: ServerDeniedCommandProbe): ServerDeniedCommandResult {
-  return spawnSync("setpriv", [...serverPrivilegeDropArgs(), probe.command, ...probe.args], {
+export function runServerDeniedCommand(probe: ServerDeniedCommandProbe, bounding: ServerBoundingSet = "network"): ServerDeniedCommandResult {
+  return spawnSync("setpriv", [...serverPrivilegeDropArgs(bounding), probe.command, ...probe.args], {
     encoding: "utf8",
     shell: false,
   });
@@ -566,18 +618,4 @@ function signalNumber(signal: NodeJS.Signals): number {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function isMainModule(): boolean {
-  if (!process.argv[1]) return false;
-  return import.meta.url === pathToFileURL(process.argv[1]).href;
-}
-
-if (isMainModule()) {
-  main().then((code) => {
-    process.exitCode = code;
-  }).catch((error) => {
-    console.error(`proxy-firewall: startup failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
-    process.exitCode = 1;
-  });
 }

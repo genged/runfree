@@ -1,0 +1,519 @@
+{
+  "_comment": "Shared vectors for the proxy VM control channel (packages/runtime-contracts/src/vm-control.ts). The proxy receiver and projectd's client (plan WP2.4) both test against these.",
+  "protocol": 1,
+  "limits": {
+    "maxLineBytes": 2097152,
+    "maxFileBytes": 1048576,
+    "maxReadBytes": 262144,
+    "maxListEntries": 1024,
+    "maxPathBytes": 512
+  },
+  "write": {
+    "allowed": [
+      {
+        "path": "/run/runfree-ca/public/proxy-ca.crt",
+        "owner": "proxy",
+        "mode": "0644",
+        "kind": "ca",
+        "deletable": false,
+        "bound": false
+      },
+      {
+        "path": "/run/runfree-ca/private/proxy-ca.key",
+        "owner": "proxy",
+        "mode": "0600",
+        "kind": "ca",
+        "deletable": false,
+        "bound": false
+      },
+      {
+        "path": "/run/runfree-effective/active.json",
+        "owner": "root",
+        "mode": "0644",
+        "kind": "active",
+        "deletable": false,
+        "bound": false
+      },
+      {
+        "path": "/run/runfree-effective/generations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/manifest.json",
+        "owner": "root",
+        "mode": "0644",
+        "kind": "generation-payload",
+        "deletable": true,
+        "bound": false
+      },
+      {
+        "path": "/run/runfree-effective/generations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/network-policy.json",
+        "owner": "root",
+        "mode": "0644",
+        "kind": "generation-payload",
+        "deletable": true,
+        "bound": false
+      },
+      {
+        "path": "/run/runfree-effective/generations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/oauth-mediation-policy.json",
+        "owner": "root",
+        "mode": "0644",
+        "kind": "generation-payload",
+        "deletable": true,
+        "bound": false
+      },
+      {
+        "path": "/run/runfree-effective/generations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/mcp-operation-policy.json",
+        "owner": "root",
+        "mode": "0644",
+        "kind": "generation-payload",
+        "deletable": true,
+        "bound": false
+      },
+      {
+        "path": "/run/runfree-proxy-secrets/github",
+        "owner": "proxy",
+        "mode": "0600",
+        "kind": "token",
+        "deletable": true,
+        "bound": true
+      },
+      {
+        "path": "/run/runfree-sessions/eligibility.json",
+        "owner": "root",
+        "mode": "0644",
+        "kind": "plain",
+        "deletable": true,
+        "bound": false
+      },
+      {
+        "path": "/run/runfree-sessions/sessions/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+        "owner": "root",
+        "mode": "0644",
+        "kind": "plain",
+        "deletable": true,
+        "bound": false
+      },
+      {
+        "path": "/run/runfree-sessions/ip-reuse/requests/127.1.0.1.json",
+        "owner": "root",
+        "mode": "0644",
+        "kind": "plain",
+        "deletable": true,
+        "bound": false
+      },
+      {
+        "path": "/run/runfree-approvals/decisions/watcher-heartbeat",
+        "owner": "root",
+        "mode": "0644",
+        "kind": "plain",
+        "deletable": true,
+        "bound": false
+      },
+      {
+        "path": "/run/runfree-approvals/decisions/control-0123456789abcdef0123456789abcdef.json",
+        "owner": "root",
+        "mode": "0644",
+        "kind": "plain",
+        "deletable": true,
+        "bound": false
+      },
+      {
+        "path": "/run/runfree-proxy-audit/active.json",
+        "owner": "root",
+        "mode": "0644",
+        "kind": "plain",
+        "deletable": true,
+        "bound": false
+      },
+      {
+        "path": "/run/runfree-proxy-status/host-service-gateway.json",
+        "owner": "root",
+        "mode": "0644",
+        "kind": "plain",
+        "deletable": true,
+        "bound": false
+      },
+      {
+        "path": "/run/runfree-proxy-verbose/on",
+        "owner": "root",
+        "mode": "0644",
+        "kind": "plain",
+        "deletable": true,
+        "bound": false
+      }
+    ],
+    "refused": [
+      {
+        "name": "outside every folder",
+        "path": "/etc/passwd"
+      },
+      {
+        "name": "relative",
+        "path": "run/runfree-proxy-secrets/github"
+      },
+      {
+        "name": "dot-dot escape",
+        "path": "/run/runfree-proxy-secrets/../../etc/passwd"
+      },
+      {
+        "name": "dot-dot as the name",
+        "path": "/run/runfree-approvals/decisions/.."
+      },
+      {
+        "name": "dot as the name",
+        "path": "/run/runfree-approvals/decisions/."
+      },
+      {
+        "name": "dot component",
+        "path": "/run/./runfree-proxy-verbose/on"
+      },
+      {
+        "name": "double slash",
+        "path": "/run//runfree-proxy-verbose/on"
+      },
+      {
+        "name": "trailing slash",
+        "path": "/run/runfree-proxy-verbose/on/"
+      },
+      {
+        "name": "folder itself",
+        "path": "/run/runfree-proxy-secrets"
+      },
+      {
+        "name": "name of 129 characters",
+        "path": "/run/runfree-approvals/decisions/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      {
+        "name": "leading-dot name (the receiver's temp names)",
+        "path": "/run/runfree-approvals/decisions/.rf-put-0"
+      },
+      {
+        "name": "NUL in the name",
+        "path": "/run/runfree-proxy-verbose/on\u0000x"
+      },
+      {
+        "name": "token name with upper case",
+        "path": "/run/runfree-proxy-secrets/GitHub"
+      },
+      {
+        "name": "token in a sub-folder",
+        "path": "/run/runfree-proxy-secrets/a/b"
+      },
+      {
+        "name": "session key not 64 hex",
+        "path": "/run/runfree-sessions/sessions/abc.json"
+      },
+      {
+        "name": "ip-reuse name not an exact IPv4",
+        "path": "/run/runfree-sessions/ip-reuse/requests/127.1.0.01.json"
+      },
+      {
+        "name": "ip-reuse acks are proxy-written",
+        "path": "/run/runfree-sessions/ip-reuse/request-proxy/127.1.0.1.json"
+      },
+      {
+        "name": "generation folder not 64 hex",
+        "path": "/run/runfree-effective/generations/abc/manifest.json"
+      },
+      {
+        "name": "unknown generation payload",
+        "path": "/run/runfree-effective/generations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/extra.json"
+      },
+      {
+        "name": "generation folder itself",
+        "path": "/run/runfree-effective/generations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "name": "CA key under the Docker path",
+        "path": "/ca/private/proxy-ca.key"
+      },
+      {
+        "name": "OAuth state",
+        "path": "/run/runfree-oauth/state.json"
+      },
+      {
+        "name": "pending holds are proxy-written",
+        "path": "/run/runfree-approvals/pending/process-epoch"
+      },
+      {
+        "name": "request proxy status is proxy-written",
+        "path": "/run/runfree-proxy-status/request-proxy/request-proxy.json"
+      },
+      {
+        "name": "control socket",
+        "path": "/run/runfree-control/sock"
+      },
+      {
+        "name": "over 512 bytes",
+        "path": "/run/runfree-approvals/decisions/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      {
+        "name": "not a string",
+        "path": 42
+      }
+    ]
+  },
+  "read": {
+    "allowed": [
+      {
+        "path": "/run/runfree-approvals/pending",
+        "root": "/run/runfree-approvals/pending",
+        "names": []
+      },
+      {
+        "path": "/run/runfree-approvals/pending/process-epoch",
+        "root": "/run/runfree-approvals/pending",
+        "names": [
+          "process-epoch"
+        ]
+      },
+      {
+        "path": "/run/runfree-proxy-status/request-proxy/request-proxy.json",
+        "root": "/run/runfree-proxy-status",
+        "names": [
+          "request-proxy",
+          "request-proxy.json"
+        ]
+      },
+      {
+        "path": "/run/runfree-sessions/ip-reuse/request-proxy/127.1.0.1.json",
+        "root": "/run/runfree-sessions/ip-reuse",
+        "names": [
+          "request-proxy",
+          "127.1.0.1.json"
+        ]
+      }
+    ],
+    "refused": [
+      {
+        "name": "a token",
+        "path": "/run/runfree-proxy-secrets/github"
+      },
+      {
+        "name": "the CA key",
+        "path": "/run/runfree-ca/private/proxy-ca.key"
+      },
+      {
+        "name": "OAuth state",
+        "path": "/run/runfree-oauth/state.json"
+      },
+      {
+        "name": "decisions are host-written",
+        "path": "/run/runfree-approvals/decisions/watcher-heartbeat"
+      },
+      {
+        "name": "pending is one level only",
+        "path": "/run/runfree-approvals/pending/a/b"
+      },
+      {
+        "name": "three levels under status",
+        "path": "/run/runfree-proxy-status/a/b/c"
+      },
+      {
+        "name": "dot-dot out of a read root",
+        "path": "/run/runfree-proxy-status/../runfree-proxy-secrets/github"
+      },
+      {
+        "name": "prefix that is not a folder boundary",
+        "path": "/run/runfree-proxy-status-x/y"
+      }
+    ]
+  },
+  "requests": {
+    "valid": [
+      {
+        "name": "hello",
+        "line": {
+          "v": 1,
+          "op": "hello"
+        }
+      },
+      {
+        "name": "hello at another version",
+        "line": {
+          "v": 7,
+          "op": "hello"
+        }
+      },
+      {
+        "name": "put",
+        "line": {
+          "v": 1,
+          "op": "put",
+          "path": "/run/runfree-proxy-verbose/on",
+          "data": "b24="
+        }
+      },
+      {
+        "name": "put empty",
+        "line": {
+          "v": 1,
+          "op": "put",
+          "path": "/run/runfree-proxy-verbose/on",
+          "data": ""
+        }
+      },
+      {
+        "name": "bound put",
+        "line": {
+          "v": 1,
+          "op": "put",
+          "path": "/run/runfree-proxy-secrets/github",
+          "data": "dG9rZW4=",
+          "bind": {
+            "bootId": "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
+            "controlGeneration": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        }
+      },
+      {
+        "name": "delete",
+        "line": {
+          "v": 1,
+          "op": "delete",
+          "path": "/run/runfree-proxy-verbose/on"
+        }
+      },
+      {
+        "name": "list",
+        "line": {
+          "v": 1,
+          "op": "list",
+          "dir": "/run/runfree-approvals/pending"
+        }
+      },
+      {
+        "name": "get",
+        "line": {
+          "v": 1,
+          "op": "get",
+          "path": "/run/runfree-proxy-status/request-proxy/request-proxy.json"
+        }
+      },
+      {
+        "name": "start",
+        "line": {
+          "v": 1,
+          "op": "start",
+          "projectId": "0123456789ab",
+          "writeApprovalHoldSeconds": 120
+        }
+      }
+    ],
+    "invalid": [
+      {
+        "name": "not JSON",
+        "raw": "{",
+        "code": "bad-request"
+      },
+      {
+        "name": "array",
+        "line": [
+          1
+        ],
+        "code": "bad-request"
+      },
+      {
+        "name": "no v",
+        "line": {
+          "op": "hello"
+        },
+        "code": "bad-request"
+      },
+      {
+        "name": "unknown op",
+        "line": {
+          "v": 1,
+          "op": "exec"
+        },
+        "code": "unknown-op"
+      },
+      {
+        "name": "other version",
+        "line": {
+          "v": 2,
+          "op": "put",
+          "path": "/run/runfree-proxy-verbose/on",
+          "data": ""
+        },
+        "code": "protocol-mismatch"
+      },
+      {
+        "name": "unknown key",
+        "line": {
+          "v": 1,
+          "op": "put",
+          "path": "/run/runfree-proxy-verbose/on",
+          "data": "",
+          "owner": "root"
+        },
+        "code": "bad-request"
+      },
+      {
+        "name": "hello with a field",
+        "line": {
+          "v": 1,
+          "op": "hello",
+          "x": 1
+        },
+        "code": "bad-request"
+      },
+      {
+        "name": "data not base64",
+        "line": {
+          "v": 1,
+          "op": "put",
+          "path": "/run/runfree-proxy-verbose/on",
+          "data": "%%%"
+        },
+        "code": "bad-request"
+      },
+      {
+        "name": "bind with a short boot id",
+        "line": {
+          "v": 1,
+          "op": "put",
+          "path": "/run/runfree-proxy-secrets/github",
+          "data": "",
+          "bind": {
+            "bootId": "x",
+            "controlGeneration": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        },
+        "code": "bad-request"
+      },
+      {
+        "name": "bind with an extra key",
+        "line": {
+          "v": 1,
+          "op": "put",
+          "path": "/run/runfree-proxy-secrets/github",
+          "data": "",
+          "bind": {
+            "bootId": "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
+            "controlGeneration": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "x": 1
+          }
+        },
+        "code": "bad-request"
+      },
+      {
+        "name": "start with a bad project id",
+        "line": {
+          "v": 1,
+          "op": "start",
+          "projectId": "XYZ",
+          "writeApprovalHoldSeconds": 120
+        },
+        "code": "bad-request"
+      },
+      {
+        "name": "start with a hold out of range",
+        "line": {
+          "v": 1,
+          "op": "start",
+          "projectId": "0123456789ab",
+          "writeApprovalHoldSeconds": 4
+        },
+        "code": "bad-request"
+      }
+    ]
+  }
+}

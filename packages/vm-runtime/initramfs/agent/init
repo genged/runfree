@@ -1,0 +1,88 @@
+#!/bin/busybox sh
+# Runfree agent initramfs (VM runtime spec VM-AG-2, VM-AG-4, SEC-7), also
+# the proxy VM's (VM-PX-11): `rf.role=proxy` on the kernel command line.
+#
+# Locks the guest kernel before any file from the project image is read,
+# then hands over to the image with Runfree's own tools in a tmpfs at
+# /run/rf. The host trusts only the first `[init]` line of this boot's
+# console, and only this script prints it: `[init] LOCKED` after every lock
+# step passed, `[init] LOCK-FAILED <step>` otherwise. A failed step resets
+# the VM before the image is mounted; QEMU runs with -no-reboot (VM-AG-8),
+# so the reset ends the VM.
+#
+# `rftest=breaklock` on the kernel command line makes one lock step fail
+# (a fail-only test hook, review S10).
+B=/bin/busybox
+
+lockfail() {
+  echo "[init] LOCK-FAILED $1"
+  stop
+}
+# After the lock line: the host already read it, so this is a boot failure.
+bootfail() {
+  echo "[init] BOOT-FAILED $1"
+  stop
+}
+stop() {
+  # The sysrq reset does not flush the tty: without this pause the line just
+  # echoed can be cut or lost (seen live: 2 boots in 12), and the host then
+  # has no [init] line to report. The host refuses the boot either way.
+  $B sleep 1
+  echo b > /proc/sysrq-trigger
+  $B reboot -f
+  while :; do $B sleep 60; done
+}
+
+$B mkdir -p /proc /sys /dev /newroot
+$B mount -t proc proc /proc || lockfail proc
+$B mount -t sysfs sys /sys || lockfail sys
+$B mount -t devtmpfs dev /dev || lockfail dev
+$B mount -t securityfs securityfs /sys/kernel/security || lockfail securityfs
+
+# virtio_console and virtio_mmio are built in to the pinned kernel; virtiofs
+# and virtio_rng are modules (signed by Ubuntu, so lockdown accepts them).
+# virtio_rng feeds the guest's entropy pool from the host's virtio-rng
+# device (QEMU's builtin source, the framework's entropy device), before
+# the proxy or the agent needs random numbers.
+if [ ! -d /sys/module/virtiofs ]; then
+  $B insmod /mods/virtiofs.ko || lockfail "insmod virtiofs"
+fi
+if [ ! -d /sys/module/virtio_rng ]; then
+  $B insmod /mods/virtio-rng.ko || lockfail "insmod virtio_rng"
+fi
+if $B grep -q 'rftest=breaklock' /proc/cmdline; then
+  $B insmod /mods/missing.ko || lockfail "insmod missing"
+fi
+echo 1 > /proc/sys/kernel/modules_disabled
+$B grep -qx 1 /proc/sys/kernel/modules_disabled || lockfail modules_disabled
+echo 1 > /proc/sys/kernel/kexec_load_disabled
+$B grep -qx 1 /proc/sys/kernel/kexec_load_disabled || lockfail kexec_load_disabled
+$B grep -q '\[confidentiality\]' /sys/kernel/security/lockdown || lockfail lockdown
+echo "[init] LOCKED"
+
+# The proxy VM (VM-PX-11, D32): the same lock, then its read-only
+# squashfs-zstd image as root, tmpfs /run (0755; vm-entry makes every state
+# folder and the OAuth disk mount point there) and /tmp, and the proxy
+# binary's `vm-entry` subcommand as PID 1 (VM-PX-3). The VM has no network
+# card; only loopback, which the proxy and the bridge talk over.
+for arg in $($B cat /proc/cmdline); do
+  [ "$arg" = rf.role=proxy ] && role=proxy
+done
+if [ "$role" = proxy ]; then
+  $B mount -t squashfs -o ro,nodev /dev/vda /newroot || bootfail "mount proxy image"
+  $B mount -t tmpfs -o mode=0755,nosuid,nodev run /newroot/run || bootfail "run tmpfs"
+  $B mount -t tmpfs -o mode=1777,nosuid,nodev tmp /newroot/tmp || bootfail "tmp tmpfs"
+  $B ip link set lo up || bootfail "loopback"
+  for d in proc sys dev; do $B mount --move /$d /newroot/$d || bootfail "move $d"; done
+  exec $B switch_root /newroot /app/proxy/runfree-proxy vm-entry
+fi
+
+# The image disk is a throwaway layer (snapshot=on): edits never reach the
+# next boot.
+$B mount -t ext4 -o rw /dev/vda /newroot || bootfail "mount image"
+$B mkdir -p /newroot/run /newroot/proc /newroot/sys /newroot/dev /newroot/tmp || bootfail "image folders"
+$B mount -t tmpfs -o mode=0755,nodev run /newroot/run || bootfail "run tmpfs"
+$B mkdir -p /newroot/run/rf || bootfail "run/rf"
+$B cp /bin/busybox /rf/vsockbridge /rf/agent-init.sh /newroot/run/rf/ || bootfail "copy tools"
+for d in proc sys dev; do $B mount --move /$d /newroot/$d || bootfail "move $d"; done
+exec $B switch_root /newroot /run/rf/busybox sh /run/rf/agent-init.sh

@@ -1,8 +1,42 @@
 # syntax=docker/dockerfile:1.7
 #
 # Credential-injection proxy for the extracted Runfree runtime.
+#
+# The proxy is one `bun build --compile` binary (spec D25): the build stage
+# vendors the locked dependencies, then compiles with the network off. The
+# runtime stage carries that binary and no npm or node_modules. Its Node is
+# only for the host CLI's sealed `node -e` root scripts and the host relay.
 
+ARG RUNFREE_BUN_IMAGE
 ARG RUNFREE_PROXY_BASE_IMAGE
+
+FROM ${RUNFREE_BUN_IMAGE} AS proxy-build
+
+WORKDIR /build
+
+COPY package.json bun.lock ./
+# --omit optional keeps mockttp's optional native tls-impersonate addon (only
+# loaded for mirrorTlsFingerprint, which the proxy never enables) out of the
+# trust-boundary binary. --ignore-scripts: no dependency code runs at install.
+RUN bun install --frozen-lockfile --production --omit optional --ignore-scripts
+
+COPY *.js ./
+COPY firewall ./firewall
+COPY contracts ./contracts
+
+# Bun embeds the output basename (`/$bunfs/root/runfree-proxy`), so both
+# compiles use the same one; the second proves the build is byte-stable.
+# `source-map` is escodegen's optional dependency, required only when asked
+# for a source map, which nothing in the proxy does; with optional packages
+# omitted it stays an unresolved runtime require, as it was under `npm ci`.
+RUN --network=none set -eu \
+ && mkdir -p /out /check \
+ && bun build --compile --external source-map main.js --outfile /out/runfree-proxy \
+ && bun build --compile --external source-map main.js --outfile /check/runfree-proxy \
+ && cmp /out/runfree-proxy /check/runfree-proxy \
+ && rm -rf /check \
+ && bun build host-relay.js --target=node --outfile /out/host-relay.js
+
 FROM ${RUNFREE_PROXY_BASE_IMAGE}
 
 ARG RUNFREE_APT_SOURCE_UBUNTU_URL
@@ -20,7 +54,6 @@ ARG RUNFREE_APT_PACKAGE_BIND9_DNSUTILS
 ARG RUNFREE_APT_PACKAGE_BASH
 ARG RUNFREE_APT_PACKAGE_UTIL_LINUX
 ARG RUNFREE_APT_PACKAGE_NODEJS
-ARG RUNFREE_APT_PACKAGE_NPM
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -42,8 +75,7 @@ RUN set -eu \
       "$RUNFREE_APT_PACKAGE_BIND9_DNSUTILS" \
       "$RUNFREE_APT_PACKAGE_BASH" \
       "$RUNFREE_APT_PACKAGE_UTIL_LINUX" \
-      "$RUNFREE_APT_PACKAGE_NODEJS" \
-      "$RUNFREE_APT_PACKAGE_NPM"; do \
+      "$RUNFREE_APT_PACKAGE_NODEJS"; do \
         test -n "$value"; \
     done
 
@@ -73,7 +105,6 @@ RUN set -eu \
       "bash=${RUNFREE_APT_PACKAGE_BASH}" \
       "util-linux=${RUNFREE_APT_PACKAGE_UTIL_LINUX}" \
       "nodejs=${RUNFREE_APT_PACKAGE_NODEJS}" \
-      "npm=${RUNFREE_APT_PACKAGE_NPM}" \
  && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --gid 1001 --system runfree-proxy \
@@ -81,17 +112,12 @@ RUN groupadd --gid 1001 --system runfree-proxy \
 
 WORKDIR /app/proxy
 
-COPY package.json package-lock.json ./
-# --omit=optional keeps mockttp's optional native tls-impersonate addon (only
-# loaded for mirrorTlsFingerprint, which the proxy never enables) out of the
-# trust-boundary image.
-RUN npm ci --omit=dev --omit=optional --ignore-scripts \
- && npm cache clean --force
-RUN --network=none npm rebuild --omit=dev --omit=optional
-
-COPY *.js ./
-COPY firewall ./firewall
-COPY contracts ./contracts
+# Root-owned and 0755: the uid-1001 server can run its own binary but never
+# replace it. The host relay is one bundled ES module run by the image's Node
+# (package.json gives it `"type": "module"`).
+COPY --from=proxy-build --chown=0:0 --chmod=0755 /out/runfree-proxy /app/proxy/runfree-proxy
+COPY --from=proxy-build --chown=0:0 --chmod=0644 /out/host-relay.js /app/proxy/host-relay.js
+COPY --chown=0:0 --chmod=0644 package.json /app/proxy/package.json
 
 RUN mkdir -p /ca/private /ca/public \
  && chown -R runfree-proxy:runfree-proxy /ca
@@ -103,4 +129,4 @@ ENV PROXY_SECRET_DIR=/run/runfree-proxy-secrets \
 EXPOSE 8080
 
 ENTRYPOINT ["dumb-init", "--"]
-CMD ["node", "/app/proxy/entrypoint.js"]
+CMD ["/app/proxy/runfree-proxy", "entrypoint"]

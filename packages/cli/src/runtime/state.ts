@@ -6,6 +6,7 @@ import {
   agentStateHostPath,
   type AgentStateMount,
 } from "../agents.ts";
+import { claudeJsonPath, ensureClaudeJson } from "../claude-json.ts";
 import type { ProjectInfo } from "../config.ts";
 import { die } from "../errors.ts";
 import { cleanupInbox, ensureInbox } from "../inbox.ts";
@@ -294,11 +295,10 @@ function ensureAgentStateMount(project: ProjectInfo, mount: AgentStateMount): vo
       fs.chmodSync(hostPath, mount.mode);
       return;
     case "empty-json-file":
-      fs.mkdirSync(path.dirname(hostPath), { recursive: true, mode: 0o700 });
-      if (!fs.existsSync(hostPath)) {
-        fs.writeFileSync(hostPath, "{}\n", { mode: mount.mode });
-      }
-      fs.chmodSync(hostPath, mount.mode);
+      // The one JSON file mount (Claude's ~/.claude.json): agent-writable, so
+      // only the link-refusing helpers touch it (FILE-1, FILE-3).
+      if (hostPath !== claudeJsonPath(project.paths.stateDir)) throw new Error(`unsupported JSON state mount ${mount.id}: ${hostPath}`);
+      ensureClaudeJson(project.paths.stateDir, warn);
       return;
     case "codex-file-credential-store":
       fs.mkdirSync(hostPath, { recursive: true, mode: mount.mode });

@@ -468,3 +468,30 @@ test("the inbox sweep leaves non-matching names, directories, and a missing inbo
   acquireHeadlessRunLock(input(dockerIo(absent))).release();
   expect(fs.existsSync(inboxDir)).toBe(false);
 });
+
+// Review L2: the VM backend's judge (VM-PD-4a: a VM ends with its holder's daemon connection).
+test("VM backend: a dead holder with no session record is reclaimed with no Docker call", () => {
+  writeHolder({ pid: reapedPid(), boot: BOOT_B });
+  const io = dockerIo(present);
+  const lock = acquireHeadlessRunLock({ ...input(io), sessionProof: "vm" });
+  expect(io.capture).not.toHaveBeenCalled();
+  lock.release();
+});
+
+test("VM backend: a dead holder that recorded a Docker session keeps the lock with no Docker call, naming the reclaim; reclaim: the record gone", () => {
+  const lockPath = writeHolder({ pid: reapedPid(), boot: BOOT_B, session: { v: 1, sessionId: SESSION_ID, containerName: CONTAINER_NAME, containerId: CONTAINER_ID } });
+  const io = dockerIo(absent);
+  const held = expectHeld(() => acquireHeadlessRunLock({ ...input(io), sessionProof: "vm" }));
+  expect(held.message).toMatch(/the VM backend cannot prove gone; finish it with a run on the Docker backend, or remove /);
+  expect(io.capture).not.toHaveBeenCalled();
+  fs.rmSync(path.join(lockPath, "session.json"));
+  acquireHeadlessRunLock({ ...input(io), sessionProof: "vm" }).release();
+  expect(io.capture).not.toHaveBeenCalled();
+});
+
+test("VM backend: a live holder still refuses", () => {
+  const io = dockerIo(absent);
+  const lock = acquireHeadlessRunLock({ ...input(io), sessionProof: "vm" });
+  expectHeld(() => acquireHeadlessRunLock({ ...input(io), sessionProof: "vm" }));
+  lock.release();
+});

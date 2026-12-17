@@ -10,6 +10,7 @@ import childProcess from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { claudeJsonPath } from "../claude-json.ts";
 import { commandExistsArgv } from "../command-exists.ts";
 import { LIFECYCLE_OPERATION_BUDGET_MS, withLifecycleOperationBudget } from "../runtime/lifecycle-operation-budget.ts";
 import { assertSessionDisruptionAuthorized } from "../runtime/session-disruption.ts";
@@ -93,7 +94,7 @@ import {
   readActiveEffectiveControl,
   readConvergedPolicyReceipt,
 } from "../control/effective.ts";
-import { tryAcquireControlLock, type ControlLock } from "../control/lock.ts";
+import { ControlLockBusyError, controlLockPath, tryAcquireControlLock, type ControlLock, waitWhileControlLockBusy } from "../control/lock.ts";
 import { projectRunfreePath } from "../runfree-consumer-registry.ts";
 import {
   compareHostBootId,
@@ -113,6 +114,9 @@ import {
   runtimeContainerInspectFormat,
 } from "../runtime/docker.ts";
 import { createDockerClient, type DockerClient } from "../runtime/docker-client.ts";
+import { type CredentialRuntimeTarget, runtimeBackend, runtimeBackendName } from "../runtime/backend.ts";
+import { observeVmProxy, type VmCredentialDeps, vmCredentialDeps } from "../vm/credential-runtime.ts";
+import type { SyncSpawn } from "../vm/projectd/client.ts";
 import {
   LOCK_PIDLESS_GRACE_MS,
   lockAgeMs,
@@ -305,6 +309,11 @@ type TokenSyncStatus = Record<string, TokenSyncRecord>;
 export type ProxyRuntimeState = "ready" | "not-running" | "docker-unavailable" | "validation-required" | "proxy-unreachable";
 export type ProxyRuntime = {
   id?: string;
+  /**
+   * VM backend only: the control generation the request proxy confirmed in
+   * the observed boot; a token push is bound to it with the boot id (CRED-3).
+   */
+  controlGeneration?: string;
   storeGeneration?: string;
   /** The incarnation the store generation binds; a later observation must see the same one. */
   startedAt?: string;
@@ -447,7 +456,13 @@ type TokenDueDecision =
   | { due: true; key?: string; reason: string; sourceFingerprint?: string }
   | { due: false; key: string; nextDueAt?: number; reason: string; sourceFingerprint: string };
 
-const defaultAdminState = createAdminState();
+// Built on first use, not at import: a hidden subcommand that never touches
+// admin (the VM dialer, under an empty env with no home folder) must load.
+let defaultAdminStateValue: AdminState | undefined;
+function defaultAdminState(): AdminState {
+  defaultAdminStateValue ??= createAdminState();
+  return defaultAdminStateValue;
+}
 // Blocking sleep for the synchronous admin flows (lock waits, readiness and
 // convergence polls). One shared buffer; the value never changes, so wait
 // always times out after ms.
@@ -468,7 +483,7 @@ const PROXY_RUNTIME_USER = "1001:1001";
 const SERVICE_AGENT_ENV_NAMES = new Set(serviceAgentEnvNames(SERVICES));
 
 export function currentAdminState(): AdminState {
-  return adminStateStorage.getStore() ?? defaultAdminState;
+  return adminStateStorage.getStore() ?? defaultAdminState();
 }
 
 export function projectRoot(): string {
@@ -2668,8 +2683,12 @@ function proxyObservationPaths(): ProxyObservationPaths {
   };
 }
 
-/** A proxy runtime state and, when it is ready, the observation that proved it. */
-type ProxyRuntimeObservation = Readonly<{ runtime: ProxyRuntime; observation?: CredentialObservation }>;
+/**
+ * A proxy runtime state and, when it is ready, the observation that proved it.
+ * `timedOut`: a Docker call was cut at its time bound, so the state proves
+ * nothing either way.
+ */
+type ProxyRuntimeObservation = Readonly<{ runtime: ProxyRuntime; observation?: CredentialObservation; timedOut?: true }>;
 
 // The store generation must be deterministic for an unchanged container: a
 // transient docker-exec failure reading the validation marker (or a failed
@@ -2680,7 +2699,7 @@ type ProxyRuntimeObservation = Readonly<{ runtime: ProxyRuntime; observation?: C
 function proxyRuntimeFromObservation(result: CredentialObservationResult, proxyId: string): ProxyRuntimeObservation {
   if (result.kind === "refused") return { runtime: { state: "validation-required", id: proxyId, validationMessage: result.message } };
   if (result.kind !== "observed" || result.observation.storeGeneration === undefined) {
-    return { runtime: { state: "proxy-unreachable", id: proxyId } };
+    return { runtime: { state: "proxy-unreachable", id: proxyId }, ...(result.kind === "unavailable" && result.timedOut ? { timedOut: true as const } : {}) };
   }
   const { observation } = result;
   return {
@@ -2699,6 +2718,7 @@ function observeProxyRuntime(
   phase: CredentialObservationPhase,
   extraSections: readonly ProxyObservationSection[] = [],
 ): ProxyRuntimeObservation {
+  if (runtimeBackendName() === "vm") return observeVmProxyRuntime(phase, extraSections);
   const sections: ProxyObservationSection[] = ["validation-marker", ...extraSections];
   const observe = (proxyId: string, before: string, after?: Parameters<typeof observeCredentialRuntime>[0]["after"]) => proxyRuntimeFromObservation(observeCredentialRuntime({
     phase,
@@ -2732,6 +2752,7 @@ function observeProxyRuntime(
   const id = proxyContainerId(project);
   if (!id) return { runtime: { state: "not-running" } };
   const running = adminDockerClient().inspect([id], { format: `{{.State.Running}}\t${STARTED_AT_INSPECT_FIELD}` });
+  if (running.timedOut) return { runtime: { state: "proxy-unreachable", id }, timedOut: true };
   const runningRows = running.status === 0 ? inspectOutputRows(running.stdout) : [];
   const runningRow = runningRows.length === 1 ? splitTrailingStartedAt(runningRows[0], 1) : undefined;
   if (runningRow?.head !== "true") return { runtime: { state: "not-running" } };
@@ -2751,14 +2772,62 @@ export function proxyRuntime(): ProxyRuntime {
   return observeProxyRuntime("preparation").runtime;
 }
 
+/** The VM backend's token sync reaches projectd through this CLI's bounded one-shot (plan D-3, S11). */
+export function adminVmCredentialDeps(project?: Readonly<{ projectRoot: string; env?: NodeJS.ProcessEnv }>): VmCredentialDeps {
+  return vmCredentialDeps({
+    projectRoot: project?.projectRoot ?? projectRoot(),
+    env: project === undefined ? childEnv() : { ...(project.env ?? process.env), DOCKER_CLI_HINTS: "false" },
+    spawnSync: (command, args, options) => adminSpawnSync(command, [...args], options) as ReturnType<SyncSpawn>,
+  });
+}
+
+/**
+ * The VM backend's credential runtime (plan WP6.3 decisions): projectd's
+ * `status`. The store generation is the proxy VM's boot (a fresh boot holds
+ * no token); the held names are the ones projectd pushed into that boot;
+ * the request proxy's confirmed generation is the consumer acknowledgement
+ * (the dialer takes the allowlist first, so there is no firewall to ack).
+ */
+function observeVmProxyRuntime(phase: CredentialObservationPhase, extraSections: readonly ProxyObservationSection[]): ProxyRuntimeObservation {
+  const observed = observeVmProxy(adminVmCredentialDeps());
+  if (observed.kind === "not-running") return { runtime: { state: "not-running" } };
+  if (observed.kind === "unreachable") return { runtime: { state: "proxy-unreachable" }, ...(observed.timedOut ? { timedOut: true as const } : {}) };
+  const storeGeneration = `vm-boot:${observed.bootId}`;
+  const runtime: ProxyRuntime = { state: "ready", id: observed.bootId, controlGeneration: observed.controlGeneration, storeGeneration, startedAt: observed.bootId };
+  const observation: CredentialObservation = {
+    phase,
+    proxyId: observed.bootId,
+    startedAt: observed.bootId,
+    storeGeneration,
+    ...(extraSections.includes("request-proxy-status")
+      ? { requestProxyStatus: { generation: observed.controlGeneration, controlGeneration: observed.controlGeneration } }
+      : {}),
+    ...(extraSections.includes("held-token-names") ? { heldTokenNames: observed.tokens } : {}),
+  };
+  return { runtime, observation };
+}
+
+/** The observed runtime a token write or removal is bound to. */
+export function credentialRuntimeTarget(id: string, runtime: ProxyRuntime): CredentialRuntimeTarget {
+  return { id, ...(runtime.controlGeneration === undefined ? {} : { controlGeneration: runtime.controlGeneration }) };
+}
+
 /**
  * Re-observes the exact proxy a locked sync is acting on. The baseline's
  * incarnation is the reading before the batch, so a restart since the
- * baseline was proved cannot pass.
+ * baseline was proved cannot pass. `timedOut`: a Docker call was cut at its
+ * time bound, so the reading proves nothing either way (a failed call, such
+ * as one naming a container that is gone, is not this).
  */
-function observeExactProxyRuntime(baseline: ProxyRuntime): ProxyRuntime {
-  if (!baseline.id || !baseline.startedAt) return { state: "proxy-unreachable", ...(baseline.id ? { id: baseline.id } : {}) };
-  return proxyRuntimeFromObservation(observeCredentialRuntime({
+function observeExactProxyRuntime(baseline: ProxyRuntime): Readonly<{ runtime: ProxyRuntime; timedOut: boolean }> {
+  if (runtimeBackendName() === "vm") {
+    const observed = observeVmProxyRuntime("locked-sync", []);
+    return { runtime: observed.runtime, timedOut: observed.timedOut === true };
+  }
+  if (!baseline.id || !baseline.startedAt) {
+    return { runtime: { state: "proxy-unreachable", ...(baseline.id ? { id: baseline.id } : {}) }, timedOut: false };
+  }
+  const result = observeCredentialRuntime({
     phase: "locked-sync",
     proxyId: baseline.id,
     sections: ["validation-marker"],
@@ -2766,7 +2835,8 @@ function observeExactProxyRuntime(baseline: ProxyRuntime): ProxyRuntime {
     docker: adminDockerClient(),
     isTokenName,
     before: baseline.startedAt,
-  }), baseline.id).runtime;
+  });
+  return { runtime: proxyRuntimeFromObservation(result, baseline.id).runtime, timedOut: result.kind === "unavailable" && result.timedOut === true };
 }
 
 function runtimeStateMessage(state: ProxyRuntimeState, validationMessage?: string): string {
@@ -2776,7 +2846,9 @@ function runtimeStateMessage(state: ProxyRuntimeState, validationMessage?: strin
   }
   if (state === "docker-unavailable") return "source verified; docker unavailable";
   if (state === "proxy-unreachable") {
-    return "proxy runtime could not be inspected (docker exec failed); token store left unchanged";
+    return runtimeBackendName() === "vm"
+      ? "proxy VM could not be inspected over the project daemon; token store left unchanged"
+      : "proxy runtime could not be inspected (docker exec failed); token store left unchanged";
   }
   return "source verified; proxy not running";
 }
@@ -2797,7 +2869,7 @@ function adminProjectInfo(): ProjectInfo {
       ...base.paths,
       ...projectControlPaths(adminStateDir),
       agentEnvPath: adminState.agentEnvPath,
-      claudeConfigPath: childEnv().RUNFREE_CLAUDE_JSON ?? path.join(adminStateDir, "claude.json"),
+      claudeConfigPath: childEnv().RUNFREE_CLAUDE_JSON ?? claudeJsonPath(adminStateDir),
       claudeMcpConfigPath: childEnv().RUNFREE_CLAUDE_MCP_CONFIG_HOST_PATH
         ?? path.join(mountsDir, "claude-mcp.json"),
       claudeDir: childEnv().RUNFREE_CLAUDE_DIR ?? path.join(adminStateDir, "claude"),
@@ -3152,7 +3224,7 @@ function assertDockerClientNotSignaled(result: CaptureResult, write?: Readonly<{
   if (write && (result.timedOut || result.signal)) throw new ProxyTokenWriteOutcomeUnknown(write.tokenName, result.timedOut ? "its time bound" : result.signal as string);
 }
 
-function writeProxyRuntimeToken(proxyId: string, name: string, value: string): void {
+export function writeProxyRuntimeToken(proxyId: string, name: string, value: string): void {
   assertTokenFilename(name);
   const command = proxyTokenWriteScript(`${CONTAINER_SECRET_DIR}/${name}`, Buffer.byteLength(value, "utf8"));
   // The token reaches the process only through `input` (stdin), never argv
@@ -3191,10 +3263,10 @@ function tokenConfigNamesForCleanup(): string[] {
   }
 }
 
-function cleanupProxyRuntimeTokens(proxyId: string, tokenNames: Iterable<string>): boolean {
+function cleanupProxyRuntimeTokens(target: CredentialRuntimeTarget, tokenNames: Iterable<string>): boolean {
   let changed = false;
   for (const tokenName of Array.from(new Set(tokenNames)).sort((left, right) => left.localeCompare(right))) {
-    removeProxyRuntimeToken(proxyId, tokenName);
+    runtimeBackend().removeToken(target, tokenName);
     changed = true;
   }
   return changed;
@@ -3453,6 +3525,11 @@ export function withTokenStoreLock<T>(action: () => T, options: { wait?: boolean
 // the fence that precedes every effect and every persistence: those two
 // incarnation readings bracket it.
 function listProxyRuntimeTokensUnderLock(proxyId: string): Set<string> | undefined {
+  if (runtimeBackendName() === "vm") {
+    // The names projectd pushed into this boot; another boot is no evidence.
+    const observed = observeVmProxy(adminVmCredentialDeps());
+    return observed.kind === "ready" && observed.bootId === proxyId ? new Set(observed.tokens) : undefined;
+  }
   const read = readProxyObservationSections({
     proxyId,
     sections: ["held-token-names"],
@@ -3698,7 +3775,7 @@ export type WatchCredentialReads = Readonly<{
  * listing and reports anything else as unprepared). No source is read for a
  * runtime that needs validation or cannot be observed.
  */
-export function planWatchCredentialReads(input: Readonly<{
+export async function planWatchCredentialReads(input: Readonly<{
   ledger: TokenResolutionLedger;
   mode?: TokenSyncMode;
   only?: ReadonlySet<string>;
@@ -3706,7 +3783,9 @@ export function planWatchCredentialReads(input: Readonly<{
   quiet?: boolean;
   verbose?: boolean;
   sourceSecretCache?: SourceSecretCache;
-}>): WatchCredentialReads {
+  /** The watch's lifetime: a wait for a busy control lock ends with it. */
+  lifetime?: CredentialLifetime;
+}>): Promise<WatchCredentialReads> {
   let observedRuntime: ProxyRuntime | undefined;
   let runtimeState: ProxyRuntimeState;
   let storeGeneration: string | undefined;
@@ -3785,7 +3864,10 @@ export function planWatchCredentialReads(input: Readonly<{
   if (reads.length > 0 && currentAdminState().policyAccess === "effective-read-only") {
     // The same precheck the locked pass repeats: no source is read for a
     // selection the proxy has not converged on.
-    const effective = assertEffectiveControlConvergedBeforeCredentialResolution({ onBusy: "die", phase: "preparation" });
+    const effective = await withLaunchControlLockWait(() => {
+      input.lifetime?.assertActive();
+      return assertEffectiveControlConvergedBeforeCredentialResolution({ onBusy: "die", phase: "preparation" });
+    });
     effective?.lock.release();
     observedRuntime ??= effective?.runtime;
   }
@@ -4133,6 +4215,33 @@ function assertPreparedOnlyCovers(dueTokenNames: readonly string[]): void {
   }
 }
 
+/**
+ * Runs `attempt` (a one-shot source-truth sync, or one step of a watcher
+ * pass) again while another operation holds the control lock, when this
+ * admin call asked to wait (`AdminState.controlLockWait`). The wait is
+ * `waitWhileControlLockBusy`: an async sleep, so the host's signal handlers
+ * still run and Ctrl-C or SIGTERM ends the launch at once, on a monotonic
+ * clock, bounded by the launch lock window. A busy attempt fails before it
+ * reads a source or writes anything. Past the bound it refuses as an
+ * unwaited sync does.
+ */
+export async function withLaunchControlLockWait<T>(attempt: () => T | Promise<T>): Promise<T> {
+  if (currentAdminState().controlLockWait !== true) return attempt();
+  const project = currentAdminState().runtimeContext?.project ?? adminProjectInfo();
+  const windowMs = fakeDockerMsOverride(childEnv().RUNFREE_TEST_CONTROL_LOCK_WAIT_MS);
+  try {
+    return await waitWhileControlLockBusy(project, attempt, {
+      now: () => performance.now(),
+      ...(windowMs === undefined ? {} : { windowMs }),
+    });
+  } catch (error) {
+    if (error instanceof ControlLockBusyError) die(CONTROL_LOCK_BUSY_REFUSAL);
+    throw error;
+  }
+}
+
+const CONTROL_LOCK_BUSY_REFUSAL = "credential resolution cannot start while another control operation is in progress";
+
 function assertEffectiveControlConvergedBeforeCredentialResolution(
   options: Readonly<{ onBusy: "die" | "defer"; phase: CredentialObservationPhase }>,
 ): EffectiveCredentialSnapshot | undefined {
@@ -4147,32 +4256,48 @@ function assertEffectiveControlConvergedBeforeCredentialResolution(
     },
   };
   const lock = tryAcquireControlLock(project, childEnv());
+  if (!lock && options.onBusy === "defer") {
+    throw new TokenSyncDeferredError("another control operation holds the control lock");
+  }
   if (!lock) {
-    if (options.onBusy === "defer") {
-      throw new TokenSyncDeferredError("another control operation holds the control lock");
-    }
-    die("credential resolution cannot start while another control operation is in progress");
+    // A sync that asked to wait is retried by `withLaunchControlLockWait`.
+    if (currentAdminState().controlLockWait === true) throw new ControlLockBusyError(controlLockPath(project));
+    die(CONTROL_LOCK_BUSY_REFUSAL);
   }
   try {
     const active = readActiveControlSelection(project);
     const converged = readConvergedPolicyReceipt(project);
-    if (!active || !converged || converged.controlGeneration !== active.controlGeneration) {
+    // The VM backend writes no Docker convergence receipt (it names a
+    // firewall); its consumer acknowledgement is checked below.
+    const vm = runtimeBackendName() === "vm";
+    if (!active || (!vm && (!converged || converged.controlGeneration !== active.controlGeneration))) {
       throw new CredentialSyncNotConvergedError("credential resolution requires a selected effective policy generation with complete convergence");
     }
     // The consumers' acknowledgements are read in the same root exec as the
     // validation marker, bound to the incarnation the runtime state names.
     const observed = observeProxyRuntime(options.phase, ["firewall-status", "request-proxy-status"]);
     const runtime = observed.runtime;
+    // A sync under the held lifecycle lock bounds every Docker call by what
+    // is left of its allowance. An observation cut there proves nothing, so
+    // a deferring sync defers before any effect and the unlocked source-truth
+    // sync observes the proxy again (as the pre-write re-observation does).
+    if (observed.timedOut && options.onBusy === "defer") {
+      throw new TokenSyncDeferredError("the proxy could not be observed within its time bound before credential resolution");
+    }
     if (runtime.state !== "ready" || !runtime.id) {
       throw new CredentialSyncNotConvergedError(`credential resolution requires a validated running proxy; runtime is ${runtime.state}${runtime.validationMessage ? ` (${runtime.validationMessage})` : ""}`);
     }
     const requestProxy = observed.observation?.requestProxyStatus;
     const firewall = observed.observation?.firewallStatus;
+    // VM (plan WP6.3 decisions): the request proxy's confirmation of the
+    // selected generation suffices; projectd applies the dialer allowlist
+    // before it pushes a generation, and a restarted dialer replays it
+    // before it serves (proxy-net.ts).
     const requestProxyMatches = requestProxy?.controlGeneration === active.controlGeneration
-      && requestProxy.policyGeneration === converged.policyGeneration;
-    const firewallMatches = firewall?.controlGeneration === active.controlGeneration
-      && firewall.policyGeneration === converged.policyGeneration
-      && firewall.rulesetVerified === true;
+      && (vm || requestProxy.policyGeneration === converged?.policyGeneration);
+    const firewallMatches = vm || (firewall?.controlGeneration === active.controlGeneration
+      && firewall.policyGeneration === converged?.policyGeneration
+      && firewall.rulesetVerified === true);
     if (!requestProxyMatches || !firewallMatches) {
       throw new CredentialSyncNotConvergedError("credential resolution requires request-proxy and firewall acknowledgement of the selected effective policy generation");
     }
@@ -4212,7 +4337,19 @@ function syncTokensUnderLock(
     if (effective && readActiveControlSelection(effective.project)?.controlGeneration !== effective.controlGeneration) {
       throw new EffectiveControlSelectionChanged("selected effective controls changed during credential sync");
     }
-    if (exactRuntime?.state === "ready") {
+    if (exactRuntime?.state === "ready" && runtimeBackendName() === "vm") {
+      // VM: no Docker rebind or control-plane receipts exist on this backend.
+      // The same boot and the same confirmed generation, or nothing is written
+      // (projectd and the proxy VM check the binding again, CRED-3).
+      const { runtime: observed, timedOut } = observeExactProxyRuntime(exactRuntime);
+      if (deferring && timedOut) {
+        throw new TokenSyncDeferredError("the exact proxy could not be re-observed within its time bound before a credential write");
+      }
+      if (observed.state !== "ready" || observed.storeGeneration !== exactRuntime.storeGeneration
+        || observed.controlGeneration !== exactRuntime.controlGeneration) {
+        throw new EffectiveControlSelectionChanged("exact proxy or token store changed during credential resolution; retry sync against fresh runtime evidence");
+      }
+    } else if (exactRuntime?.state === "ready") {
       const rebind = readControlPlaneRebindTransaction(stateDir(), rebindProject);
       if ((rebind ? serializeControlPlaneRebindTransaction(rebind) : undefined) !== rebindReceipt
         || rebind && (CONTROL_PLANE_REBIND_PHASES.indexOf(rebind.phase) < CONTROL_PLANE_REBIND_PHASES.indexOf("control-selected")
@@ -4221,7 +4358,15 @@ function syncTokensUnderLock(
             || Date.now() < Date.parse(rebind.recovery.allowance.lastObservedAt)))) {
         throw new EffectiveControlSelectionChanged("proxy replacement receipt or recovery allowance changed before credential write; resume runtime recover");
       }
-      const observed = observeExactProxyRuntime(exactRuntime);
+      const { runtime: observed, timedOut } = observeExactProxyRuntime(exactRuntime);
+      // A sync under the held lifecycle lock bounds every Docker call by what
+      // is left of its allowance; a re-observation cut there proves no
+      // change, so it defers before the effect, and the unlocked source-truth
+      // sync re-observes the proxy. A store that did change, a restart, or a
+      // proxy that is gone is refused below.
+      if (deferring && timedOut) {
+        throw new TokenSyncDeferredError("the exact proxy could not be re-observed within its time bound before a credential write");
+      }
       if (observed.state !== "ready" || observed.storeGeneration !== exactRuntime.storeGeneration
         || (readEffectiveControlPlaneV2(stateDir())?.selection.proxyContainerId ?? exactRuntime.id) !== exactRuntime.id) {
         throw new EffectiveControlSelectionChanged("exact proxy or token store changed during credential resolution; retry sync against fresh runtime evidence");
@@ -4357,7 +4502,7 @@ function syncTokensUnderLock(
     const message = runtimeStateMessage(runtime.state, runtime.validationMessage);
     assertActive();
     if (runtime.id) {
-      changed = cleanupProxyRuntimeTokens(runtime.id, [
+      changed = cleanupProxyRuntimeTokens(credentialRuntimeTarget(runtime.id, runtime), [
         ...Object.keys(policy.tokens),
         ...tokenConfigNamesForCleanup(),
       ]) || changed;
@@ -4388,7 +4533,7 @@ function syncTokensUnderLock(
       assertActive();
       if (runtime.id) {
         try {
-          removeProxyRuntimeToken(runtime.id, tokenName);
+          runtimeBackend().removeToken(credentialRuntimeTarget(runtime.id, runtime), tokenName);
           changed = true;
           heldTokens?.delete(tokenName);
         } catch (removalError) {
@@ -4495,7 +4640,7 @@ function syncTokensUnderLock(
       // Intentional local state change (source removed): immediate delete and
       // receipt retraction, never receipt-gated.
       if (runtime.id) {
-        removeProxyRuntimeToken(runtime.id, tokenName);
+        runtimeBackend().removeToken(credentialRuntimeTarget(runtime.id, runtime), tokenName);
         changed = true;
         heldTokens?.delete(tokenName);
       }
@@ -4594,7 +4739,7 @@ function syncTokensUnderLock(
       if (runtime.id) {
         adminVerbose(options, `${tokenName}: writing token value to proxy-only tmpfs`);
         try {
-          writeProxyRuntimeToken(runtime.id, tokenName, value);
+          runtimeBackend().setToken(credentialRuntimeTarget(runtime.id, runtime), tokenName, value);
         } catch (error) {
           // A write whose client failed after the watch stopped has an
           // unknown outcome: never compensated, never recorded.
@@ -4718,7 +4863,7 @@ function syncTokensUnderLock(
       fence();
       if (runtime.id) {
         try {
-          removeProxyRuntimeToken(runtime.id, tokenName);
+          runtimeBackend().removeToken(credentialRuntimeTarget(runtime.id, runtime), tokenName);
           changed = true;
           heldTokens?.delete(tokenName);
         } catch (removalError) {
@@ -4745,7 +4890,7 @@ function syncTokensUnderLock(
     if (runtime.id) {
       assertActive();
       try {
-        removeProxyRuntimeToken(runtime.id, tokenName);
+        runtimeBackend().removeToken(credentialRuntimeTarget(runtime.id, runtime), tokenName);
         changed = true;
         heldTokens?.delete(tokenName);
       } catch (error) {
@@ -5587,11 +5732,50 @@ async function restartProxyAndSync(project: string, proxyId: string, policy: Loa
   } finally { clearPreparedRuntimeTokenSources(hostProject); }
 }
 
+/** The runtime context of this admin state: the supplied one, or one built from the admin project (as the restart path does). */
+function adminRuntimeContext(): RuntimeContext {
+  const supplied = currentAdminState().runtimeContext;
+  if (supplied) return supplied;
+  const project = adminProjectInfo();
+  // The package runtime, as the credential validation target uses: never a
+  // leftover runtime tree under the state dir.
+  return { projectRoot: projectRoot(), project, runtimeRoot: currentAdminState().packageRoot, env: childEnv() };
+}
+
+/**
+ * convergeProxyPolicy on the VM backend: projectd `setPolicy` (it replies
+ * once the request proxy reports the generation, so it is the ack), then the
+ * same receipt-gated token sync. No daemon → the "not running" tail, which is
+ * then true; another build or an unapproved policy → saved, reported.
+ */
+async function convergeVmProxyPolicy(policy: LoadedNetworkPolicy, options: ProxyReloadOptions): Promise<void> {
+  const { nodeRuntimeIO } = await import("../runtime.ts");
+  const activation = await runtimeBackend().setPolicy(adminRuntimeContext(), nodeRuntimeIO);
+  if (activation.kind === "selected") {
+    await syncTokensWithoutRunningProxy("proxy VM not running; policy and tokens will apply on next runfree", options);
+    return;
+  }
+  if (activation.kind !== "converged") {
+    // Saved, not applied: a failure, as `runfree policy use-approved` reports it.
+    die(`effective policy: saved, not applied: ${activation.reason}`);
+  }
+  const { ok, sync } = await runQuietTokenSync("convergence", options);
+  if (!ok) return;
+  printProxyReloadSummary("proxy policy converged (no restart)", policy, sync);
+}
+
 // Explicit recovery / big-hammer tool (`runfree runtime reload-policy`): container
 // restart plus full source-truth token re-sync. Also required when the proxy
 // container is stopped or for changes a running proxy cannot pick up (CA
 // material, compose topology). Policy mutations use convergeProxyPolicy.
 export async function reloadProxy(options: ProxyReloadOptions = {}): Promise<void> {
+  // The VM backend has no proxy container: `reload-policy` is its own
+  // setPolicy or proxy VM restart (spec §14), never a Docker probe that
+  // would report a running proxy VM as "proxy not running".
+  if (runtimeBackendName() === "vm") {
+    await runtimeBackend().restart({ force: options.force === true }, adminRuntimeContext);
+    return;
+  }
   const policy = loadPolicy();
 
   if (!dockerAvailable()) {
@@ -5668,6 +5852,10 @@ export async function convergeProxyPolicy(options: ProxyReloadOptions = {}): Pro
   // Re-load the policy file just written through the shared policyGeneration
   // path so CLI and proxy hash identical normalized bytes.
   const policy = loadPolicy();
+  if (runtimeBackendName() === "vm") {
+    await convergeVmProxyPolicy(policy, options);
+    return;
+  }
 
   if (!dockerAvailable()) {
     await syncTokensWithoutRunningProxy("proxy not inspected: docker unavailable; policy and tokens will apply on next runfree", options);

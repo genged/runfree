@@ -56,7 +56,7 @@ describe("installable runfree CLI: typescript runtime", () => {
     expect(fs.existsSync(path.join(tmpBase, "xdg-data/runfree/current/runtime/proxy/contracts/network-policy.js"))).toBe(true);
     expect(fs.existsSync(path.join(tmpBase, "xdg-data/runfree/current/runtime/runtime-inputs.lock.json"))).toBe(true);
     expect(fs.existsSync(path.join(tmpBase, "xdg-data/runfree/current/runtime/agent/agent-tools/package-lock.json"))).toBe(true);
-    expect(fs.existsSync(path.join(tmpBase, "xdg-data/runfree/current/runtime/proxy/package-lock.json"))).toBe(true);
+    expect(fs.existsSync(path.join(tmpBase, "xdg-data/runfree/current/runtime/proxy/bun.lock"))).toBe(true);
     const agentDockerfile = fs.readFileSync(path.join(tmpBase, "xdg-data/runfree/current/runtime/agent/Dockerfile"), "utf8");
     expect(agentDockerfile).toContain("ARG RUNFREE_UV_IMAGE");
     expect(agentDockerfile).not.toContain("ghcr.io/astral-sh/uv:latest");
@@ -164,13 +164,13 @@ describe("installable runfree CLI: typescript runtime", () => {
       `^${stateDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/runtime/materializations/sha256-[a-f0-9]{64}/agent/compose\\.yaml$`,
     ));
     expect(dryRun.env.RUNFREE_CLAUDE_DIR).toBe(path.join(stateDir, "claude"));
-    expect(dryRun.env.RUNFREE_CLAUDE_JSON).toBe(path.join(stateDir, "claude.json"));
+    expect(dryRun.env.RUNFREE_CLAUDE_JSON).toBe(path.join(stateDir, "claude-json", "claude.json"));
     expect(dryRun.env.RUNFREE_CODEX_HOME).toBe(path.join(stateDir, "codex"));
     expect(dryRun.env.RUNFREE_PROJECT_NAME).toBe("project");
     expect(dryRun.env.RUNFREE_PROJECT_CONTAINER_ROOT).toBe("/workspaces/project");
     expect(dryRun.env.RUNFREE_PROJECT_COMPAT_ROOT).toBe("/workspace");
     expect(dryRun.env.RUNFREE_AGENT_STATE_CLAUDE_CONFIG_DIR).toBe(path.join(stateDir, "claude"));
-    expect(dryRun.env.RUNFREE_AGENT_STATE_CLAUDE_CONFIG_JSON).toBe(path.join(stateDir, "claude.json"));
+    expect(dryRun.env.RUNFREE_AGENT_STATE_CLAUDE_CONFIG_JSON).toBe(path.join(stateDir, "claude-json", "claude.json"));
     expect(dryRun.env.RUNFREE_AGENT_STATE_CODEX_HOME).toBe(path.join(stateDir, "codex"));
     expect(dryRun.env.RUNFREE_AGENT_STATE_PI_AGENT_DIR).toBe(path.join(stateDir, "pi"));
     expect(dryRun.env.RUNFREE_GIT_CONFIG).toBe(path.join(stateDir, "gitconfig"));

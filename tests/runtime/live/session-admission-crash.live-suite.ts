@@ -1333,7 +1333,9 @@ if (part === 1) describe(`a crashed session with no record falls back from the w
     try {
       const stopped = runfreeTimed(fixture, ["stop"]);
       expect(stopped.status, describeOutput(stopped.output, 4000)).toBe(0);
-      peers = await startHeldPeers(fixture, 1, { RUNFREE_TIMINGS: "1" });
+      // Not settled: the kill lands wherever the cold launch's start is,
+      // the lock-held path included.
+      peers = await startHeldPeers(fixture, 1, { RUNFREE_TIMINGS: "1" }, { settle: false });
       const [victim] = peers as [HeldPeer];
       if (victim.run.pid === undefined) throw new Error("the cold launch's owner has no pid");
       victim.run.cancel();

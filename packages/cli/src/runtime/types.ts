@@ -76,7 +76,18 @@ export type RuntimeAdminIntent =
    * D4): it resolves no source and returns `TOKEN_SYNC_DEFERRED_STATUS` when
    * it would have to. Absent means today's source-truth sync.
    */
-  | { kind: "token-sync"; verbose: boolean; mode?: "startup-convergence" }
+  | {
+    kind: "token-sync";
+    verbose: boolean;
+    mode?: "startup-convergence";
+    /**
+     * A source-truth sync for a session launch or `runfree up` (`mode`
+     * absent): a control lock another operation holds is waited out within
+     * the launch lock window instead of refused at once. Every other caller
+     * fails fast.
+     */
+    controlLockWait?: true;
+  }
   /**
    * `prepared-source-truth` is a cold launch's source-truth sync while startup
    * holds the lifecycle lock it hands to admission: it publishes only the

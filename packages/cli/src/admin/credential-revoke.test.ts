@@ -21,15 +21,30 @@ vi.mock("./admin-core.ts", async (importOriginal) => {
   return {
     ...actual,
     proxyRuntime: vi.fn(() => proxy.runtime),
-    removeProxyRuntimeToken: vi.fn((id: string, name: string) => {
-      proxy.removed.push([id, name]);
+  };
+});
+
+// The proxy side of a removal, at the runtime backend seam the revocation
+// calls (the Docker backend's `removeToken` is `removeProxyRuntimeToken`).
+vi.mock("../runtime/backend.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../runtime/backend.ts")>();
+  return {
+    ...actual,
+    runtimeBackend: () => ({
+      ...actual.runtimeBackend(),
+      removeToken: (runtime: { id: string }, name: string) => {
+        proxy.removed.push([runtime.id, name]);
+      },
     }),
   };
 });
 
+// credential-policy first: the real admin-core reaches it again through the
+// runtime backend modules while its mock is being built, and a module first
+// evaluated there would bind to the unmocked admin-core.
+const { revokeDesiredCredentialState } = await import("./credential-policy.ts");
 const { createAdminState } = await import("./context.ts");
 const { runAdminAction } = await import("./admin-core.ts");
-const { revokeDesiredCredentialState } = await import("./credential-policy.ts");
 
 const PROJECT_ID = "revoke-test";
 let root: string;

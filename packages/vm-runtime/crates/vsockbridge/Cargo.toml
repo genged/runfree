@@ -1,0 +1,11 @@
+[package]
+name = "vsockbridge"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Runfree guest bridge: the guest side of the virtio-serial stream mux, exec, ingress, sessions and control."
+
+[dependencies]
+# rust-lang/libc: raw system call numbers and types only.
+libc = "=0.2.191"

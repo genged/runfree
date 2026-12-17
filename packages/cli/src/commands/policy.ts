@@ -15,7 +15,7 @@ import {
   requireUsableApprovalSelection,
 } from "../control/workflow.ts";
 import { desiredPolicyReviewLines } from "../control/review-render.ts";
-import { activateApprovedControlsAfterMutation } from "../control/activation.ts";
+import { runtimeBackend } from "../runtime/backend.ts";
 import { CliError } from "../errors.ts";
 import { formatTerminalTable } from "../terminal-table.ts";
 import type { AdmittedHostServiceOwners } from "../control/host-service-approval-admission.ts";
@@ -276,7 +276,7 @@ export const policyCommand: CommandModule = {
           (cmd) => cmd,
           handler(async () => {
             const runtimeContext = approvedControlRuntimeContext(context);
-            const activation = await activateApprovedControlsAfterMutation(runtimeContext, nodeRuntimeIO, {
+            const activation = await runtimeBackend().setPolicy(runtimeContext, nodeRuntimeIO, {
               recoverInvalidActive: true,
             });
             if (activation.kind === "deferred" || activation.kind === "waiting") {

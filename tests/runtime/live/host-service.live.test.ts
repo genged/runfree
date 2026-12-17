@@ -28,6 +28,12 @@
 //
 //   1. reachable: an in-session client on 127.0.0.1:P gets its nonce back, and
 //      the host log shows that nonce arriving on P.
+//   1b. tail: six concurrent 32 MiB downloads from the approved port, after
+//      each of which the host closes at once, reach in-session curls reading
+//      at 4, 2 and unlimited MiB/s with their exact size and SHA-256. Each
+//      hop (the session's relay, the proxy's splice, on Engine the host
+//      relay) sees its upstream close with bytes still owed to its client,
+//      so one that drops them fails here, on the shipped binaries.
 //   2. unapproved pairs (wrong port, wrong name, the suffix on 443) get a raw
 //      403 from the proxy and the host sees no connection at all.
 //   2b. loopback MCP grants no reach (T1, S5): a project `.mcp.json` entry
@@ -160,6 +166,7 @@ import { DEFAULT_EFFECTIVE_PROXY_ROOT } from "../../../packages/runtime-contract
 import { refusedHostServicePortReason } from "../../../packages/runtime-contracts/src/host-services.ts";
 import { isIpLiteralHostname, type PolicyJson } from "../../../packages/runtime-contracts/src/network-policy.ts";
 import { parseGenerationStatusLine, requestProxyStatusPath } from "../../../packages/runtime-contracts/src/proxy-status.ts";
+import { concurrentDownloadProbe, concurrentDownloadResults, HOST_DOWNLOAD_SNIPPET, wholeConcurrentDownloads } from "../../support/host-download.ts";
 import { cliCommand } from "../../support/prebuilt-entry.ts";
 import {
   composeProjectName,
@@ -316,7 +323,9 @@ async function pollUntil(predicate: () => boolean, options: { timeoutMs: number;
 // The host echo server (a child process; see the header).
 // ---------------------------------------------------------------------------
 
-const ECHO_SERVER_PROGRAM = `
+// A connection whose first bytes are `GET /rf-download/<n>` gets the
+// tail-check download instead of an echo (tests/support/host-download.ts).
+const ECHO_SERVER_PROGRAM = `${HOST_DOWNLOAD_SNIPPET}
 const net = require("node:net");
 const fs = require("node:fs");
 const log = process.argv[1];
@@ -325,8 +334,20 @@ const record = (event) => fs.appendFileSync(log, JSON.stringify(event) + "\\n");
 const serve = (label) => new Promise((resolve, reject) => {
   const server = net.createServer((socket) => {
     const id = ++next;
+    let downloading = false;
     record({ event: "open", label, id });
-    socket.on("data", (chunk) => { record({ event: "data", label, id, text: chunk.toString("utf8") }); socket.write(chunk); });
+    socket.on("data", (chunk) => {
+      const text = chunk.toString("utf8");
+      record({ event: "data", label, id, text });
+      if (downloading) return;
+      const download = /^GET \\/rf-download\\/(\\d+) /.exec(text);
+      if (download) {
+        downloading = true;
+        serveDownload(socket, Number(download[1]));
+        return;
+      }
+      socket.write(chunk);
+    });
     socket.on("error", (error) => record({ event: "error", label, id, code: error.code || String(error) }));
     socket.on("close", () => record({ event: "close", label, id }));
   });
@@ -1198,6 +1219,17 @@ describe("approved host services", () => {
     const env = JSON.parse(dockerOrThrow("session env", ["inspect", "-f", "{{json .Config.Env}}", session.containerId])) as string[];
     expect(env, "the session template did not render the host-owned service list").toContain(`RUNFREE_HOST_SERVICES=${SERVICE_NAME}:${port}`);
     await assertEchoThroughRelay(session.containerId, "reachable");
+  }, TEST_TIMEOUT_MS);
+
+  test("downloads from an approved host service that closes right after sending reach slow readers whole (exact size and digest)", () => {
+    // Six at once, read at 4, 2 and unlimited MiB/s: the host's side closes
+    // while body bytes are still queued in the relays and the proxy, so each
+    // one sees a clean upstream close with bytes still owed to its client. A
+    // hop that destroys instead of draining delivers a short or reset body.
+    const total = 32 * 1024 * 1024 + 13;
+    const sessionId = sessions[0].session.containerId;
+    const result = docker(["exec", sessionId, "env", ...PROXY_ENV_UNSET, "sh", "-c", concurrentDownloadProbe(port, total)]);
+    expect(concurrentDownloadResults(result.stdout), describeOutput(result.output)).toEqual(wholeConcurrentDownloads(total));
   }, TEST_TIMEOUT_MS);
 
   test("unapproved pairs are refused at the proxy with a raw 403 and no dial", () => {

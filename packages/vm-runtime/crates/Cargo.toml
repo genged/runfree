@@ -1,0 +1,16 @@
+# Rust crates of the VM runtime. Rust only where Node cannot make the system
+# calls (D15). One workspace, one Cargo.lock with checksums, so every crate's
+# dependencies are pinned together; `make test-vm-crates` runs fmt, clippy and
+# tests with `--locked`.
+[workspace]
+resolver = "2"
+members = ["rfconfine", "vsockbridge"]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.80"
+publish = false
+
+[profile.release]
+strip = true
+panic = "abort"

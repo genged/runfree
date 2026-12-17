@@ -24,6 +24,8 @@ const RELAY_SOURCE = path.join(AGENT_PACKAGE, "dist", "host-service-relay.cjs");
 
 type RelayModule = Readonly<{
   PROXY_PORT: number;
+  PROXY_PORT_ENV: string;
+  parseProxyPort: (value: string | undefined) => number | undefined;
   RELAY_LOG_PATH: string;
   DEFAULT_HANDSHAKE_TIMEOUT_MS: number;
   parseRelayServices: (value: string) => Array<{ name: string; port: number }>;
@@ -210,6 +212,59 @@ test("relays through the proxy port the session environment routes the agent's o
   expect(relayModule.PROXY_PORT).toBe(Number(match?.[1]));
 });
 
+describe("proxy port env (VM runtime spec VM-AG-9)", () => {
+  test("is read from RUNFREE_HOST_SERVICE_RELAY_PROXY_PORT; unset or empty keeps the Docker port 8080", () => {
+    expect(relayModule.PROXY_PORT_ENV).toBe("RUNFREE_HOST_SERVICE_RELAY_PROXY_PORT");
+    expect(relayModule.parseProxyPort(undefined)).toBe(8080);
+    expect(relayModule.parseProxyPort("")).toBe(8080);
+    expect(relayModule.parseProxyPort("61080")).toBe(61080);
+    expect(relayModule.parseProxyPort("65535")).toBe(65535);
+  });
+
+  test.each(["0", "65536", "08080", "8080 ", "-1", "1e3", "0x50", "runfree-placeholder"])("refuses %j", (value) => {
+    expect(relayModule.parseProxyPort(value)).toBeUndefined();
+  });
+
+  test("the running relay dials the port the env names", async () => {
+    const proxy = await fakeProxy(200);
+    const port = await unusedPort();
+    const child = childProcess.spawn("node", [RELAY_SOURCE], {
+      env: {
+        PATH: process.env.PATH ?? "",
+        PROXY_IP: "127.0.0.1",
+        RUNFREE_HOST_SERVICES: `svc:${port}`,
+        RUNFREE_HOST_SERVICE_RELAY_PROXY_PORT: String(proxy.port),
+      },
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    try {
+      expect(await waitFor(port, true, 15_000), "the relay never started listening").toBe(true);
+      const socket = await connectOnce(port);
+      socket.write("ping");
+      const echoed = await new Promise<string>((resolve) => socket.once("data", (chunk: Buffer) => resolve(chunk.toString("utf8"))));
+      socket.destroy();
+      expect(echoed).toBe("ping");
+      // The readiness poll above opened a connection of its own, so every request is this head.
+      expect(proxy.requests.length).toBeGreaterThan(0);
+      expect(new Set(proxy.requests)).toEqual(new Set([`CONNECT svc.runfree.internal:${port} HTTP/1.1\r\nHost: svc.runfree.internal:${port}\r\n\r\n`]));
+    } finally {
+      child.kill("SIGKILL");
+    }
+  });
+
+  test("a bad port env exits 0 with a warning and binds nothing", async () => {
+    const port = await unusedPort();
+    const result = childProcess.spawnSync("node", [RELAY_SOURCE], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH ?? "", PROXY_IP: "127.0.0.1", RUNFREE_HOST_SERVICES: `svc:${port}`, RUNFREE_HOST_SERVICE_RELAY_PROXY_PORT: "nope" },
+      timeout: 5_000,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain("RUNFREE_HOST_SERVICE_RELAY_PROXY_PORT must be a TCP port");
+    expect(await isListening(port)).toBe(false);
+  });
+});
+
 test("defaults the handshake deadline somewhat above the proxy's own host-service dial timeout (5000 ms)", () => {
   expect(relayModule.DEFAULT_HANDSHAKE_TIMEOUT_MS).toBe(10_000);
 });
@@ -262,6 +317,123 @@ describe("startRelay", () => {
     },
   );
 
+  test("a proxy that sends N bytes and closes delivers exactly N bytes to a client that has fallen behind", async () => {
+    const total = 4096 + 9;
+    const proxySockets = new Set<net.Socket>();
+    let proxyClosed!: Promise<void>;
+    const proxyServer = net.createServer((socket) => {
+      proxySockets.add(socket);
+      socket.on("error", () => {});
+      proxyClosed = new Promise((resolve) => socket.once("close", () => resolve()));
+      socket.once("data", () => {
+        socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        socket.end(Buffer.alloc(total, 3));
+      });
+    });
+    await new Promise<void>((resolve) => proxyServer.listen(0, "127.0.0.1", resolve));
+    const port = await unusedPort();
+    // The client reads nothing yet, and the relay's socket to it already
+    // holds a few unsent bytes, so the proxy's bytes queue behind them.
+    const realCreateServer = net.createServer;
+    let filler = 0;
+    const spy = vi.spyOn(net, "createServer").mockImplementation(((...args: Parameters<typeof net.createServer>) => {
+      const server = realCreateServer(...args);
+      server.prependListener("connection", (socket: net.Socket) => {
+        const part = Buffer.alloc(1024, 120);
+        while (socket.writableLength === 0) {
+          socket.write(part);
+          filler += part.length;
+        }
+      });
+      return server;
+    }) as typeof net.createServer);
+    const relay = await relayModule.startRelay({
+      services: [{ name: "echo", port }],
+      proxyHost: "127.0.0.1",
+      proxyPort: (proxyServer.address() as net.AddressInfo).port,
+    });
+    spy.mockRestore();
+    try {
+      const client = net.connect({ host: "127.0.0.1", port });
+      client.on("error", () => {});
+      client.pause();
+      await new Promise((resolve) => client.once("connect", resolve));
+      await vi.waitFor(() => expect(proxyClosed).toBeDefined());
+      await proxyClosed;
+      let received = 0;
+      client.on("data", (chunk: Buffer) => {
+        received += chunk.length;
+      });
+      const closed = new Promise((resolve) => client.once("close", resolve));
+      client.resume();
+      await closed;
+      expect(received - filler, "bytes of the proxy's tunnel that reached the client").toBe(total);
+    } finally {
+      await relay.close();
+      for (const socket of proxySockets) socket.destroy();
+      await new Promise<void>((resolve) => proxyServer.close(() => resolve()));
+    }
+  });
+
+  test("a client still sending when the proxy closes gets the whole tail and a clean end, not a reset", async () => {
+    const total = 256 * 1024;
+    const proxySockets = new Set<net.Socket>();
+    let proxyClosed!: Promise<void>;
+    const proxyServer = net.createServer((socket) => {
+      proxySockets.add(socket);
+      socket.on("error", () => {});
+      proxyClosed = new Promise((resolve) => socket.once("close", () => resolve()));
+      socket.once("data", () => {
+        socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        socket.end(Buffer.alloc(total, 3));
+      });
+    });
+    await new Promise<void>((resolve) => proxyServer.listen(0, "127.0.0.1", resolve));
+    const port = await unusedPort();
+    const relay = await relayModule.startRelay({
+      services: [{ name: "echo", port }],
+      proxyHost: "127.0.0.1",
+      proxyPort: (proxyServer.address() as net.AddressInfo).port,
+    });
+    try {
+      const client = net.connect({ host: "127.0.0.1", port });
+      const errors: string[] = [];
+      client.on("error", (error: NodeJS.ErrnoException) => errors.push(error.code ?? "error"));
+      client.pause();
+      await new Promise((resolve) => client.once("connect", resolve));
+      client.write("x");
+      await vi.waitFor(() => expect(proxyClosed).toBeDefined());
+      await proxyClosed;
+      // The client keeps sending until it sees the relay's end, and reads
+      // the tail only later: a reset meanwhile would drop the unread tail.
+      const part = Buffer.alloc(16 * 1024, 9);
+      let sending = true;
+      client.once("end", () => {
+        sending = false;
+      });
+      const pump = (): void => {
+        if (!sending || client.destroyed) return;
+        client.write(part);
+        setTimeout(pump, 5);
+      };
+      pump();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      let received = 0;
+      client.on("data", (chunk: Buffer) => {
+        received += chunk.length;
+      });
+      const closed = new Promise((resolve) => client.once("close", resolve));
+      client.resume();
+      await closed;
+      expect(received, "bytes of the proxy's tunnel that reached the client").toBe(total);
+      expect(errors).toEqual([]);
+    } finally {
+      await relay.close();
+      for (const socket of proxySockets) socket.destroy();
+      await new Promise<void>((resolve) => proxyServer.close(() => resolve()));
+    }
+  });
+
   test("destroys both sockets after the handshake deadline when the proxy accepts but never answers", async () => {
     const stalledSockets = new Set<net.Socket>();
     const stallServer = net.createServer((socket) => {
@@ -279,15 +451,18 @@ describe("startRelay", () => {
       handshakeTimeoutMs: 200,
     });
     try {
+      // Started before the connect: the relay arms its deadline on accept, so
+      // the lower bound holds however late this test resumes.
+      const startedAt = Date.now();
       const client = await connectOnce(port);
       const received: Buffer[] = [];
       client.on("data", (chunk: Buffer) => received.push(chunk));
       const closed = new Promise<void>((resolve) => client.once("close", resolve));
-      const startedAt = Date.now();
       await closed;
       const elapsed = Date.now() - startedAt;
       expect(elapsed).toBeGreaterThanOrEqual(190);
-      expect(elapsed).toBeLessThan(2_000);
+      // A hang guard; the bug is a connection that is never torn down.
+      expect(elapsed).toBeLessThan(10_000);
       expect(Buffer.concat(received).length).toBe(0);
     } finally {
       await relay.close();
@@ -352,19 +527,20 @@ describe("terminal signals (as a real process)", () => {
       stdio: ["ignore", "ignore", "ignore"],
     });
     try {
-      expect(await waitFor(port, true, 2_000), "the relay never started listening").toBe(true);
+      expect(await waitFor(port, true, 15_000), "the relay never started listening").toBe(true);
 
-      for (const signal of ["SIGINT", "SIGQUIT", "SIGHUP"] as const) {
-        child.kill(signal);
-        // No handler-driven state change to poll for a no-op: give the signal
-        // a moment to have been delivered and (not) acted on, then confirm
-        // the port is still answered.
-        await new Promise((resolve) => setTimeout(resolve, 150));
-        expect(await isListening(port), `relay did not survive ${signal}`).toBe(true);
-      }
-
+      // No sleep between signals: the exit status names the signal that
+      // ended the relay. A terminal signal it failed to ignore would end it
+      // first, by default action, either at once or because pending signals
+      // are delivered lowest number first (SIGHUP, SIGINT, SIGQUIT < SIGTERM).
+      const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+        child.once("exit", (code, signal) => resolve({ code, signal })),
+      );
+      for (const signal of ["SIGINT", "SIGQUIT", "SIGHUP"] as const) child.kill(signal);
       child.kill("SIGTERM");
-      expect(await waitFor(port, false, 2_000), "relay did not exit on SIGTERM").toBe(true);
+      // SIGTERM keeps its default action.
+      expect(await exited, "the relay did not end on SIGTERM alone").toEqual({ code: null, signal: "SIGTERM" });
+      expect(await waitFor(port, false, 15_000), "relay did not exit on SIGTERM").toBe(true);
     } finally {
       child.kill("SIGKILL");
     }

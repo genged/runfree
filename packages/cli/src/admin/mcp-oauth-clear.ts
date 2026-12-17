@@ -11,10 +11,10 @@ import fs from "node:fs";
 
 import { validateOAuthMediationPolicy } from "@runfree/runtime-contracts/oauth-mediation-policy";
 import type { ParsedGenerationStatus } from "@runfree/runtime-contracts/proxy-status";
-import { discoverLiveProxyId, type ControlActivationResult } from "../control/activation.ts";
+import type { ControlActivationResult } from "../control/activation.ts";
 import { verifyEffectivePolicyGeneration } from "../control/effective.ts";
 import { parseStrictJson } from "../control/strict-json.ts";
-import { readProxyControlReceipts } from "../runtime/docker.ts";
+import { runtimeBackend } from "../runtime/backend.ts";
 import type { RuntimeContext, RuntimeIO } from "../runtime/types.ts";
 
 export type OAuthStateClearEvidence = {
@@ -72,8 +72,7 @@ export function gatherOAuthStateClearEvidence(
   }
   let requestProxy: ParsedGenerationStatus | undefined;
   try {
-    const proxyId = discoverLiveProxyId(context, io);
-    requestProxy = proxyId ? readProxyControlReceipts(context, io, proxyId)?.requestProxy : undefined;
+    requestProxy = runtimeBackend().proxyStatusFile(context, io, "request-proxy");
   } catch {
     requestProxy = undefined;
   }

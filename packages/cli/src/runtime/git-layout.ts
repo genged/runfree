@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { die } from "../errors.ts";
+import { assertOutsideRunfreeRoots } from "../paths.ts";
 import type { RuntimeComposeMount } from "./compose.ts";
 import { envOptions } from "./docker.ts";
 import type { RuntimeContext, RuntimeIO } from "./types.ts";
@@ -434,6 +435,16 @@ export function canonicalHostProjectRoot(projectRootInput: string): string {
     : path.resolve(projectRootInput);
 }
 
+/**
+ * The folders a Git layout shares with the agent (the canonical project root
+ * and, for a relative-linked worktree, the Git common dir) stay outside
+ * Runfree's own roots (paths.ts `assertOutsideRunfreeRoots`).
+ */
+export function assertGitLayoutOutsideRunfreeRoots(plan: RuntimeGitLayoutPlan, env: NodeJS.ProcessEnv = process.env): void {
+  assertOutsideRunfreeRoots("the project", plan.hostProjectRoot, env);
+  if (plan.kind === "relative-linked") assertOutsideRunfreeRoots("the Git common dir", plan.hostGitCommonDir, env);
+}
+
 export function gitLayoutPlanForShape(projectRootInput: string, shape: GitRepositoryShape): RuntimeGitLayoutPlan {
   const projectRoot = canonicalHostProjectRoot(projectRootInput);
   if (shape.kind !== "relative-linked") {
@@ -552,6 +563,7 @@ export function prepareGitRepositoryLayoutResult(
     die(formatGitRepositoryShapeError(shape, hostGit ?? probed));
   }
   const plan = gitLayoutPlanForShape(context.projectRoot, shape);
+  assertGitLayoutOutsideRunfreeRoots(plan, context.env);
   const serialized = serializeGitLayoutPlan(plan);
   const previous = readPersistedGitLayoutPlan(context);
   const changed = previous === undefined

@@ -401,7 +401,8 @@ describe("foreground session-container start", () => {
     drifted[0].Image = `sha256:${"f".repeat(64)}`;
     const scenarios = [
       { result: { status: 0, stdout: JSON.stringify(drifted), stderr: "" }, error: /image id differs/i },
-      { result: { status: 1, stdout: "", stderr: "daemon unavailable" }, error: /failed to inspect/i },
+      { result: { status: 1, stdout: "", stderr: "daemon unavailable" }, error: /failed to inspect the foreground session container \(exit 1: daemon unavailable\)/ },
+      { result: { status: 124, stdout: "", stderr: "", timedOut: true }, error: /did not reach Docker running state within 5000 ms \(0 inspection\(s\) saw it still created; the last inspection was cut off/ },
     ];
 
     for (const scenario of scenarios) {
@@ -446,7 +447,7 @@ describe("foreground session-container start", () => {
       pollMs: 1_000,
       nowMs: () => now,
       delay,
-    })).rejects.toThrow(/running state.*timeout/i);
+    })).rejects.toThrow(/did not reach Docker running state within 3 ms \(1 inspection\(s\) saw it still created; the window ended between inspections\)/);
     expect(capture).toHaveBeenCalledOnce();
     expect(capture).toHaveBeenCalledWith("docker", [
       "container",

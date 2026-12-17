@@ -64,6 +64,16 @@ describe("buildSessionDenialSummary", () => {
     expect(lines.join("\n")).not.toContain("runfree host add");
   });
 
+  test("a request body limit denial says to send a smaller body, not host add or a rule change", () => {
+    const logs = denialLine({ reason: "request-body-too-large", host: "uploads.example.com", method: "POST", path: "/upload" });
+    const lines = buildSessionDenialSummary(logs, { hosts: ["uploads.example.com"], tokens: {} });
+    const hostLine = lines.find((line) => line.includes("uploads.example.com"));
+    expect(hostLine).toContain("request body over the proxy's limit (413); send a smaller body");
+    expect(lines.join("\n")).not.toContain("runfree host add");
+    expect(lines.join("\n")).not.toContain("runfree host rules");
+    expect(lines.join("\n")).not.toContain("reload-policy");
+  });
+
   test("shape denials suggest the exact widening command instead of a redundant host add", () => {
     const ruledPolicy: PolicyJson = {
       hosts: ["api.github.com"],

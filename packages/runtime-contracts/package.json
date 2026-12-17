@@ -16,6 +16,10 @@
     "./session-file": "./src/session-file.ts",
     "./write-approvals": "./src/write-approvals.ts",
     "./proc-net-tcp": "./src/proc-net-tcp.ts",
-    "./primitives": "./src/primitives.ts"
+    "./primitives": "./src/primitives.ts",
+    "./vm-exec-frames": "./src/vm-exec-frames.ts",
+    "./vm-mux-frames": "./src/vm-mux-frames.ts",
+    "./projectd-api": "./src/projectd-api.ts",
+    "./vm-control": "./src/vm-control.ts"
   }
 }

@@ -68,6 +68,28 @@ describe("proxy entrypoint", () => {
       { RUNFREE_SESSION_IDENTITY_MODE: "source-ip-v1" },
       /RUNFREE_PROJECT_ID is required/,
     ],
+    [
+      // The VM upstream seam can never be turned on in the Docker runtime,
+      // even with an otherwise complete environment and the exact VM value.
+      "the proxy VM's upstream seam is set",
+      {
+        RUNFREE_SESSION_IDENTITY_MODE: "source-ip-v1",
+        RUNFREE_SESSION_ADMISSION_SOURCE: "files",
+        RUNFREE_PROJECT_ID: "0123456789ab",
+        RUNFREE_PROXY_UPSTREAM: "http://127.0.0.1:9201",
+      },
+      /RUNFREE_PROXY_UPSTREAM is for the proxy VM only/,
+    ],
+    [
+      "the upstream seam is set but empty",
+      {
+        RUNFREE_SESSION_IDENTITY_MODE: "source-ip-v1",
+        RUNFREE_SESSION_ADMISSION_SOURCE: "files",
+        RUNFREE_PROJECT_ID: "0123456789ab",
+        RUNFREE_PROXY_UPSTREAM: "",
+      },
+      /RUNFREE_PROXY_UPSTREAM is for the proxy VM only/,
+    ],
   ])("refuses startup with no state or firewall side effect when %s", async (_label, env, message) => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-entrypoint-refusal-"));
     const oauthDir = path.join(tmp, "oauth-state");
@@ -76,6 +98,8 @@ describe("proxy entrypoint", () => {
       "RUNFREE_SESSION_IDENTITY_MODE",
       "RUNFREE_SESSION_REGISTRY_DIR",
       "RUNFREE_PROJECT_ID",
+      "RUNFREE_SESSION_ADMISSION_SOURCE",
+      "RUNFREE_PROXY_UPSTREAM",
     ] as const;
     const saved = Object.fromEntries(savedKeys.map((key) => [key, process.env[key]]));
     try {
@@ -104,8 +128,8 @@ describe("proxy entrypoint", () => {
         "--ambient-caps=-all",
         "--bounding-set=-net_admin,-net_raw",
         "--no-new-privs",
-        "node",
-        "/app/proxy/server.js",
+        process.execPath,
+        "server",
       ],
       options: { shell: false },
     });

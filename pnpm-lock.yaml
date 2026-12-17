@@ -14,12 +14,18 @@ importers:
       '@clack/prompts':
         specifier: ^1.6.0
         version: 1.6.0
+      '@peculiar/x509':
+        specifier: 1.14.3
+        version: 1.14.3
       '@runfree/proxy':
         specifier: workspace:*
         version: link:packages/proxy
       '@runfree/runtime-contracts':
         specifier: workspace:*
         version: link:packages/runtime-contracts
+      reflect-metadata:
+        specifier: 0.2.2
+        version: 0.2.2
       smol-toml:
         specifier: ^1.9.1
         version: 1.9.1

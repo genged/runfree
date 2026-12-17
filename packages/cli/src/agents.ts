@@ -1,5 +1,6 @@
 import path from "node:path";
 
+import { CLAUDE_JSON_SUBPATH } from "./claude-json.ts";
 import { AGENT_HOME_TARGETS } from "./runtime/mount-target-policy.ts";
 
 export type AgentStateBootstrap =
@@ -89,7 +90,8 @@ const DESCRIPTORS: BuiltinAgentDescriptor[] = [
       },
       {
         id: "config-json",
-        hostSubdir: "claude.json",
+        // Alone in its own folder, so the VM can share the folder (claude-json.ts).
+        hostSubdir: CLAUDE_JSON_SUBPATH,
         containerPath: AGENT_HOME_TARGETS.claudeJson,
         kind: "file",
         mode: 0o600,
