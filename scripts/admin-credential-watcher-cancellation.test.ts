@@ -413,11 +413,29 @@ describe("credential watcher cancellation (F08)", () => {
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stderr = "";
+    let stdout = "";
+    let exit: string | undefined;
     child.stderr?.on("data", (chunk) => {
       stderr += String(chunk);
     });
+    child.stdout?.on("data", (chunk) => {
+      stdout += String(chunk);
+    });
+    child.on("exit", (code, signal) => {
+      exit = signal ?? String(code);
+    });
     child.on("error", () => {});
-    const watcherPid = await waitForWatcherPid(configPath, () => `watch parent: ${stderr}`);
+    // Names the stage a stalled start reached: the parent's runtime marker,
+    // its ready line, then the watcher's runtime marker before its pid.
+    const stages = () => JSON.stringify({
+      parentRuntime: fs.existsSync(`${configPath}.parent-runtime`),
+      parentReady: stdout.includes("parent-ready"),
+      watcherRuntime: fs.existsSync(`${configPath}.runtime`),
+      parentExit: exit ?? "running",
+      stdout,
+      stderr,
+    });
+    const watcherPid = await waitForWatcherPid(configPath, () => `watch parent (${runtime}): ${stages()}`, () => exit !== undefined);
     // Both roles really ran under the runtime the test names.
     const ran = (suffix: string) => fs.readFileSync(`${configPath}.${suffix}`, "utf8").trim();
     expect({ parent: ran("parent-runtime"), watcher: ran("runtime") }).toEqual({ parent: runtime, watcher: runtime });
@@ -425,9 +443,12 @@ describe("credential watcher cancellation (F08)", () => {
   }
 
   // The harness writes the watcher's own PID before it does anything else.
-  async function waitForWatcherPid(configPath: string, diagnostics: () => string): Promise<number> {
+  // Ends early if the starting process has exited: no pid can follow then.
+  async function waitForWatcherPid(configPath: string, diagnostics: () => string, starterGone: () => boolean = () => false): Promise<number> {
     const pidPath = `${configPath}.pid`;
-    if (!(await waitUntil(() => fs.existsSync(pidPath) && /^\d+\n$/.test(fs.readFileSync(pidPath, "utf8")), 30_000))) {
+    const started = () => fs.existsSync(pidPath) && /^\d+\n$/.test(fs.readFileSync(pidPath, "utf8"));
+    await waitUntil(() => started() || starterGone(), 30_000);
+    if (!started()) {
       throw new Error(`harness watcher never started: ${diagnostics()}`);
     }
     return Number(fs.readFileSync(pidPath, "utf8"));
