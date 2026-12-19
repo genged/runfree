@@ -409,22 +409,33 @@ export function runtimeSecurityContractProbeScript(container: RuntimeContainerCo
     "set +e",
     ": runfree_security_contract_probe",
   ];
+  // POSIX sh has no pipefail: `$?` after `$(tool | head)` is head's status, so a
+  // failed or missing tool would read as a successful empty observation (a false
+  // boundary violation, or for `find` a false pass). Capture each tool's output
+  // first, keep its own status, and only post-process output from a success.
   for (const mount of container.mounts) {
     commands.push([
       `target=${shellSingleQuote(mount.containerPath)}`,
-      "actual=$(findmnt -T \"$target\" -n -o TARGET 2>/dev/null | head -n 1)",
-      "target_status=$?",
-      "fstype=$(findmnt -T \"$target\" -n -o FSTYPE 2>/dev/null | head -n 1)",
-      "options=$(findmnt -T \"$target\" -n -o OPTIONS 2>/dev/null | head -n 1)",
+      "actual=; fstype=; options=",
+      "out=$(findmnt -T \"$target\" -n -o TARGET 2>/dev/null); target_status=$?",
+      "if [ \"$target_status\" -eq 0 ]; then",
+      "  actual=$(printf '%s\\n' \"$out\" | head -n 1)",
+      "  out=$(findmnt -T \"$target\" -n -o FSTYPE 2>/dev/null); target_status=$?",
+      "fi",
+      "if [ \"$target_status\" -eq 0 ]; then",
+      "  fstype=$(printf '%s\\n' \"$out\" | head -n 1)",
+      "  out=$(findmnt -T \"$target\" -n -o OPTIONS 2>/dev/null); target_status=$?",
+      "fi",
+      "if [ \"$target_status\" -eq 0 ]; then options=$(printf '%s\\n' \"$out\" | head -n 1); fi",
       "printf 'mount\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$target\" \"$target_status\" \"$actual\" \"$fstype\" \"$options\"",
-    ].join("; "));
+    ].join("\n"));
   }
   for (const content of container.contentChecks) {
     commands.push([
       `target=${shellSingleQuote(content.containerPath)}`,
       "if [ -e \"$target\" ]; then",
-      "  digest=$(sha256sum \"$target\" 2>/dev/null | awk '{print $1}')",
-      "  status=$?",
+      "  out=$(sha256sum \"$target\" 2>/dev/null); status=$?",
+      "  if [ \"$status\" -eq 0 ]; then digest=${out%% *}; else digest=; fi",
       "else",
       "  digest=",
       "  status=1",
@@ -436,9 +447,8 @@ export function runtimeSecurityContractProbeScript(container: RuntimeContainerCo
     commands.push([
       `target=${shellSingleQuote(directory.containerPath)}`,
       "if [ -d \"$target\" ]; then",
-      "  first=$(find \"$target\" -mindepth 1 -print -quit 2>/dev/null)",
-      "  if [ -z \"$first\" ]; then empty=1; else empty=0; fi",
-      "  status=0",
+      "  first=$(find \"$target\" -mindepth 1 -print -quit 2>/dev/null); status=$?",
+      "  if [ \"$status\" -eq 0 ] && [ -z \"$first\" ]; then empty=1; else empty=0; fi",
       "else",
       "  empty=0",
       "  status=1",
