@@ -115,7 +115,11 @@ describe("ensureInbox refuses an unsafe existing inbox before mkdir and legacy h
   test("keeps the post-mkdir check: an inbox swapped for a symlink after mkdir is refused before chmod", () => {
     const hostInbox = path.join(tmp, "state", "inbox");
     const outside = path.join(tmp, "outside");
-    fs.mkdirSync(outside, { mode: 0o755 });
+    fs.mkdirSync(outside);
+    // chmod is not subject to the process umask, so the baseline is fixed.
+    fs.chmodSync(outside, 0o755);
+    const outsideModeBefore = fs.statSync(outside).mode & 0o777;
+    expect(outsideModeBefore).toBe(0o755);
     const realMkdir = fs.mkdirSync;
     vi.spyOn(fs, "mkdirSync").mockImplementation(((target: fs.PathLike, options?: fs.MakeDirectoryOptions) => {
       const result = realMkdir(target, options);
@@ -128,7 +132,7 @@ describe("ensureInbox refuses an unsafe existing inbox before mkdir and legacy h
     expectUnsafeInboxRefusal(() => ensureInbox(hostInbox), hostInbox);
 
     expect(chmodSpy).not.toHaveBeenCalled();
-    expect(fs.statSync(outside).mode & 0o777).toBe(0o755);
+    expect(fs.statSync(outside).mode & 0o777).toBe(outsideModeBefore);
   });
 
   test("creates a missing inbox with mode 0700 and re-tightens an existing normal inbox", () => {
