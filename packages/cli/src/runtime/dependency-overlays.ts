@@ -1821,12 +1821,12 @@ function runningAgentDependencyOverlayState(
     "dependency overlay runtime inspection",
   );
   if (!Array.isArray(inspected) || inspected.length < containerIds.length) return "unknown";
-  // Validate every entry before scanning: a hole means the inspection is
-  // incomplete, which must surface as "unknown" even if another entry is dirty.
-  const containers = inspected.slice(0, containerIds.length);
-  if (containers.some((container) => !container)) return "unknown";
+  // Validate every returned entry before scanning: a hole means the inspection
+  // is incomplete, which must surface as "unknown" even if another entry is
+  // dirty. Entries beyond the requested count are still scanned, never dropped.
+  if (inspected.some((container) => !container)) return "unknown";
   const prefix = dependencyVolumePrefix(context);
-  for (const container of containers) {
+  for (const container of inspected) {
     const hasDependencyMount = (container.Mounts ?? []).some((mount) => {
       const name = mount.Name ?? "";
       const source = mount.Source ?? "";

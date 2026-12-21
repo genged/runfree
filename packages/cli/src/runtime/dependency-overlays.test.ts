@@ -1197,6 +1197,23 @@ describe("dependency overlay live drift with missing persisted state", () => {
     }
   });
 
+  test("inspect entries beyond the live session count are validated and scanned, not dropped", () => {
+    const dirty = { ...cleanContainer(), Mounts: [{ Type: "volume", Name: `${prefix()}node_modules` }] };
+    const cases: Array<[string, unknown[], string]> = [
+      ["trailing null entry", [cleanContainer(), null], FAILED_WARNING],
+      ["trailing dirty entry", [cleanContainer(), dirty], PRESENT_WARNING],
+    ];
+    for (const [label, response, warning] of cases) {
+      flushWarnings();
+      const { io, docker, context, inspectCalls } = liveFixture(answer(response));
+      peekReturns([record(LIVE_A)]);
+
+      expect(dependencyOverlayMissingEmptySignatureRuntimeDrift(NEEDS_INSPECTION, context, io, docker), label).toBe(true);
+      expect(inspectCalls, label).toEqual([[LIVE_A]]);
+      expect(warnings(), label).toEqual([warning]);
+    }
+  });
+
   test("AC7: deps doctor exits 1 on live mount drift when persisted plan and signature are missing", async () => {
     const dirty = { ...cleanContainer(), Mounts: [{ Type: "volume", Name: `${prefix()}node_modules` }] };
     const { io, docker, context, inspectCalls } = liveFixture(answer([dirty]));
