@@ -1821,14 +1821,12 @@ function runningAgentDependencyOverlayState(
     "dependency overlay runtime inspection",
   );
   if (!Array.isArray(inspected) || inspected.length < containerIds.length) return "unknown";
+  // Validate every entry before scanning: a hole means the inspection is
+  // incomplete, which must surface as "unknown" even if another entry is dirty.
+  const containers = inspected.slice(0, containerIds.length);
+  if (containers.some((container) => !container)) return "unknown";
   const prefix = dependencyVolumePrefix(context);
-  let complete = true;
-  for (let index = 0; index < containerIds.length; index += 1) {
-    const container = inspected[index];
-    if (!container) {
-      complete = false;
-      continue;
-    }
+  for (const container of containers) {
     const hasDependencyMount = (container.Mounts ?? []).some((mount) => {
       const name = mount.Name ?? "";
       const source = mount.Source ?? "";
@@ -1841,7 +1839,7 @@ function runningAgentDependencyOverlayState(
     });
     if (hasDependencyEnv) return "present";
   }
-  return complete ? "absent" : "unknown";
+  return "absent";
 }
 
 export function dependencyOverlayMissingEmptySignatureRuntimeDrift(

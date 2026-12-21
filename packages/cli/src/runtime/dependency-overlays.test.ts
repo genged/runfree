@@ -1177,7 +1177,10 @@ describe("dependency overlay live drift with missing persisted state", () => {
   });
 
   test("AC6: a failed, malformed, short, or holed docker inspect fails closed", () => {
+    const dirty = { ...cleanContainer(), Mounts: [{ Type: "volume", Name: `${prefix()}node_modules` }] };
     const failures: Array<[string, () => InspectAnswer]> = [
+      ["dirty then null entry", answer([dirty, null])],
+      ["null then dirty entry", answer([null, dirty])],
       ["nonzero exit", () => ({ status: 1, stdout: "", stderr: "Error: No such container" })],
       ["invalid JSON", () => ({ status: 0, stdout: "not json", stderr: "" })],
       ["not an array", () => ({ status: 0, stdout: "{}", stderr: "" })],
