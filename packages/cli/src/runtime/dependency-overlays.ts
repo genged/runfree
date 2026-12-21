@@ -28,6 +28,7 @@ import { prepareGitRepositoryLayoutResult, readPersistedGitLayoutPlan } from "./
 import { EPHEMERAL_HELPER_FENCE_REQUIRED, runEphemeralHelper, type EphemeralHelperFence } from "./ephemeral-helper.ts";
 import { dependencyArtifactTarget, normalizeContainerPath } from "./mount-target-policy.ts";
 import { composeManagedVolumeName } from "./session-container-template.ts";
+import { peekSessionContainerRecordsV2, type SessionContainerRecordPeekV2 } from "./session-containers.ts";
 import { assertComposeManagedLocalVolume } from "./session-named-volume-proof.ts";
 import type { CaptureResult, RuntimeContext, RuntimeIO } from "./types.ts";
 
@@ -1797,27 +1798,48 @@ function runningAgentDependencyOverlayState(
   io: RuntimeIO,
   docker: RuntimeDocker,
 ): "absent" | "present" | "unknown" {
-  const target = resolveAgentExecTarget(composeProjectName(context.projectRoot), docker);
-  if (!target) return "absent";
-  const agentId = target.containerId;
+  // Every live per-session container is inspected: with concurrent sessions
+  // any one of them may still carry the overlay mounts or env. A registry view
+  // that cannot be fully read fails closed rather than reading as "no sessions".
+  let peek: SessionContainerRecordPeekV2;
+  try {
+    peek = peekSessionContainerRecordsV2(context.project.paths.stateDir, {
+      projectId: projectHash(context.projectRoot),
+      composeProject: composeProjectName(context.projectRoot),
+    });
+  } catch {
+    return "unknown";
+  }
+  if (peek.unreadable > 0) return "unknown";
+  const containerIds = peek.records
+    .filter((record) => record.state === "attached" && typeof record.containerId === "string")
+    .map((record) => record.containerId as string)
+    .filter((containerId) => docker.containerRunning(containerId));
+  if (containerIds.length === 0) return "absent";
   const inspected = parseDockerJson<DockerInspectContainer[]>(
-    createDockerClient(io, dockerClientEnvOptions(context)).inspect([agentId]),
+    createDockerClient(io, dockerClientEnvOptions(context)).inspect(containerIds),
     "dependency overlay runtime inspection",
   );
-  const agent = inspected?.[0];
-  if (!agent) return "unknown";
+  if (!Array.isArray(inspected) || inspected.length < containerIds.length) return "unknown";
+  // Validate every returned entry before scanning: a hole means the inspection
+  // is incomplete, which must surface as "unknown" even if another entry is
+  // dirty. Entries beyond the requested count are still scanned, never dropped.
+  if (inspected.some((container) => !container)) return "unknown";
   const prefix = dependencyVolumePrefix(context);
-  const hasDependencyMount = (agent.Mounts ?? []).some((mount) => {
-    const name = mount.Name ?? "";
-    const source = mount.Source ?? "";
-    return mount.Type === "volume" && (name.startsWith(prefix) || path.basename(source).startsWith(prefix));
-  });
-  if (hasDependencyMount) return "present";
-  const hasDependencyEnv = (agent.Config?.Env ?? []).some((entry) => {
-    const name = entry.split("=", 1)[0] ?? "";
-    return DEPENDENCY_OVERLAY_ENV_NAMES.has(name);
-  });
-  return hasDependencyEnv ? "present" : "absent";
+  for (const container of inspected) {
+    const hasDependencyMount = (container.Mounts ?? []).some((mount) => {
+      const name = mount.Name ?? "";
+      const source = mount.Source ?? "";
+      return mount.Type === "volume" && (name.startsWith(prefix) || path.basename(source).startsWith(prefix));
+    });
+    if (hasDependencyMount) return "present";
+    const hasDependencyEnv = (container.Config?.Env ?? []).some((entry) => {
+      const name = entry.split("=", 1)[0] ?? "";
+      return DEPENDENCY_OVERLAY_ENV_NAMES.has(name);
+    });
+    if (hasDependencyEnv) return "present";
+  }
+  return "absent";
 }
 
 export function dependencyOverlayMissingEmptySignatureRuntimeDrift(
