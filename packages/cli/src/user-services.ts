@@ -233,9 +233,11 @@ function parseCredential(value: unknown, owner: string): Omit<ServiceCredential,
   ensureOnlyKeys(value, new Set(["tokenDescription", "agentEnv", "credentials"]), owner);
   const tokenDescription = safeDisplayText(value.tokenDescription, `${owner}.tokenDescription`, EXPLANATION_MAX_CHARS);
   if (!Array.isArray(value.agentEnv) || value.agentEnv.length === 0) throw new Error(`${owner}.agentEnv must be a non-empty array`);
+  const runtimeOwned = new Set(runtimeOwnedAgentEnvNames());
   const agentEnv = value.agentEnv.map((entry, index) => {
     const name = safeDisplayText(entry, `${owner}.agentEnv[${index}]`, 128);
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`${owner}.agentEnv[${index}] is not a valid env name`);
+    if (runtimeOwned.has(name)) throw new Error(`${owner}.agentEnv[${index}] ${name} is runtime-owned`);
     return name;
   });
   if (new Set(agentEnv).size !== agentEnv.length) throw new Error(`${owner}.agentEnv contains duplicate names`);
