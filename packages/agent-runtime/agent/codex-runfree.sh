@@ -34,7 +34,21 @@ if [ -f "$callback_port_file" ] && [ ! -L "$callback_port_file" ]; then
     ''|*[!0-9]*|0*) ;;
     *)
       if [ "$callback_port" -ge 1024 ] && [ "$callback_port" -le 65535 ]; then
-        exec "$real_codex" -c "mcp_oauth_callback_port=$callback_port" "$@"
+        set -- -c "mcp_oauth_callback_port=$callback_port" "$@"
+        # Codex's own `/mcp login` hands the sign-in URL to $BROWSER and prints
+        # nothing. A browser in this container shows the user no window, so the
+        # login waits unseen and holds the callback port. Codex starts without
+        # BROWSER, and so prints the URL; the commands it runs still get it.
+        # The value is a TOML literal string, which cannot hold a single quote
+        # or a control character: such a BROWSER is left alone.
+        case "${BROWSER:-}" in
+          ''|*\'*|*[[:cntrl:]]*) ;;
+          *)
+            set -- -c "shell_environment_policy.set.BROWSER='$BROWSER'" "$@"
+            unset BROWSER
+            ;;
+        esac
+        exec "$real_codex" "$@"
       fi
       ;;
   esac

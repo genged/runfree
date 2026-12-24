@@ -390,6 +390,29 @@ Codex one. The issuer would fetch that URL, so the request counts as a write.
 The denial does not repeat the URL. Approve it with `runfree approve <id>` only
 if you expect that client. See [MCP](cli.md#mcp).
 
+## A Codex MCP login says `Address in use`
+
+```text
+mcpServer/oauth/login failed: failed to login to MCP server '<server>': Address in use (os error 98) (code -32603)
+```
+
+An earlier `/mcp login` in the same session is still waiting for your browser.
+Codex keeps the session's callback port for up to 5 minutes, and a second
+login does not replace the first.
+
+1. Exit Codex and start a new `runfree codex` session, or wait 5 minutes.
+2. Type `/mcp login <server>` once.
+3. Codex prints `Failed to open browser for https://...`. This is expected:
+   the login is waiting. Copy the whole URL, across all its lines and without
+   the `: No valid browsers detected` ending, and open it in your host browser.
+
+If Codex prints no URL, it found a browser inside the container and sent the
+URL there. Runfree hides the `BROWSER` variable from Codex for this reason, and
+passes it on to the commands that Codex runs. It does not hide an
+`x-www-browser` or `xdg-open` command in your project image, or a `BROWSER`
+value that contains a single quote or a control character. In those cases, run
+`runfree shell`, then `codex mcp login <server>`, which always prints the URL.
+
 ## An OAuth request was refused as not mediated
 
 The agent gets a 403 with reason `oauth-endpoint-not-mediated`, and `runfree
