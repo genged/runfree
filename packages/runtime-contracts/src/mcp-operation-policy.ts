@@ -149,10 +149,10 @@ function validateWriteAction(label: string, value: unknown, issues: string[]): W
 
 function normalizeTools(label: string, value: unknown, issues: string[]): Record<string, McpToolOperationPolicyJson> {
   if (value === undefined) return {};
-  const tools: Record<string, McpToolOperationPolicyJson> = {};
+  const tools = new Map<string, McpToolOperationPolicyJson>();
   if (!isRecord(value)) {
     issues.push(`${label} must be an object when present`);
-    return tools;
+    return {};
   }
   for (const [toolName, rawRule] of Object.entries(value)) {
     const toolLabel = `${label}.${toolName}`;
@@ -167,9 +167,9 @@ function normalizeTools(label: string, value: unknown, issues: string[]): Record
       }
     }
     const writeAction = validateWriteAction(`${toolLabel}.writeAction`, rawRule.writeAction, issues);
-    if (writeAction) tools[toolName] = { writeAction };
+    if (writeAction) tools.set(toolName, { writeAction });
   }
-  return Object.fromEntries(Object.entries(tools).sort(([left], [right]) => compareStableText(left, right)));
+  return Object.fromEntries([...tools].sort(([left], [right]) => compareStableText(left, right)));
 }
 
 export function mcpEndpointKey(host: string, path: string): string {
@@ -187,7 +187,8 @@ export function effectiveMcpToolAction(
   tool: string,
   fallback: WriteAction = DEFAULT_WRITE_ACTION,
 ): WriteAction {
-  return server.tools[tool]?.writeAction ?? server.defaultToolWriteAction ?? fallback;
+  const rule = Object.hasOwn(server.tools, tool) ? server.tools[tool] : undefined;
+  return rule?.writeAction ?? server.defaultToolWriteAction ?? fallback;
 }
 
 export function mcpOperationPolicyGeneration(servers: readonly LoadedMcpOperationServer[]): string {
