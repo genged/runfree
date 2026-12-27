@@ -1153,8 +1153,9 @@ describe("session entry: host-service relay (T6)", () => {
     const runPromise = runEntry([fakeAgentPath], entryEnv(proxy.port, {
       RUNFREE_HOST_SERVICES: `svc:${relayPort}`,
       // A window after exec, while the agent (same PID as the entry) is still
-      // alive, to sample process state before it exits.
-      RUNFREE_TEST_HOLD_MS: "600",
+      // alive, to sample process state before it exits. Longer than the relay
+      // needs to bind on a loaded CI host.
+      RUNFREE_TEST_HOLD_MS: "2000",
     }));
 
     const deadline = Date.now() + 5_000;
@@ -1164,7 +1165,8 @@ describe("session entry: host-service relay (T6)", () => {
     expect(fs.existsSync(argvPath)).toBe(true);
     const agentPid = recordedAgentRun().pid;
 
-    expect(await isListening(relayPort)).toBe(true);
+    // The entry never waits for the relay, so it may bind after the exec.
+    expect(await waitForConnect(relayPort, 1_800)).toBe(true);
 
     const relayLine = relayProcessLine();
     expect(relayLine, "no host-service-relay process found").toBeDefined();
