@@ -25,6 +25,7 @@ import {
   headlessFinalEventGraceMs,
   runHeadlessAgent,
   type HeadlessRunDeps,
+  type HeadlessRunOverrides,
 } from "./headless-run.ts";
 import type { PreparedRuntime } from "./prepared-runtime.ts";
 import { SessionTeardownIncompleteError } from "./session-admission-probe.ts";
@@ -85,7 +86,7 @@ const baseIO = {
 type FakeLaunch = (input: SessionHeadlessLaunchInput, sinks: HeadlessForegroundSinks) => Promise<SessionHeadlessLaunchResult>;
 
 type Harness = Readonly<{
-  deps: Partial<HeadlessRunDeps>;
+  deps: HeadlessRunOverrides;
   signals: EventEmitter;
   runtimeCalls: () => number;
   launchCalls: () => number;
@@ -121,7 +122,7 @@ function harness(options: Readonly<{
     out.stdoutEnded?.();
     return { status: 0, cancelled: false };
   });
-  const deps: Partial<HeadlessRunDeps> = {
+  const deps: HeadlessRunOverrides = {
     credentialPreflight: options.credentialPreflight ?? (async () => 0),
     signals,
     stdout: (line) => stdout.push(line),
@@ -962,7 +963,7 @@ describe("an agent that closes its turn but does not exit", () => {
   test("an agent that exits on its own within the grace is not stopped, and the grace timer is cleared", async () => {
     const armed: string[] = [];
     const h = harness();
-    const deps: Partial<HeadlessRunDeps> = {
+    const deps: HeadlessRunOverrides = {
       ...h.deps,
       finalEventGraceMs: 30_000,
       setTimer: (ms) => {
