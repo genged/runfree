@@ -15,8 +15,11 @@
 //     ones Docker itself selects.
 //   - The runner is a root `docker exec` in the proxy, as each call was. It
 //     runs the caller's argv exactly, and only the host holds its pipes. It is
-//     opened only in this project's proxy container, never in a session
-//     container, where the agent could reach a process that stays.
+//     opened only in a Runfree proxy container (callers pass the id of their
+//     project's), never in a session container, where the agent could reach a
+//     process that stays.
+//   - A command's stdin and stdout are sockets there, so a script reads and
+//     writes the descriptors; opening `/dev/stdin` fails.
 //   - A call answers what the one-shot client answers. A shape this file does
 //     not know, a failure answer, or a link that cannot open runs the one-shot
 //     client instead, so every refusal keeps Docker's own words.
@@ -136,7 +139,11 @@ class PipedClient {
     }
   }
 
-  write(data: Buffer, deadline: number): void {
+  /**
+   * Sends everything. `received` takes what arrives meanwhile: with both pipes
+   * full, neither side could go on.
+   */
+  write(data: Buffer, deadline: number, received: (chunk: Buffer) => void): void {
     let offset = 0;
     for (let attempt = 0; offset < data.length;) {
       if (!this.open) throw new LinkClosed("closed");
@@ -147,6 +154,11 @@ class PipedClient {
         if ((error as NodeJS.ErrnoException).code !== "EAGAIN") {
           this.close();
           throw new LinkClosed("write failed");
+        }
+        const chunk = this.poll();
+        if (chunk) {
+          received(chunk);
+          continue;
         }
         if (performance.now() >= deadline) throw new LinkTimeout("timed out");
         pause(attempt);
@@ -302,7 +314,7 @@ class ProxyRunner {
     const id = this.lastId;
     this.client.write(Buffer.from(`${JSON.stringify({
       id, argv: call.command, max: call.maxBuffer, ...(call.input === undefined ? {} : { input: call.input.toString("base64") }),
-    })}\n`), deadline);
+    })}\n`), deadline, (chunk) => this.accept(chunk));
     return id;
   }
 
@@ -464,7 +476,7 @@ class ApiLink {
    */
   get(target: string, deadline: number): HttpAnswer {
     try {
-      this.client.write(Buffer.from(`GET ${target} HTTP/1.1\r\nHost: docker\r\n\r\n`), deadline);
+      this.client.write(Buffer.from(`GET ${target} HTTP/1.1\r\nHost: docker\r\n\r\n`), deadline, (chunk) => { this.buffered = Buffer.concat([this.buffered, chunk]); });
       const head = this.until("\r\n\r\n", deadline).toString("latin1");
       const status = Number(/^HTTP\/1\.1 ([0-9]{3}) /u.exec(head)?.[1]);
       const header = (name: string): string | undefined =>
@@ -672,18 +684,9 @@ function parseTop(args: readonly string[]): ApiRead | undefined {
   };
 }
 
-function parseInfo(args: readonly string[]): ApiRead | undefined {
-  if (args.length !== 3 || args[0] !== "info" || args[1] !== "--format" || args[2] !== "{{.ServerVersion}}") return undefined;
-  return (get) => {
-    const answer = get("/info");
-    const rendered = answer.status === 200 ? renderTemplate(args[2] as string, JSON.parse(answer.body)) : undefined;
-    return rendered === undefined ? undefined : `${rendered}\n`;
-  };
-}
-
 /** The daemon read a docker argv asks for, or undefined when only the one-shot client can answer it. */
 export function parseApiRead(args: readonly string[]): ApiRead | undefined {
-  return parseList(args) ?? parseInspect(args) ?? parseTop(args) ?? parseInfo(args);
+  return parseList(args) ?? parseInspect(args) ?? parseTop(args);
 }
 
 // ---------------------------------------------------------------------------

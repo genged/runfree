@@ -3,8 +3,9 @@
 // A replacement proves its candidate again before every durable step, about
 // nine times. Each proof ran the behavioral denial probes too, and those wait
 // out a timeout: a dropped packet has no other answer. They took about 12 s of
-// a 16 s launch and could only repeat themselves, because everything that
-// decides their outcome is read again in the same proof:
+// a 16 s launch and could only repeat themselves, because everything Runfree
+// controls that decides their outcome is read again in the same proof (the
+// host's own firewall is not):
 //
 //   read in every proof                         probed once per key
 //   proxy id, start time, pid                   uid 1001: DNS, nft, routes, gateway

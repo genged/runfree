@@ -50,6 +50,7 @@ if (args[0] === "system") {
       if (argv[0] === "absent") { send({ id, unstarted: true }); continue; }
       if (argv[0] === "flood") { send({ id, over: true }); continue; }
       const reply = () => send({ id, status: Number(argv[1] ?? 0), stdout: Buffer.from(argv[0] + ":" + Buffer.from(input ?? "", "base64")).toString("base64"), stderr: "" });
+      if (argv[0] === "large") { send({ id, status: 0, stdout: Buffer.alloc(argv[1] * 1e6, "x").toString("base64"), stderr: "" }); continue; }
       if (argv[0] === "slow") setTimeout(reply, 100); else reply();
     }
   });
@@ -136,6 +137,14 @@ test("overlapping async commands each get their own answer", async () => {
   ]);
   expect([slow.stdout, fast.stdout]).toEqual(["slow:", "fast:"]);
   expect(count("runner")).toBe(1);
+});
+
+test("large input and a large unread answer do not block each other", async () => {
+  const options = { env, timeout: 15_000, maxBuffer: 16 * 1024 * 1024 };
+  const large = captureAsync("docker", rootExec(PROXY, "large", "4"), options);
+  const echoed = spawnSyncLinked("docker", rootExec(PROXY, "echo"), { ...options, input: "y".repeat(4_000_000) });
+  expect(echoed.stdout.length).toBe("echo:".length + 4_000_000);
+  expect((await large).stdout.length).toBe(4_000_000);
 });
 
 test("a read the daemon does not answer with 200 goes to the one-shot client", () => {
