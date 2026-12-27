@@ -1347,8 +1347,8 @@ proxy. For OAuth servers it then prints the login command
 (`runfree mcp auth`). Pass `--login` to run that login at once; it needs a
 terminal.
 
-To find the OAuth hosts, Runfree reads the server's OAuth metadata from this
-computer with plain HTTPS GETs that carry no credentials, and asks first
+To find the OAuth hosts, Runfree reads the server's OAuth metadata from the
+host with plain HTTPS GETs that carry no credentials, and asks first
 before it contacts a host a project file names. Login and refresh at the
 recorded endpoints skip write approval, at most 30 a minute per server; a host
 set to `deny` stays denied. The rules are in [security-rules.md](security-rules.md#mcp).
