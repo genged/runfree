@@ -129,6 +129,7 @@ import {
   formatTopologyIssues,
   validateRuntimeTopologyWithProof,
 } from "./topology.ts";
+import { ProvedDenials } from "./proved-denials.ts";
 import type { DenyByDefaultObservationV1 } from "./control-plane-deny-proof.ts";
 import { tokenSyncComponentEvidenceIssue } from "./upgrade-classification.ts";
 import { ensureAgentCaBundle, waitForProxyCaPublished } from "./ca-bundle.ts";
@@ -887,6 +888,7 @@ export function validateRuntimeTopologyOrRemoveInvalid(
     effectiveHostServices: EffectiveHostServices;
     /** The run's one backend decision (`hostServiceRelayMode`). */
     hostServiceRelay: HostServiceRelayMode;
+    provedDenials?: ProvedDenials;
   },
 ): { denyByDefaultObservation?: DenyByDefaultObservationV1; status: number; failureKind?: RuntimeFailureKind } {
   let boundaryViolated = false;
@@ -899,6 +901,7 @@ export function validateRuntimeTopologyOrRemoveInvalid(
     helperFence: options.helperFence,
     helperImage: options.helperImage,
     effectiveHostServices: options.effectiveHostServices,
+    ...(options.provedDenials ? { provedDenials: options.provedDenials } : {}),
   });
   let validation = validate();
   if (validation.issues.length > 0 && reclaimDeadCallbackRoutes(plan, context, io, options)) {
@@ -1177,6 +1180,8 @@ async function prepareRuntimeForTokenSyncOrRemoveInvalid(
     hostGit?: HostGitRelativeWorktreesCapability;
     /** The run's one backend decision (`hostServiceRelayMode`), for the topology proof. */
     hostServiceRelay: HostServiceRelayMode;
+    /** Set by a proxy replacement, so its repeated candidate proofs do not repeat the denial probes. */
+    provedDenials?: ProvedDenials;
   },
 ): Promise<RuntimeTokenSyncPreparation> {
   const timings = createRuntimeTimings(context.env);
@@ -2221,6 +2226,7 @@ export async function startRuntime(
       const rebindDocker = createRuntimeAdapters(activeContext, rebindIO).docker;
       let candidateValidation: RuntimeTokenSyncPreparation | undefined;
       let candidateSelection: ControlPlaneEffectiveSelectionV2 | undefined;
+      const provedDenials = new ProvedDenials(() => heldLifecycleLock.ownerToken);
       try {
         const proveCandidate = async (): Promise<ControlPlaneEffectiveSelectionV2> => {
           heldLifecycleLock.assertHeld();
@@ -2229,7 +2235,7 @@ export async function startRuntime(
             activeContext,
             rebindIO,
             rebindDocker,
-            { verbose, lifecycleLock: heldLifecycleLock, readOnly: true, containmentIO, hostGit, hostServiceRelay },
+            { verbose, lifecycleLock: heldLifecycleLock, readOnly: true, containmentIO, hostGit, hostServiceRelay, provedDenials },
           );
           if (candidateValidation.status !== 0
             || !candidateValidation.proof
@@ -2255,7 +2261,7 @@ export async function startRuntime(
             activeContext,
             rebindIO,
             rebindDocker,
-            { verbose, lifecycleLock: heldLifecycleLock, readOnly: true, containmentIO, hostGit, hostServiceRelay },
+            { verbose, lifecycleLock: heldLifecycleLock, readOnly: true, containmentIO, hostGit, hostServiceRelay, provedDenials },
           );
           if (candidateValidation.status !== 0
             || !candidateValidation.proof

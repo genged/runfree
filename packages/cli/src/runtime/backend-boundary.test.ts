@@ -41,6 +41,7 @@ const DOCKER_IMPORT_ALLOWLIST: readonly string[] = [
   "runtime/dependency-overlays.ts",
   "runtime/destroy.ts",
   "runtime/docker-listing.ts",
+  "runtime/docker-link.ts",
   "runtime/docker.ts",
   "runtime/ephemeral-helper-residue.ts",
   "runtime/ephemeral-helper.ts",

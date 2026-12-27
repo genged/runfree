@@ -63,6 +63,13 @@ const PARALLEL_WORKERS = "100%";
 // where its handful of spawns take seconds. It does not overlap the
 // repo-serial project: each groupOrder is its own sequence group, so
 // bin-wrapper (1) finishes before repo-serial (2) starts.
+const UNIT_ENV = {
+  // The unit fakes answer one `docker` process per call; a long-lived client
+  // to them never gets an answer. `docker-link.test.ts` turns the link on
+  // against a fake that speaks its protocols, and the live suite runs it for real.
+  RUNFREE_DOCKER_LINK: "0",
+} as const;
+
 const binWrapperTests = ["scripts/installable-cli-wrapper.test.ts"];
 
 // Live tranches start Docker, take minutes, and must never run inside the
@@ -308,7 +315,7 @@ export default defineConfig({
       {
         extends: true,
         test: {
-          name: "parallel",
+          name: "parallel", env: UNIT_ENV,
           include: ["**/*.test.ts"],
           exclude: [...commonExclude, ...repoMutatingTests, ...binWrapperTests, ...moduleReplacingTests],
           isolate: isolateEveryFile,
@@ -334,7 +341,7 @@ export default defineConfig({
         ? [{
           extends: true as const,
           test: {
-            name: "parallel-isolated",
+            name: "parallel-isolated", env: UNIT_ENV,
             include: moduleReplacingTests,
             exclude: [...commonExclude, ...repoMutatingTests, ...binWrapperTests],
             // Same bundles and same sequence group as `parallel`: the two
@@ -348,7 +355,7 @@ export default defineConfig({
       {
         extends: true,
         test: {
-          name: "bin-wrapper",
+          name: "bin-wrapper", env: UNIT_ENV,
           include: binWrapperTests,
           globalSetup: [pinnedGitSetup],
           sequence: { groupOrder: 1 },
@@ -357,7 +364,7 @@ export default defineConfig({
       {
         extends: true,
         test: {
-          name: "repo-serial",
+          name: "repo-serial", env: UNIT_ENV,
           include: repoMutatingTests,
           globalSetup: [pinnedGitSetup],
           maxWorkers: 1,

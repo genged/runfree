@@ -584,3 +584,34 @@ test("startup runtime security contract validation rejects wrong approvals tmpfs
   expect(proof.ok).toBe(false);
   expect(proof.issues).toContainEqual(expect.objectContaining({ code: "proxy-approvals-decisions-tmpfs" }));
 });
+
+test("the live probe script reads each mount with one findmnt and reports a missing one as absent, not unobserved", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-contract-probe-"));
+  try {
+    const log = path.join(dir, "log");
+    fs.writeFileSync(path.join(dir, "findmnt"), [
+      "#!/bin/sh", `echo "$2" >> '${log}'`,
+      'case "$2" in',
+      '  /ro) printf "/ro ext4 ro,nosuid\\n/shadowed ext4 rw\\n" ;;',
+      '  /parent/child) echo "/parent tmpfs rw" ;;',
+      "  *) exit 1 ;;",
+      "esac", "",
+    ].join("\n"), { mode: 0o755 });
+    const container = {
+      mounts: ["/ro", "/parent/child", "/gone"].map((containerPath) => ({ containerPath })),
+      contentChecks: [], directoryChecks: [], absenceProbes: [], pathStats: [],
+    } as unknown as Parameters<typeof runtimeSecurityContractProbeScript>[0];
+    const result = childProcess.spawnSync("sh", ["-c", runtimeSecurityContractProbeScript(container)], {
+      encoding: "utf8", env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+    });
+    expect(result.status).toBe(0);
+    expect(parseRuntimeSecurityContractProbe(result.stdout).mountProbes).toEqual({
+      "/ro": { status: 0, target: "/ro", fsType: "ext4", options: "ro,nosuid" },
+      "/parent/child": { status: 0, target: "/parent", fsType: "tmpfs", options: "rw" },
+      "/gone": { status: 0, target: "", fsType: "", options: "" },
+    });
+    expect(fs.readFileSync(log, "utf8")).toBe("/ro\n/parent/child\n/gone\n");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

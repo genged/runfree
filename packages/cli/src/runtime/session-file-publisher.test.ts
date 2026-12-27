@@ -97,6 +97,10 @@ const WRITE_SCRIPT = scriptOf(sessionFileWriteCommand(PROXY_ID, base));
 const DELETE_SCRIPT = scriptOf(sessionFileDeleteCommand(PROXY_ID, SESSION_KEY));
 const READ_SCRIPT = scriptOf(servedSetReadCommand(PROXY_ID));
 
+// Node, as a one-shot `docker exec` runs the scripts, or Bun, as the reused
+// root runner does (`session-file-publisher.bun.test.ts`).
+const SEALED_SCRIPT_RUNTIME = process.env.RUNFREE_TEST_SEALED_SCRIPT_RUNTIME ?? process.execPath;
+
 type Sandbox = Readonly<{
   root: string;
   sessionsDir: string;
@@ -148,7 +152,7 @@ function withSandbox(body: (sandbox: Sandbox) => void): void {
 }
 
 function runScript(script: string, args: readonly string[], input?: string): SpawnSyncReturns<string> {
-  return spawnSync(process.execPath, ["-e", script, ...args], {
+  return spawnSync(SEALED_SCRIPT_RUNTIME, ["-e", script, ...args], {
     encoding: "utf8",
     ...(input === undefined ? {} : { input }),
   });
@@ -377,7 +381,7 @@ describe("sealed session-file write script", () => {
         .join('(function () { throw new Error("injected read-back failure"); })()');
       const target = path.join(sandbox.sessionsDir, `${SESSION_KEY}.json`);
       const payload = serializeSessionFileV1(base);
-      const result = spawnSync(process.execPath, ["-e", faulted, target, sha256Digest(payload)], {
+      const result = spawnSync(SEALED_SCRIPT_RUNTIME, ["-e", faulted, target, sha256Digest(payload)], {
         encoding: "utf8",
         input: payload,
       });
@@ -512,7 +516,7 @@ describe("sealed session-file write script", () => {
       const target = path.join(sandbox.sessionsDir, `${SESSION_KEY}.json`);
       fs.writeFileSync(target, "existing\n");
       const payload = serializeSessionFileV1(base);
-      const result = spawnSync(process.execPath, ["-e", faulted, target, sha256Digest(payload)], {
+      const result = spawnSync(SEALED_SCRIPT_RUNTIME, ["-e", faulted, target, sha256Digest(payload)], {
         encoding: "utf8",
         input: payload,
       });

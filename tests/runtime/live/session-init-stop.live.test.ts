@@ -232,9 +232,10 @@ describe("agent session containers run under Docker's init", () => {
     await forceCleanSessions(fixture);
   });
 
-  test("the launch reports attached only after the entry has handed off to the agent", async () => {
+  test("the launch reports attached only after the entry has handed off to the agent, and docker stop then ends it well inside the stop timeout with exit 143", async () => {
     const run = await startAttachedLaunch(fixture);
     const containerId = attachedContainerId(run);
+    let stopped = false;
     try {
       // With every probe delayed, a report taken at the grant would find the
       // entry still polling; the handoff-gated report finds the agent.
@@ -248,26 +249,21 @@ describe("agent session containers run under Docker's init", () => {
       expect(run.output(), "the handoff was observed, not assumed at the ceiling").not.toContain("did not hand off");
       expect(dockerOrThrow("inspect Init", ["inspect", "-f", "{{json .HostConfig.Init}}", containerId]).trim())
         .toBe("true");
+
+      await awaitAgentStarted(containerId, "stop latency");
+      const started = Date.now();
+      const stop = docker(["stop", "--time", "10", containerId]);
+      const elapsedMs = Date.now() - started;
+      expect(stop.status, `docker stop failed: ${describeOutput(stop.output)}`).toBe(0);
+      stopped = true;
+      expect(elapsedMs, "a live agent under the init should stop without the SIGKILL wait").toBeLessThan(FAST_STOP_BOUND_MS);
+      expect(containerExitState(containerId).exitCode, "the init reports the agent's SIGTERM").toBe(SIGTERM_EXIT);
+      const ended = await launchEnded(run);
+      expect(parseLaunchReport(ended).outcome?.status ?? null, "the launch reports the container's exit").toBe(SIGTERM_EXIT);
     } finally {
-      docker(["kill", containerId]);
+      if (!stopped) docker(["kill", containerId]);
       await launchEnded(run);
     }
-  }, TEST_TIMEOUT_MS);
-
-  test("docker stop ends a live agent well inside the stop timeout, with exit 143", async () => {
-    const run = await startAttachedLaunch(fixture);
-    const containerId = attachedContainerId(run);
-    await awaitAgentStarted(containerId, "stop latency");
-
-    const started = Date.now();
-    const stopped = docker(["stop", "--time", "10", containerId]);
-    const elapsedMs = Date.now() - started;
-
-    expect(stopped.status, `docker stop failed: ${describeOutput(stopped.output)}`).toBe(0);
-    expect(elapsedMs, "a live agent under the init should stop without the SIGKILL wait").toBeLessThan(FAST_STOP_BOUND_MS);
-    expect(containerExitState(containerId).exitCode, "the init reports the agent's SIGTERM").toBe(SIGTERM_EXIT);
-    const ended = await launchEnded(run);
-    expect(parseLaunchReport(ended).outcome?.status ?? null, "the launch reports the container's exit").toBe(SIGTERM_EXIT);
   }, TEST_TIMEOUT_MS);
 
   test("Ctrl-C delivered by the daemon (no terminal) stops the agent", async () => {

@@ -3,7 +3,8 @@ import { expect, test } from "vitest";
 import { proxyNftablesTableJson } from "../proxy-nftables-proof.fixture.ts";
 import { parseSessionSetMembers } from "../proxy-nftables-proof.ts";
 import { dockerInfoServerError, parseDockerDaemonIdentity } from "./docker.ts";
-import { assertWarmValidation, nftRulesetShapeSha256 } from "./warm-proof.ts";
+import { nftRulesetShapeSha256 } from "./proved-denials.ts";
+import { assertWarmValidation } from "./warm-proof.ts";
 
 function withSessionMembers(raw: string, members: readonly string[]): string {
   const parsed = JSON.parse(raw) as { nftables: Array<Record<string, unknown>> };

@@ -31,7 +31,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
-import { PEER_LOCK_LEASE_ENV, servedSessionFiles, startRunfree } from "./attached-support.ts";
+import { CONSUMER_CONVERGENCE_TIMEOUT_MS, enforcedSessionSetIps, PEER_LOCK_LEASE_ENV, servedSessionFiles, servedSourceIps, startRunfree } from "./attached-support.ts";
 import {
   composeProjectName,
   composeServiceContainerId,
@@ -236,6 +236,15 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
       for (const peer of peers) {
         expect(dockerOrThrow("peer state", ["inspect", "-f", "{{.State.Running}}", peer.container])).toBe("true");
       }
+      // Both consumers serve exactly the peer again: the launch neither widened
+      // the served set nor took the peer's address out of it.
+      const project = composeProjectName(fixture);
+      const proxyId = composeServiceContainerId(project, "proxy");
+      const network = internalNetworkId(project);
+      const expected = peers.map((peer) => containerAddressOnNetwork(peer.container, network)).sort();
+      await waitUntil(() => (servedSourceIps(proxyId).join() === expected.join()
+        && [...enforcedSessionSetIps(proxyId)].sort().join() === expected.join() ? true : undefined),
+      CONSUMER_CONVERGENCE_TIMEOUT_MS, `both consumers to serve exactly ${expected.join(", ")}`);
     } finally {
       releaseHoldMarker(fixture);
       await endHeldPeers(peers);
@@ -368,8 +377,12 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
   // The default steps are 10 peers and the stress count. Beside no peer and
   // beside one are the warm cases of `launch-latency.live.test.ts` and the
   // first case here; `LAUNCH_PEER_COUNTS=0,1,10` measures them for a report.
-  extendedTest("peer scaling: warm launches beside held peers, and a stress count with churn", async () => {
+  // Not in the gate: that a launch beside peers takes the warm path is the
+  // first two cases here, and the per-peer rules are `warm-peer-proof.test.ts`.
+  // What this adds is how the cost grows with peers, which is a measurement.
+  extendedTest("peer scaling: warm launches beside held peers, and a stress count with churn", async (context) => {
     const fullScale = process.env[LAUNCH_PEER_FULL_SCALE_ENV] === "1";
+    if (!fullScale && process.env[LAUNCH_PEER_STRESS_ENV] === undefined) context.skip();
     const { stress, note } = launchPeerStress({
       configured: process.env[LAUNCH_PEER_STRESS_ENV],
       fullScale,

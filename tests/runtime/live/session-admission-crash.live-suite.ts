@@ -85,7 +85,7 @@ import {
   type CrashResumeReport,
   type HeldSessionState,
 } from "../session-admission-crash.ts";
-import { sessionAdmissionCrashEntryArgv } from "../../support/prebuilt-entry.ts";
+import { sessionAdmissionCrashCommand } from "../../support/prebuilt-entry.ts";
 import { type LaterParts, selectPart } from "./parts.ts";
 import { liveTierSelected } from "./tiers.ts";
 import {
@@ -183,8 +183,8 @@ async function runCrashScript(
 ): Promise<CrashRun> {
   return await new Promise<CrashRun>((resolve, reject) => {
     const child = childProcess.spawn(
-      process.execPath,
-      [...sessionAdmissionCrashEntryArgv(), "--workspace", fixture.projectRoot, "--agent", PROBE_AGENT, ...args],
+      sessionAdmissionCrashCommand().command,
+      [...sessionAdmissionCrashCommand().args, "--workspace", fixture.projectRoot, "--agent", PROBE_AGENT, ...args],
       // Its own process group, so the orphans below can be reaped as a unit.
       { cwd: REPO_ROOT, detached: true, env: options.env ?? fixture.env, stdio: ["ignore", "pipe", "pipe"] },
     );
@@ -264,9 +264,9 @@ type HeldOwner = Readonly<{
 function startHeldLaunchOwner(fixture: LiveFixture, args: readonly string[]): HeldOwner {
   const holdDir = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-crash-held-launch."));
   const child = childProcess.spawn(
-    process.execPath,
+    sessionAdmissionCrashCommand().command,
     [
-      ...sessionAdmissionCrashEntryArgv(),
+      ...sessionAdmissionCrashCommand().args,
       "--workspace", fixture.projectRoot,
       "--agent", PROBE_AGENT,
       "--launch", "--hold-dir", holdDir,

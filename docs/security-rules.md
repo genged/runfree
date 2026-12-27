@@ -35,7 +35,7 @@ that the Enforced line names.
 | [MCP](#mcp) | `MCP-1` to `MCP-11` |
 | [Agent Container](#agent-container) | `AGENT-1` to `AGENT-5` |
 | [Host Files](#host-files) | `FILE-1` to `FILE-5` |
-| [Lifecycle](#lifecycle) | `LIFE-1` to `LIFE-13` |
+| [Lifecycle](#lifecycle) | `LIFE-1` to `LIFE-14` |
 | [Residual Risks](#residual-risks) | Known risks, by topic |
 
 ## Common rules
@@ -1478,10 +1478,16 @@ Why: a deferred sync must not look like a revoked credential.
   two new proxies. Only `runtime recover --retry` resets it.
 - A new proxy gets the network, the CA identity, and the OAuth volume. Runfree
   first checks that each one carries this project's labels.
+- The new proxy is proved again before each durable step. The denial probes
+  run once per proxy instance and start time, ruleset shape, routes, networks,
+  gateway, approved ports, helper image, and lock holder. Each proof reads all
+  of these again. If one changed, or the last proof found an issue, the probes
+  run again.
 
 Why: recovery cannot loop forever or adopt another project's state.
 
-Enforced: [control-plane-rebind-recovery.ts](../packages/cli/src/runtime/control-plane-rebind-recovery.ts)
+Enforced: [control-plane-rebind-recovery.ts](../packages/cli/src/runtime/control-plane-rebind-recovery.ts), [proved-denials.ts](../packages/cli/src/runtime/proved-denials.ts) `ProvedDenials`  
+Tests: [proved-denials.test.ts](../packages/cli/src/runtime/proved-denials.test.ts), [probes.test.ts](../packages/cli/src/runtime/probes.test.ts)
 
 ### LIFE-12. Short-lived helpers have time limits.
 
@@ -1514,6 +1520,26 @@ networks deleted and no session, it can only refuse on every start.
 
 Enforced: [dead-topology-reclaim.ts](../packages/cli/src/runtime/dead-topology-reclaim.ts) `reclaimDeadControlPlaneTopology`  
 Tests: [dead-topology-reclaim.test.ts](../packages/cli/src/runtime/dead-topology-reclaim.test.ts), [dead-topology-reclaim.live.test.ts](../tests/runtime/live/dead-topology-reclaim.live.test.ts)
+
+### LIFE-14. A reused Docker client changes how a call is sent, not what it may do.
+
+- The CLI reuses one client for daemon reads and one root `docker exec` in
+  the proxy. Both use the `docker` on `PATH` and the caller's environment.
+- The root channel opens only in a container whose labels name this product's
+  proxy role. A session container always carries its own role label, which
+  overrides any label from a project image.
+- Commands for another user, with extra environment, or in the background
+  always start their own client.
+- A command that was sent and not answered is never sent again. It reports a
+  timeout or a client ended by a signal, and the caller fails closed (`R-2`).
+- A refusal from the daemon, or a call the link does not know, runs the
+  ordinary client.
+
+Why: a root process that stays in a session container would be within the
+agent's reach, and a repeated write could undo a later one.
+
+Enforced: [docker-link.ts](../packages/cli/src/runtime/docker-link.ts) `isProxyContainer`, `parseRootExec`, `spawnSyncLinked`  
+Tests: [docker-link.test.ts](../packages/cli/src/runtime/docker-link.test.ts), [runtime-topology.live.test.ts](../tests/runtime/live/runtime-topology.live.test.ts)
 
 ## Residual Risks
 
