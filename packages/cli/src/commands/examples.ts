@@ -43,6 +43,11 @@ export const COMMAND_EXAMPLES = {
     { cmd: "runfree inbox clean", blurb: "Remove imported files older than 24 hours" },
     { cmd: "runfree inbox clean --all", blurb: "Remove every Runfree-minted inbox file" },
   ],
+  sessions: [
+    { cmd: "runfree sessions", blurb: "List this project's sessions" },
+    { cmd: "runfree sessions --all", blurb: "List running sessions from every project, oldest first" },
+    { cmd: "runfree sessions stop", blurb: "Pick a running session from any project and stop it" },
+  ],
   resume: [
     { cmd: "runfree resume", blurb: "Pick an interrupted session from the current project" },
     { cmd: "runfree resume --list", blurb: "List current-project recovery evidence without contacting Docker" },

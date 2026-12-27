@@ -70,7 +70,8 @@ Held writes:
   runfree approve <id> [--deny] [--scope request|session|deny-session] [--ttl 15m]
 
 Inspect and manage:
-  runfree sessions
+  runfree sessions [--all]
+  runfree sessions stop [session-id]
   runfree sessions rename <session-id> <name>
   runfree resume [--list|--json] [--all|--project <path>] [--agent <agent>]...
   runfree status
@@ -335,6 +336,9 @@ Agent runtime:
   runfree rebuild [--yes] [--verbose]
                                   Rebuild/recreate the Docker Compose runtime; confirms before killing active sessions
   runfree sessions                List active Runfree sessions for this project
+  runfree sessions --all          List running sessions from every Runfree project, oldest first
+  runfree sessions stop [session-id]
+                                  Stop one running session from any folder; without an id, pick one
   runfree sessions rename <session-id> <name>
                                   Rename one agent session
   runfree resume                  Pick an interrupted session from this project and resume it

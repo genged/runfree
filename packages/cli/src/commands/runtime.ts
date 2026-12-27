@@ -7,9 +7,11 @@
 // string re-parsing. See the intent-vs-enforcement principle and the spec's
 // Phase 5 step 3.
 
+import { isCancel, select } from "@clack/prompts";
 import type { ArgumentsCamelCase } from "yargs";
 
-import { CliError } from "../errors.ts";
+import { CliError, die } from "../errors.ts";
+import { remedy } from "../remedies.ts";
 import { nodeRuntimeIO } from "../runtime.ts";
 import { createRuntimeAdapters } from "../runtime/adapters.ts";
 import { type ApprovalsInput, type ApproveInput } from "../runtime/approvals.ts";
@@ -19,6 +21,13 @@ import { type DepsInput, depsRuntime } from "../runtime/dependency-overlays.ts";
 import { runtimeDryRun } from "../runtime/front.ts";
 import { repairWorktreeLinks } from "../runtime/git-layout.ts";
 import { normalizeSessionName, renameSessionMetadata } from "../runtime/sessions.ts";
+import {
+  describeRunningSession,
+  formatRunningSessions,
+  listRunningSessions,
+  runningSessionPickerLabel,
+  stopRunningSession,
+} from "../runtime/recovery-running-sessions.ts";
 import { withControlPlaneRebindRefusal } from "../runtime/control-plane-rebind-refusal.ts";
 import { startRuntime, type up } from "../runtime/startup.ts";
 import type { RuntimeContext, RuntimeIO } from "../runtime/types.ts";
@@ -26,6 +35,7 @@ import { type ForwardArgs, forwardOptionsFromArgs } from "../runtime/forward.ts"
 import { type VncArgs, vncOptionsFromArgs } from "../runtime/vnc.ts";
 import type { RunfreeCommandContext } from "./context.ts";
 import { withExamples } from "./examples.ts";
+import type { PromptApi } from "./resume-prompt.ts";
 import type { CommandHandlerFactory, CommandModule } from "./types.ts";
 
 type RebuildArgs = { yes?: boolean; verbose?: boolean };
@@ -485,14 +495,73 @@ export const resourcesCommand = simpleRuntimeCommand({
   core: (rc, io) => runtimeBackend().resources(rc, io),
 });
 
+// Choosing a session asks once more before it ends; "Back" returns to the list.
+async function pickSessionToStop(context: RunfreeCommandContext): Promise<string | undefined> {
+  const inventory = listRunningSessions(context.env);
+  const running = inventory.sessions.filter(({ state }) => state === "running");
+  if (running.length === 0) {
+    console.log(formatRunningSessions(inventory));
+    return undefined;
+  }
+  const api: PromptApi = context.promptApi ?? { select, isCancel };
+  let cursor: string | undefined;
+  while (true) {
+    const chosen = await api.select({
+      message: "Stop which running session?",
+      options: running.map((session) => ({ value: session.sessionId, label: runningSessionPickerLabel(session) })),
+      initialValue: cursor,
+    });
+    const session = api.isCancel(chosen) ? undefined : running.find(({ sessionId }) => sessionId === chosen);
+    if (!session) return undefined;
+    cursor = session.sessionId;
+    const answer = await api.select({
+      message: `Stop ${describeRunningSession(session)}? This ends the agent, even in the middle of a task.`,
+      options: [{ value: "stop", label: "Stop it" }, { value: "back", label: "Back" }],
+      initialValue: "stop",
+    });
+    if (api.isCancel(answer)) return undefined;
+    if (answer === "stop") return session.sessionId;
+  }
+}
+
+async function runSessionsStop(context: RunfreeCommandContext, requestedId: string | undefined): Promise<number> {
+  if (requestedId === undefined && !(process.stdin.isTTY === true && process.stdout.isTTY === true)) {
+    die(`name the session to stop; run \`${remedy.sessionsAll()}\` to list them`);
+  }
+  const sessionId = requestedId ?? await pickSessionToStop(context);
+  if (sessionId === undefined) return 0;
+  if (context.env.RUNFREE_RUNTIME_DRY_RUN === "1") {
+    console.log(`would stop session ${sessionId}`);
+    return 0;
+  }
+  const stopped = await stopRunningSession(sessionId, { env: context.env });
+  console.log(`stopped ${describeRunningSession(stopped)}`);
+  return 0;
+}
+
 export const sessionsCommand: CommandModule = {
   name: "sessions",
   register: (parser, context: RunfreeCommandContext, handler: CommandHandlerFactory) =>
     parser.command(
       "sessions",
-      "List or rename agent sessions",
+      "List, stop, or rename agent sessions",
       (sessions) =>
-        sessions.command(
+        withExamples(sessions
+        .option("all", {
+          type: "boolean",
+          global: false,
+          describe: "List running sessions from every Runfree project, oldest first, without Docker",
+        })
+        .command(
+          "stop [session-id]",
+          "Stop one running agent session, from any folder",
+          (cmd) =>
+            cmd
+              .positional("session-id", { type: "string", describe: "exact Runfree session id; omit it to pick one" })
+              .epilogue("Ends the agent in that session. Other sessions keep running. Without an id, a terminal shows a picker."),
+          handler((argv: ArgumentsCamelCase<{ "session-id"?: string }>) => runSessionsStop(context, argv["session-id"])),
+        )
+        .command(
           "rename <session-id> <name>",
           "Rename one agent session",
           (cmd) =>
@@ -516,8 +585,12 @@ export const sessionsCommand: CommandModule = {
             console.log(`renamed ${renamed.id} to ${renamed.name}`);
             return 0;
           }),
-        ),
-      handler(() => {
+        ), "sessions"),
+      handler((argv: ArgumentsCamelCase<{ all?: boolean }>) => {
+        if (argv.all) {
+          console.log(formatRunningSessions(listRunningSessions(context.env)));
+          return 0;
+        }
         const rc = context.runtimeContext();
         const dry = runtimeDryRun(rc, nodeRuntimeIO, "sessions");
         if (dry !== undefined) return dry;

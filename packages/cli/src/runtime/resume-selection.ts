@@ -128,7 +128,7 @@ function timestampOf(item: RecoveryItem): number {
 
 // A bare time made a row from days ago look like one from today, so a row
 // from any other local day also names the day.
-function timeOf(ms: number, now: Date): string {
+export function timeOf(ms: number, now: Date): string {
   if (!Number.isFinite(ms)) return "-";
   const date = new Date(ms);
   const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -136,7 +136,7 @@ function timeOf(ms: number, now: Date): string {
   return `${date.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
 }
 
-function agoOf(ms: number, now: Date): string {
+export function agoOf(ms: number, now: Date): string {
   if (!Number.isFinite(ms)) return "-";
   const deltaMs = Math.max(0, now.getTime() - ms);
   const minutes = Math.round(deltaMs / 60_000);

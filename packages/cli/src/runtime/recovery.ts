@@ -681,6 +681,57 @@ function projectMapping(stateDir: string, projectId: string, hostEvidence: Scann
   return { projectRoot, projectName: path.basename(projectRoot) || projectId, valid: true };
 }
 
+export type HostSessionProject = Readonly<{
+  projectId: string;
+  stateDir: string;
+  projectRoot?: string;
+  projectName: string;
+  sessions: readonly SessionMetadata[];
+}>;
+
+/**
+ * Every Runfree project on this host with its own session files, read under
+ * the same limits and link checks as the recovery scan. Host-owned state
+ * only: it never opens a directory the agent can write.
+ */
+export function scanHostSessionProjects(env: NodeJS.ProcessEnv): Readonly<{
+  projects: readonly HostSessionProject[];
+  incomplete: boolean;
+}> {
+  const projectsRoot = path.join(runfreeStateRoot(env), "projects");
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(projectsRoot, { withFileTypes: true });
+  } catch (error) {
+    const missing = error instanceof Error && "code" in error && error.code === "ENOENT";
+    return { projects: [], incomplete: !missing };
+  }
+  const projectIds = entries
+    .filter((entry) => entry.isDirectory() && PROJECT_ID_RE.test(entry.name))
+    .map((entry) => entry.name);
+  const global: GlobalScanBudget = { files: 0, truncated: projectIds.length > RECOVERY_LIMITS.maxProjects, invalidFiles: 0 };
+  const projects = projectIds.slice(0, RECOVERY_LIMITS.maxProjects).map((projectId): HostSessionProject => {
+    const stateDir = path.join(projectsRoot, projectId);
+    // A project whose own files cannot be read is still returned: its
+    // lifecycle records are a separate source and may name a live session.
+    try {
+      const evidence = scanHostEvidence(stateDir, global);
+      const mapping = projectMapping(stateDir, projectId, evidence);
+      return {
+        projectId,
+        stateDir,
+        ...(mapping.projectRoot ? { projectRoot: mapping.projectRoot } : {}),
+        projectName: mapping.projectName,
+        sessions: evidence.map(({ metadata }) => metadata),
+      };
+    } catch {
+      global.invalidFiles += 1;
+      return { projectId, stateDir, projectName: projectId, sessions: [] };
+    }
+  });
+  return { projects, incomplete: global.truncated || global.invalidFiles > 0 };
+}
+
 function hostOwnerState(metadata: SessionMetadata, env: NodeJS.ProcessEnv): "active" | "dead" | "unknown" {
   if (metadata.outcome === "interrupted") return "dead";
   const boot = compareHostBootId(metadata.hostBootId, env);

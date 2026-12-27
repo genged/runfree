@@ -97,6 +97,8 @@ Created project files include:
 | `runfree stop [--force]` | Stop this project's services. Requires `--force` while live or unprovable session owners remain, while a control-plane rebind is pending, or while any session is mid-teardown. |
 | `runfree destroy [--force]` | Destroy the whole project runtime: session containers, volumes, the project's agent images, and orphans (see [Lifecycle](architecture.md#runtime-lifecycle)). Without `--force` it refuses on live sessions, running project containers no record or Compose claims, quarantined unreadable lifecycle records, an unreadable control-plane rebind journal, or a registry that cannot be enumerated. |
 | `runfree sessions` | List active sessions plus interrupted or unverified recovery evidence for this project. The CONTAINER TTY column reports each session's heartbeat: `attached, served until <aliveUntil>`, or `attached, NOT served since <lastHeartbeatAt> (heartbeat retrying)`. It also compares the proxy's session files with this project's records, without changing either: a session whose owning host process can be proved neither alive nor dead is named, with `runfree destroy --force` as the remedy, and session files no record claims are named with `runfree up` as the remedy. |
+| `runfree sessions --all` | List running sessions from every Runfree project on this machine, oldest first, with each one's project folder and the terminal it was started in. Works from any folder and without Docker. See [Find and stop sessions](#find-and-stop-sessions). |
+| `runfree sessions stop [session-id]` | Stop one running session from any folder. Without an ID, a terminal shows a picker. |
 | `runfree resume` | Pick and resume interrupted Claude, Codex, Pi, or Antigravity CLI work for the current project. |
 | `runfree resume --list` / `--json` | Inspect the current project's bounded recovery inventory offline without contacting Docker. |
 | `runfree resume --all` | Include interrupted work from every Runfree project; composes with `--list` or `--json`. |
@@ -114,6 +116,36 @@ The agent commands run the agent's configured command and pass it no extra
 arguments. An unknown flag, such as `runfree claude --resume`, is refused with
 `Unknown argument` before any project or Docker work; use `runfree resume` to
 resume a conversation.
+
+### Find and stop sessions
+
+```bash
+runfree sessions --all
+runfree sessions stop <session-id>
+runfree sessions stop
+```
+
+`runfree sessions --all` reads only this machine's session records. It does
+not show whether an agent is working or waiting for you. The STATE column
+says:
+
+| State | Meaning |
+| --- | --- |
+| `running` | The `runfree` process that owns the session is running. |
+| `stopping` | The session's cleanup has started. |
+| `owner gone` | The `runfree` process ended without cleanup, so the container may still run. Run `runfree up` in that project to remove it. |
+| `unproved` | Runfree cannot tell whether the owning process is running. |
+
+A session from before a restart of the machine is not listed; its container
+did not survive. Interrupted sessions are in `runfree resume --all`.
+
+`runfree sessions stop` ends the agent, even in the middle of a task, and
+returns when the session's cleanup is complete. Other sessions, and the
+project's proxy, keep running. With an ID it does not ask first; the picker
+does. It signals the owning `runfree` process only when it can prove that the
+process is the one that started the session. For `owner gone` and `unproved`
+it signals nothing, exits 1, and names the next step. A stopped interactive
+session is kept as interrupted, so `runfree resume` can offer it.
 
 ### Resume
 
