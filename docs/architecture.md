@@ -240,7 +240,7 @@ probe, the proxy and its Dockerfile, and project templates) are built from
 canonical sources and embedded in the CLI, as the
 [pipeline diagram](#runtime-asset-pipeline) shows. The build is reproducible:
 the same commit yields the same embedded assets and component digests on any
-machine. The CLI materializes the embedded version into XDG data before it
+host. The CLI materializes the embedded version into XDG data before it
 starts Docker Compose, and the agent image, proxy image, topology, and session
 template each have their own identity, so a change to one does not replace
 the others. Do not edit generated runtime assets by hand.
@@ -769,7 +769,7 @@ in [Headless runs](cli.md#headless-runs).
 ### Interrupted Session Recovery
 
 When a session ends badly (Docker stops, the host client is killed, or the
-machine restarts), the host keeps a record of it in the project's own state
+host restarts), the host keeps a record of it in the project's own state
 directory. A clean exit removes the record. Each record says which process
 and which boot started the session, so a reused process ID cannot make
 abandoned work look active. For Claude and Pi, the host chooses the
@@ -1008,10 +1008,10 @@ that no container publishes the port is the same everywhere. The CLI detects
 the backend once per run, and that one answer decides whether the relay
 should exist.
 
-**Backends.** Docker Desktop on this machine needs no relay: its host gateway
+**Backends.** Docker Desktop on the host needs no relay: its host gateway
 already reaches the host's loopback. A local, rootful Docker Engine on Linux
 gets the relay. Any other daemon (remote, rootless, reached over TCP or SSH,
-or another product) cannot reach this machine's loopback safely, so
+or another product) cannot reach the host's loopback safely, so
 `runfree host-service add` refuses it. The detection rules and the refusal
 text are in [cli.md](cli.md#host-services-on-linux).
 
