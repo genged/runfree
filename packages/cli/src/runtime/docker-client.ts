@@ -235,6 +235,21 @@ export function dockerExportCommand(containerId: string): Readonly<{ command: st
   return Object.freeze({ command: "docker", args: Object.freeze(["container", "export", containerId]) });
 }
 
+export type DockerSpawnCommand = Readonly<{ command: string; args: readonly string[] }>;
+
+/** `docker system dial-stdio`: a client that carries the daemon's API over its pipes (`docker-link.ts`). */
+export function dockerDialCommand(): DockerSpawnCommand {
+  return Object.freeze({ command: "docker", args: Object.freeze(["system", "dial-stdio"]) });
+}
+
+/** One root `docker exec` that stays open for `docker-link.ts` to send commands to. */
+export function dockerRootRunnerCommand(containerId: string, env: string, command: readonly string[]): DockerSpawnCommand {
+  return Object.freeze({
+    command: "docker",
+    args: Object.freeze(execArgs(containerId, command, { interactive: true, user: "0:0", env: [env] })),
+  });
+}
+
 /**
  * The same captured calls, returning promises, so independent Docker calls can
  * overlap. Runs only on an IO with `captureAsync`; on any other IO the first

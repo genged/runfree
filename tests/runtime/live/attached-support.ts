@@ -54,7 +54,7 @@ import {
 import { docker, dockerOrThrow } from "./docker.ts";
 import { describeOutput, type LiveFixture, type LiveRuntimeBackend, requireLiveRuntimeBackend } from "./fixture.ts";
 import { parseProbeAnswer, type ProbeAnswer } from "./proxy-answer.ts";
-import { cliCommand, sessionAdmissionCrashEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand, sessionAdmissionCrashCommand } from "../../support/prebuilt-entry.ts";
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 export const PROVISION_TIMEOUT_MS = 30 * 60_000;
 export const TEST_TIMEOUT_MS = 15 * 60_000;
@@ -147,9 +147,9 @@ export async function startAttachedLaunch(
 ): Promise<LaunchRun> {
   const holdDir = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-launch."));
   const child = childProcess.spawn(
-    process.execPath,
+    sessionAdmissionCrashCommand().command,
     [
-      ...sessionAdmissionCrashEntryArgv(),
+      ...sessionAdmissionCrashCommand().args,
       "--workspace",
       fixture.projectRoot,
       "--agent",
@@ -329,9 +329,9 @@ export async function startHeldLaunch(
 ): Promise<HeldLaunch> {
   const holdDir = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-held-launch."));
   const child = childProcess.spawn(
-    process.execPath,
+    sessionAdmissionCrashCommand().command,
     [
-      ...sessionAdmissionCrashEntryArgv(),
+      ...sessionAdmissionCrashCommand().args,
       "--workspace",
       fixture.projectRoot,
       "--agent",

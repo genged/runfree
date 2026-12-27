@@ -75,7 +75,7 @@ export const UNIT_BUNDLES: readonly BundleSpec[] = [
  */
 export const LIVE_BUNDLES: readonly BundleSpec[] = [
   CLI_BINARY,
-  { entry: SESSION_ADMISSION_CRASH_ENTRY_SOURCE, outfile: SESSION_ADMISSION_CRASH_BUNDLE_PATH, external: [] },
+  { entry: SESSION_ADMISSION_CRASH_ENTRY_SOURCE, outfile: SESSION_ADMISSION_CRASH_BUNDLE_PATH, external: [], compile: BUN_COMPILE_FLAGS },
   { entry: SESSION_ADMISSION_MATRIX_ENTRY_SOURCE, outfile: SESSION_ADMISSION_MATRIX_BUNDLE_PATH, external: [] },
 ];
 

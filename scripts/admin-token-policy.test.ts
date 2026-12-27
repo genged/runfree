@@ -3095,16 +3095,19 @@ describe("convergent proxy token store", () => {
       writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/token", refreshEverySeconds: 600 } });
       // One answer per watcher pass: `true` omits the validation marker,
       // "stale" serves an outdated one, `false` serves the valid one. A pass
-      // opens with the plan's marker-only observation; the precheck's later
-      // observations in the same pass get the same answer.
+      // proves the proxy exactly twice with both consumer statuses: once for
+      // the plan and its own precheck, once under the lock. Both get its answer.
       let answers: Array<boolean | "stale"> | undefined;
       let passes = 0;
+      let proofs = 0;
       let current: boolean | "stale" = false;
       const fakeDocker = installTokenSyncDockerFake({
         markerRefused: (script) => {
           if (!answers) return false;
-          const planObservation = !script.includes("held-token-names") && !script.includes("request-proxy-status") && !script.includes("firewall-status");
-          if (planObservation) current = answers[passes++] ?? false;
+          if (script.includes("request-proxy-status") && script.includes("firewall-status")) {
+            if (proofs % 2 === 0) current = answers[passes++] ?? false;
+            proofs += 1;
+          }
           return current;
         },
       });
@@ -3121,6 +3124,7 @@ describe("convergent proxy token store", () => {
       const watch = (passAnswers: Array<boolean | "stale">, env: NodeJS.ProcessEnv = ackEnv) => {
         answers = passAnswers;
         passes = 0;
+        proofs = 0;
         return runAdmin(() => credentialSyncIntent({
           verbose: false, watch: true, quiet: true, delayFirstSync: false, cacheSourceSecrets: true,
         }), {

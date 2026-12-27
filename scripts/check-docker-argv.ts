@@ -30,8 +30,8 @@ export type DockerLiteralAllowlistEntry = Readonly<{
 
 export const DOCKER_LITERAL_ALLOWLIST: Readonly<Record<string, DockerLiteralAllowlistEntry>> = {
   "packages/cli/src/runtime/docker-client.ts": {
-    reason: "owner: builds every non-session docker argv, sync and async, and the streamed export command",
-    count: 5,
+    reason: "owner: builds every non-session docker argv, sync and async, the streamed export command, and the two long-lived clients docker-link.ts reuses",
+    count: 7,
   },
 
   // sealed-session: every "docker" literal is either the SessionDockerCommand
@@ -77,6 +77,10 @@ export const DOCKER_LITERAL_ALLOWLIST: Readonly<Record<string, DockerLiteralAllo
   },
   "packages/cli/src/runtime/control-plane-rebind-budget.ts": {
     reason: "classifier: `command === \"docker\"` gates budget accounting by command name; builds no argv",
+    count: 1,
+  },
+  "packages/cli/src/runtime/docker-link.ts": {
+    reason: "classifier: `command !== \"docker\"` leaves every other command to spawnSync; its two clients' argv come from docker-client.ts",
     count: 1,
   },
   "packages/cli/src/runtime/session-admission-docker-gateway.ts": {

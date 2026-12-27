@@ -9,7 +9,6 @@
 // names by recomputing a product rule. Each is asked of the product or of the
 // daemon, so a test cannot keep passing after the real derivation changes.
 
-import childProcess from "node:child_process";
 import { countObserverDockerCall } from "./timing.ts";
 
 import {
@@ -17,13 +16,17 @@ import {
   PROJECT_ID_LABEL,
   RUNFREE_IMAGE_ROLE_LABEL,
 } from "../../../packages/cli/src/runtime/constants.ts";
+import { spawnSyncLinked } from "../../../packages/cli/src/runtime/docker-link.ts";
 import { describeOutput, type CaptureResult, type LiveFixture } from "./fixture.ts";
 
 const CAPTURE_MAX_BYTES = 8 * 1024 * 1024;
 
 export function docker(args: readonly string[]): CaptureResult {
   countObserverDockerCall();
-  const result = childProcess.spawnSync("docker", [...args], {
+  // The product's own transport: a suite of ~6,000 observations spends minutes
+  // starting Docker clients otherwise. `runtime-topology.live.test.ts` proves its
+  // answers equal the one-shot client's, which is what this relies on.
+  const result = spawnSyncLinked("docker", args, {
     encoding: "utf8",
     maxBuffer: CAPTURE_MAX_BYTES,
     stdio: ["ignore", "pipe", "pipe"],

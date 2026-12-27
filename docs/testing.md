@@ -15,7 +15,7 @@ Runfree separates tests by the boundary they prove.
 | Live runtime extended | `make test-runtime-extended` | The rest of the live suite | Crash recovery, rolling upgrades and proxy replacement, renewal under load, session-entry ordering, helper cleanup, audit mode |
 | Live git providers (gated, before a release) | `TEST_RUNTIME_GIT_PROVIDERS=github,gitlab` with `tests/runtime/live/git-https-provider.live.test.ts` | Source-backed CLI, real Docker, and a real GitHub and GitLab private repository | SSH remotes reaching the provider over HTTPS, injected git credentials, a clean anonymous failure, approved and denied pushes, and Git LFS batch classification; skipped unless the gate is set |
 | Live runtime smoke | `make test-runtime-smoke` | One tranche of the layer above (`runtime-topology`) | Fixture drift against the CLI, topology, capability floor, egress containment, and the CONNECT guard; a per-commit subset, not a substitute |
-| Live runtime stress | `make test-runtime-stress` | The live scale cases at full size, run by hand | Launches beside 10 and 24 held peers and 24 sessions across a proxy replacement; the gate runs the same cases with a few peers and sessions. Not part of any other target |
+| Live runtime stress | `make test-runtime-stress` | The live scale cases at full size, run by hand | Launches beside 10 and 24 held peers and 24 sessions across a proxy replacement. The gate carries a few sessions across a replacement and does not run the peer-scaling case, which measures cost. Not part of any other target |
 | Packaged CLI end to end | `make test-cli-e2e` | The compiled `dist/runfree` executable | Compilation, embedded assets, entrypoint, first-run workflows, safe refusals, and filesystem compatibility |
 | Packaged runtime end to end | `make test-cli-e2e-live` | The compiled executable plus real Docker | First startup, exact approvals, image build, managed session launch, reuse, and teardown |
 
@@ -32,6 +32,13 @@ other value leaves the live projects unregistered. The packaged live lane
 and `pnpm test` never select the live project. The live fixture and tranches spawn the
 Bun-prebuilt CLI and runner bundles from `tests/support/prebuilt-entry.ts`, and
 fall back to `tsx` when Bun is unavailable.
+
+The CLI reuses Docker clients (see
+[Reused Docker Clients](architecture.md#reused-docker-clients)). Unit tests use
+a fake `docker` that answers one process per call, so the Vitest config sets
+`RUNFREE_DOCKER_LINK=0` for them. `docker-link.test.ts` turns reuse on against a
+fake that speaks both protocols, and the live suite runs with it on. A case in
+`runtime-topology` compares reused and ordinary clients call by call.
 
 `pnpm test` loads each product module once per worker, not once per test file.
 A test file that replaces a module with a fake (`vi.mock` or `vi.doMock`) still

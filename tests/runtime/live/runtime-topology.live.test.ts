@@ -47,6 +47,8 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
+import { spawnSyncLinked } from "../../../packages/cli/src/runtime/docker-link.ts";
+import { servedSetReadScript } from "../../../packages/cli/src/runtime/session-file-publisher.ts";
 import { validateProxyNftablesTableJson } from "../../../packages/cli/src/proxy-nftables-proof.ts";
 import { AGENT_HOME, agentHomeMountParents } from "../../../packages/cli/src/runtime/agent-home-dirs.ts";
 import { NON_RESOLVING_CONNECT_PROBE_HOST } from "../../../packages/cli/src/runtime/probes.ts";
@@ -305,6 +307,47 @@ afterAll(async () => {
   if (standing) await standing.release();
   if (fixture) destroyLiveFixture(fixture, { keepHostState: process.env.TEST_RUNTIME_KEEP_PROJECT === "1" });
 }, PROVISION_TIMEOUT_MS);
+
+// The CLI and this suite's observers reuse long-lived Docker clients. This is
+// the proof they may: each kind of linked call answers what a client started
+// for that one call answers, against the real daemon and the real proxy.
+test("a linked Docker call answers exactly what a one-shot client answers", () => {
+  const root = (...command: string[]) => ["exec", "--user", "0:0", "-i", proxyId, ...command];
+  const label = ["--filter", `label=com.docker.compose.project=${project}`];
+  const calls: ReadonlyArray<Readonly<{ args: string[]; input?: string; json?: true }>> = [
+    { args: ["ps", "--all", "--quiet", "--no-trunc", ...label] },
+    { args: ["ps", "--quiet", ...label] },
+    { args: ["ps", "--all", ...label, "--format", "{{.Names}}"] },
+    { args: ["container", "inspect", proxyId, sessionId], json: true },
+    { args: ["inspect", proxyId, internalNetwork, agentImage], json: true },
+    { args: ["network", "inspect", internalNetwork, egressNetwork], json: true },
+    { args: ["image", "inspect", agentImage], json: true },
+    { args: ["inspect", "--format", '{{.Id}}\t{{.State.Running}}\t{{index .Config.Labels "com.docker.compose.service"}}\t{{index .Config.Labels "absent"}}', proxyId] },
+    { args: ["inspect", "--format", '{{.State.Running}}\t{{index .Config.Labels "absent"}}', proxyId] },
+    { args: ["inspect", "0".repeat(64)] },
+    { args: ["container", "top", sessionId, "-o", "pid,ppid,args"] },
+    { args: root("sh", "-c", "id; pwd; cat; echo err >&2; exit 7"), input: "stdin \u00e9\n" },
+    { args: root("sh", "-c", "kill -9 $$") },
+    { args: root("runfree-no-such-command") },
+    { args: root("node", "-e", 'process.stdout.write(JSON.stringify([process.argv.slice(1), require("fs").readFileSync(0, "utf8")])); process.exit(4)', "a", "-b"), input: "in" },
+    { args: root("node", "-e", servedSetReadScript()) },
+  ];
+  for (const { args, input, json } of calls) {
+    const options = { encoding: "utf8", input: input ?? "" } as const;
+    const plain = childProcess.spawnSync("docker", args, options);
+    const linked = spawnSyncLinked("docker", args, options);
+    // The daemon lists a container's mounts in a new random order per call.
+    const byDestination = (left: { Destination: string }, right: { Destination: string }) => left.Destination.localeCompare(right.Destination);
+    const shown = (text: string) => (json
+      ? (JSON.parse(text) as Array<{ Mounts?: Array<{ Destination: string }> }>).map((object) => (
+        object.Mounts ? { ...object, Mounts: [...object.Mounts].sort(byDestination) } : object))
+      : text);
+    expect({ status: linked.status, stdout: shown(linked.stdout), stderr: linked.stderr }, args.slice(0, 8).join(" "))
+      .toEqual({ status: plain.status, stdout: shown(plain.stdout), stderr: plain.stderr });
+  }
+  // Not vacuous: the root commands above ran through the proxy's runner.
+  expect(dockerOrThrow("link directory", ["exec", "--user", "0:0", proxyId, "stat", "-c", "%u %a", "/run/runfree-link/node"])).toBe("0 755");
+}, TEST_TIMEOUT_MS);
 
 describe("runtime topology and capability floor on real Docker", () => {
   test("worktrees created by sandbox Git remain usable on the host and vice versa", () => {

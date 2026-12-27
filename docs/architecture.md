@@ -375,6 +375,25 @@ Teardown of utilities and networks, forced or not, removes only exact Docker
 IDs that Runfree inspected and proved it owns. Names and runtime shape
 discover candidates but authorize nothing.
 
+### Reused Docker Clients
+
+One launch asks Docker and the proxy for many small things. Starting a Docker
+client for each would dominate its time, so the CLI keeps two clients open and
+reuses them:
+
+```text
+host CLI --> docker client --> Docker daemon         reads (list, inspect)
+         --> docker client --> root shell in proxy   root commands
+```
+
+Both are ordinary `docker` clients, started from the user's own Docker setup,
+so they reach the same daemon with the same rights as one started per call.
+The root channel is opened only in the project's proxy, never in a session
+container. An answer the reused client cannot give, and any refusal, comes
+from an ordinary client instead. A command that was sent but not answered is
+never sent again: the CLI treats its outcome as unknown and fails closed. Both
+clients close when idle and when the CLI exits.
+
 ### Session Admission
 
 The runtime admits one agent process per container, each with its own address
@@ -515,8 +534,11 @@ the lifecycle lock. Eligibility is published into the candidate before the
 selection flips, because a proxy without it serves nothing. The old proxy is
 gone once the candidate is created, so surviving sessions are unserved until
 each one's next heartbeat adopts the new selection and writes into the
-candidate. Recovery has a bounded project-wide allowance that ordinary
-launches cannot reset. Use `runfree runtime recover` to resume a pending
+candidate. The candidate is proved
+again before each durable step. The probes that show blocked traffic is really
+dropped run again only when something that decides their result has changed;
+everything Runfree controls that decides it is read each time. Recovery has a bounded
+project-wide allowance that ordinary launches cannot reset. Use `runfree runtime recover` to resume a pending
 transaction, or `runfree runtime recover --retry` to authorize a new allowance
 after repair. Recovery preserves the session network, CA pair, OAuth volume,
 and agent processes, never replays application writes, and preserves

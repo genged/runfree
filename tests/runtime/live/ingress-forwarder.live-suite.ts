@@ -19,7 +19,7 @@
 //         address refuses the forwarded port, while host→listener works.
 //   core  A project with no OAuth-capable MCP server gets no mcp-callback
 //         forwarder, no callback port file, and no bridge.
-//   core  Two concurrent `runfree claude` sessions, each with the whole
+//   core  Two `runfree claude` sessions started at the same moment, each with the whole
 //         callback two-hop (exact forwarder name/env/publication, the
 //         in-session port file and bridge, a host GET reaching the session's
 //         loopback listener with path and query intact, and the forwarder gone
@@ -30,8 +30,6 @@
 //         first instruction already sees the port file naming this session's
 //         forwarder port, and that forwarder started no later than the stub's
 //         record of it.
-//   core  Two launches started at the same moment get distinct callback ports
-//         and each a working two-hop path.
 //   core  `runfree shell` and `runfree mcp auth` ride the same lifecycle.
 //   ext   `runfree vnc` end to end: server bootstrap (RFB banner through the
 //         forward), loopback publication, ingress labels, clipboard off by
@@ -463,10 +461,40 @@ describe(`ingress forwarders are loopback-only, one-way, per-session, and torn d
   // runs the whole `assertCallbackTwoHop` contract and `endAndAssertCallbackGone`.
   coreTest("concurrent sessions get distinct callback ports, cannot reach each other's callback, and end independently", async () => {
     ensureMcpOAuthEligible();
-    const first = await launch(["claude"], "first session");
+    // Precondition: neither launch can find a port already taken by residue.
+    expect(projectIngressForwarders(projectId, "mcp-callback"), "a callback forwarder exists before the launches").toEqual([]);
+    // Both spawned in the same tick, neither awaited before the other starts:
+    // the port choice has to hold up under the race. Each finds its own
+    // session by its lifecycle record's host pid. A launch beside a session
+    // that already has its callback is the warm-peer case of part 3.
+    const settled = await Promise.allSettled([
+      launch(["claude"], "first session", undefined, { byOwnerPid: true }),
+      launch(["claude"], "second session", undefined, { byOwnerPid: true }),
+    ]);
+    const rejected = settled.find((result): result is PromiseRejectedResult => result.status === "rejected");
+    if (rejected) throw rejected.reason;
+    const [first, second] = settled.map((result) => (result as PromiseFulfilledResult<CliLaunch>).value) as [CliLaunch, CliLaunch];
+    expect(second.session.containerId, "both launches resolved to one session").not.toBe(first.session.containerId);
+    // Before anything else touches the first session: its agent's very first
+    // instruction found the port file, and the forwarder it names had started
+    // by then. The record is container-local, so no earlier session's can
+    // stand in for it.
+    const [atStart, ...extra] = callbackForwardersForSession(projectId, first.session.sessionId);
+    expect(extra, `${first.label}: more than one callback forwarder names the session`).toEqual([]);
+    if (!atStart) throw new Error(`${first.label}: no callback forwarder names the session`);
+    const observed = await awaitStartObservation(inspectOrThrow(first.session.containerId, first.label), first.label);
+    expect(observed.content, `${first.label}: what the agent's first instruction found at ${CALLBACK_PORT_FILE}`).toBe(atStart.port);
+    const startedAt = inspectOrThrow(atStart.id, first.label).State?.StartedAt ?? "";
+    expect(
+      dockerTimestampNs(startedAt) <= observed.mtimeNs,
+      `${first.label}: the forwarder started at ${startedAt}, after the agent's record (mtime ${observed.mtimeNs} ns)`,
+    ).toBe(true);
+
     const a = await assertCallbackTwoHop(first);
-    const second = await launch(["claude"], "second session");
     const b = await assertCallbackTwoHop(second);
+    expect(a.forwarder.id, `${first.label}: the two-hop forwarder is not the one its agent started with`).toBe(atStart.id);
+    expect(allCallbackForwarders(projectId).map((forwarder) => forwarder.id).sort(), "callback forwarders beyond the two launches'")
+      .toEqual([a.forwarder.id, b.forwarder.id].sort());
 
     expect(b.forwarder.port, "two live sessions share one callback port").not.toBe(a.forwarder.port);
     expect(b.forwarder.id).not.toBe(a.forwarder.id);
@@ -489,58 +517,6 @@ describe(`ingress forwarders are loopback-only, one-way, per-session, and torn d
     await awaitHostReach(a.forwarder.port, "/callback/after-peer-ended", a.listener, "A after B ended");
 
     await endAndAssertCallbackGone(first, a.forwarder);
-  }, TEST_TIMEOUT_MS);
-
-  coreTest("the port file and the forwarder exist before the agent's first instruction", async () => {
-    ensureMcpOAuthEligible();
-    // The record is container-local, so no earlier session's record can
-    // stand in for this launch's: the container is new.
-    const run = await launch(["claude"], "first-instruction session");
-    const session = inspectOrThrow(run.session.containerId, run.label);
-    // Read once, at attach, never polled: a forwarder that only appeared later
-    // would be a setup that finished after the handoff.
-    const forwarders = callbackForwardersForSession(projectId, run.session.sessionId);
-    expect(forwarders, `${run.label}: callback forwarders naming the session at attach`).toHaveLength(1);
-    const [forwarder] = forwarders;
-
-    const observed = await awaitStartObservation(session, run.label);
-    expect(observed.content, `${run.label}: what the agent's first instruction found at ${CALLBACK_PORT_FILE}`).toBe(forwarder.port);
-    const startedAt = inspectOrThrow(forwarder.id, run.label).State?.StartedAt ?? "";
-    expect(
-      dockerTimestampNs(startedAt) <= observed.mtimeNs,
-      `${run.label}: the forwarder started at ${startedAt}, after the agent's record (mtime ${observed.mtimeNs} ns)`,
-    ).toBe(true);
-
-    // The same forwarder carries the whole two-hop path, and leaves with the session.
-    const hop = await assertCallbackTwoHop(run);
-    expect(hop.forwarder.id, `${run.label}: the two-hop forwarder is not the one present at attach`).toBe(forwarder.id);
-    await endAndAssertCallbackGone(run, hop.forwarder);
-  }, TEST_TIMEOUT_MS);
-
-  coreTest("two launches started at the same moment get distinct callback ports", async () => {
-    ensureMcpOAuthEligible();
-    // Precondition: neither launch can find a port already taken by residue.
-    expect(projectIngressForwarders(projectId, "mcp-callback"), "a callback forwarder exists before the launches").toEqual([]);
-    // Both spawned in the same tick, neither awaited before the other starts.
-    // Each finds its own session by its lifecycle record's host pid.
-    const settled = await Promise.allSettled([
-      launch(["claude"], "simultaneous launch A", undefined, { byOwnerPid: true }),
-      launch(["claude"], "simultaneous launch B", undefined, { byOwnerPid: true }),
-    ]);
-    const rejected = settled.find((result): result is PromiseRejectedResult => result.status === "rejected");
-    if (rejected) throw rejected.reason;
-    const [first, second] = settled.map((result) => (result as PromiseFulfilledResult<CliLaunch>).value);
-    expect(second.session.containerId, "both launches resolved to one session").not.toBe(first.session.containerId);
-
-    const a = await assertCallbackTwoHop(first);
-    const b = await assertCallbackTwoHop(second);
-    expect(b.forwarder.port, "two simultaneous launches share one callback port").not.toBe(a.forwarder.port);
-    expect(b.forwarder.id).not.toBe(a.forwarder.id);
-    expect(allCallbackForwarders(projectId).map((forwarder) => forwarder.id).sort(), "callback forwarders beyond the two launches'")
-      .toEqual([a.forwarder.id, b.forwarder.id].sort());
-
-    await endAndAssertCallbackGone(first, a.forwarder);
-    await endAndAssertCallbackGone(second, b.forwarder);
   }, TEST_TIMEOUT_MS);
 
   coreTest("runfree shell gets its own two-hop callback with the same lifecycle", async () => {

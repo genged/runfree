@@ -41,6 +41,7 @@ import {
   type DenyByDefaultObservationV1,
 } from "./control-plane-deny-proof.ts";
 import { EPHEMERAL_HELPER_FENCE_REQUIRED, runEphemeralHelper, type EphemeralHelperFence } from "./ephemeral-helper.ts";
+import type { ProvedDenials } from "./proved-denials.ts";
 import { ephemeralHelperAddress } from "./session-container-reconciliation.ts";
 
 export type RuntimeTopologyIssue = {
@@ -85,6 +86,8 @@ export type RuntimeTopologyOptions = {
    * Required: the validator never detects the backend on its own.
    */
   hostServiceRelay: HostServiceRelayMode;
+  /** Set only by a proxy replacement, which proves one candidate many times. */
+  provedDenials?: ProvedDenials;
 };
 
 /** The one `ExtraHosts` entry the proxy service carries (compose.yaml, literal). */
@@ -638,9 +641,21 @@ function validateTopology(
     expectedEgressSource: proxyEgress?.IPAddress,
     ...(warm ? { warm: warm.firewall } : {}),
     ...(options.effectiveHostServices ? { effectiveHostServices: options.effectiveHostServices } : {}),
+    ...(options.provedDenials ? {
+      denials: {
+        proved: options.provedDenials,
+        topology: {
+          proxy: [proxyId, proxy.State ?? null],
+          networks: [network, inspectedEgressNetwork].map((inspected) => inspected
+            ? [inspected.Id ?? null, inspected.Internal ?? null, inspected.EnableIPv6 ?? null, inspected.Options ?? null, inspected.IPAM ?? null]
+            : null),
+          helperImage: options.helperImage ?? (isActiveRuntimePlan(input) ? input.activeRuntime.agentImage : null),
+        },
+      },
+    } : {}),
   });
 
-  if (isActiveRuntimePlan(input) && network?.Id !== undefined && !warm) {
+  if (isActiveRuntimePlan(input) && network?.Id !== undefined && !warm && !firewallProof.denialsProved) {
     // Per-session confinement of the agent *position*: the same direct-egress
     // denial probes, run in ONE ephemeral helper on agent_internal rather than
     // one container per probe (L3). These prove properties of the network
@@ -765,5 +780,6 @@ function validateTopology(
     }
   }
 
+  if (messages.length === 0) options.provedDenials?.record(firewallProof.denialKey);
   return topologyValidationResult(messages, denyByDefaultBaseObservation);
 }
