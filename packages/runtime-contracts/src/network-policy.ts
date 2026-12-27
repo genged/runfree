@@ -571,6 +571,10 @@ export function validateNetworkPolicy(raw: unknown, policyPath = INLINE_POLICY_L
           if (!host) continue;
 
           const existing = seenHosts.get(host);
+          if (existing === legacyGroup) {
+            issues.push(`${host} appears more than once in legacy domains.${legacyGroup}`);
+            continue;
+          }
           if (existing) {
             issues.push(`${host} appears in both "${existing}" and "${legacyGroup}"`);
             continue;

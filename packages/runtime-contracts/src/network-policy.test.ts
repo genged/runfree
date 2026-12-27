@@ -136,6 +136,38 @@ describe("request-shape policy validation", () => {
       .toContain("policy must not define both hosts and legacy domains");
   });
 
+  test("names a duplicate host inside one legacy domain group as a repeat, not a group collision", () => {
+    const issues = validationIssues({ domains: { g: ["a.com", "a.com"] } });
+    expect(issues).toEqual(["a.com appears more than once in legacy domains.g"]);
+    expect(issues.some((issue) => /appears in both/.test(issue))).toBe(false);
+  });
+
+  test("names a normalized duplicate host inside one legacy domain group as a repeat", () => {
+    expect(validationIssues({ domains: { g: ["a.com", "A.com"] } })).toEqual([
+      "A.com must be stored lowercase",
+      "A.com must be stored as exact normalized hostname a.com",
+      "a.com appears more than once in legacy domains.g",
+    ]);
+  });
+
+  test("refuses a trailing-dot host in a legacy domain group before any duplicate check", () => {
+    expect(validationIssues({ domains: { g: ["a.com", "A.com."] } })).toEqual([
+      "A.com. must be stored lowercase",
+      "A.com.: hostnames must not end with a dot",
+    ]);
+  });
+
+  test("keeps the cross-group message for a host in two legacy domain groups", () => {
+    expect(validationIssues({ domains: { g: ["a.com"], h: ["a.com"] } }))
+      .toEqual(['a.com appears in both "g" and "h"']);
+  });
+
+  test("accepts distinct hosts across legacy domain groups", () => {
+    const loaded = validateNetworkPolicy({ domains: { g: ["a.com"], h: ["b.com"] } });
+    expect(loaded.allowedHosts).toEqual(["a.com", "b.com"]);
+    expect(loaded.raw.hosts).toEqual(["a.com", "b.com"]);
+  });
+
   test("the effective policy loader still accepts an IP-literal host; desired validation refuses it (R20)", () => {
     expect(validationIssues({ hosts: ["127.0.0.1"], tokens: {} })).toEqual([]);
     expect(isIpLiteralHostname("::1")).toBe(true);
