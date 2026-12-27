@@ -15,6 +15,7 @@ Runfree separates tests by the boundary they prove.
 | Live runtime extended | `make test-runtime-extended` | The rest of the live suite | Crash recovery, rolling upgrades and proxy replacement, renewal under load, session-entry ordering, helper cleanup, audit mode |
 | Live git providers (gated, before a release) | `TEST_RUNTIME_GIT_PROVIDERS=github,gitlab` with `tests/runtime/live/git-https-provider.live.test.ts` | Source-backed CLI, real Docker, and a real GitHub and GitLab private repository | SSH remotes reaching the provider over HTTPS, injected git credentials, a clean anonymous failure, approved and denied pushes, and Git LFS batch classification; skipped unless the gate is set |
 | Live runtime smoke | `make test-runtime-smoke` | One tranche of the layer above (`runtime-topology`) | Fixture drift against the CLI, topology, capability floor, egress containment, and the CONNECT guard; a per-commit subset, not a substitute |
+| Live runtime, affected files | `make test-runtime-changed` | The live files a change can affect, on a CLI build with recording added | The same faults as the files it runs, for daily work. Never a substitute for core or the release gate: see [Affected Live Tests](#affected-live-tests) |
 | Live runtime stress | `make test-runtime-stress` | The live scale cases at full size, run by hand | Launches beside 10 and 24 held peers and 24 sessions across a proxy replacement. The gate carries a few sessions across a replacement and does not run the peer-scaling case, which measures cost. Not part of any other target |
 | Packaged CLI end to end | `make test-cli-e2e` | The compiled `dist/runfree` executable | Compilation, embedded assets, entrypoint, first-run workflows, safe refusals, and filesystem compatibility |
 | Packaged runtime end to end | `make test-cli-e2e-live` | The compiled executable plus real Docker | First startup, exact approvals, image build, managed session launch, reuse, and teardown |
@@ -103,6 +104,42 @@ TEST_RUNTIME_BACKEND=docker-desktop scripts/run-cli-e2e.sh --live
 Set `KEEP_TMP=1` to retain disposable worlds. Each failure prints the command,
 working directory, outcome kind, captured output, declared environment names,
 and a bounded world tree. Known secret values are redacted.
+
+## Affected Live Tests
+
+`make test-runtime-changed` runs only the live files a change can affect. Each
+file that passes leaves a record of the functions it ran, in every process it
+started, and of its other inputs. The file runs again when one of those
+changes.
+
+```text
+change --> compare with the record --> run those live files --> new record
+```
+
+- The first run on a host has no record, so it runs every live file.
+- File contents are compared, not commits, so uncommitted changes count.
+  Comments and types do not.
+- A change to the proxy, an image, a dependency, the test setup, or a file
+  the tool does not recognize runs every live file.
+- A file that fails, or whose record does not show the CLI running, leaves no
+  record and runs again.
+- The record is one file per Docker backend in the developer cache. Every
+  worktree shares it, and nobody edits it.
+
+`make test-runtime-changed-plan` prints the choice and the reason for each
+file, and runs nothing. After a change that every launch runs through, it
+names every file.
+
+The record holds what a file ran when it last passed. A result that depends on
+something else, such as the network, the Docker version, or time, does not
+make a file run again. Run `make test-runtime-core` for every change it covers
+and `make test-runtime` before a release, as before.
+
+The CLI's code is grouped in layers, and a file may import only from its own
+layer or one below. `make test-static` fails on a new upward import
+(`scripts/check-import-direction.ts`). Imports that already point up are in a
+list that may only get shorter. Fewer of them means fewer live files per
+change.
 
 ## Packaged Scenario Scope
 

@@ -22,7 +22,7 @@ import path from "node:path";
 
 import { APPROVAL_HEADLESS_DENIED_EVENT_PREFIX } from "@runfree/runtime-contracts/write-approvals";
 import { BUILTIN_AGENT_DESCRIPTORS, builtinAgent } from "../agents.ts";
-import { runHeadlessAgentRuntime, type HeadlessRuntimeHooks, type HeadlessRuntimeResult } from "../runtime.ts";
+import type { HeadlessRuntimeHooks, HeadlessRuntimeResult } from "../runtime.ts";
 import { deferSignalExit } from "../signal-exit.ts";
 import { createHeadlessRuntimeIO, enterHeadlessTerminalMode } from "../terminal-mode.ts";
 import { forbidCredentialInteraction } from "../admin/credential-interaction.ts";
@@ -165,8 +165,10 @@ export type HeadlessRunDeps = Readonly<{
   credentialPreflight: (context: RuntimeContext, io: RuntimeIO) => Promise<number>;
 }>;
 
-const DEFAULT_DEPS: HeadlessRunDeps = Object.freeze({
-  runtime: runHeadlessAgentRuntime,
+/** The backend that starts the run supplies its runtime; the rest has defaults. */
+export type HeadlessRunOverrides = Partial<HeadlessRunDeps> & Pick<HeadlessRunDeps, "runtime">;
+
+const DEFAULT_DEPS: Omit<HeadlessRunDeps, "runtime" | "finalEventGraceMs"> = Object.freeze({
   launch: launchHeadlessAgentThroughAdmission,
   createSpawner: (sinks: HeadlessForegroundSinks) => createHeadlessForegroundSpawner(sinks),
   writePosture: headlessAskExposure,
@@ -178,7 +180,6 @@ const DEFAULT_DEPS: HeadlessRunDeps = Object.freeze({
     const timer = setTimeout(fire, ms);
     return () => clearTimeout(timer);
   },
-  finalEventGraceMs: headlessFinalEventGraceMs(process.env),
   now: () => new Date(),
   stdout: (line: string) => console.log(line),
   credentialPreflight: (context: RuntimeContext, io: RuntimeIO) => io.admin({ kind: "unattended-credential-check" }, context),
@@ -289,9 +290,9 @@ export async function runHeadlessAgent(
   baseIO: RuntimeIO,
   agentName: string,
   options: HeadlessRunOptions,
-  overrides: Partial<HeadlessRunDeps> = {},
+  overrides: HeadlessRunOverrides,
 ): Promise<number> {
-  const deps: HeadlessRunDeps = { ...DEFAULT_DEPS, ...overrides };
+  const deps: HeadlessRunDeps = { ...DEFAULT_DEPS, finalEventGraceMs: headlessFinalEventGraceMs(process.env), ...overrides };
   try {
     assertBuiltinLaunchAgent(agentName);
   } catch (error) {

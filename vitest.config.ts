@@ -1,6 +1,7 @@
 import { defineConfig, type TestProjectConfiguration } from "vitest/config";
 
 import { LIVE_RUNTIME_PROJECT, selectLiveProjects } from "./tests/runtime/live/backends.ts";
+import { LIVE_RECORD_ENV, liveMarksPlugin } from "./scripts/live-impact/vitest-recording.ts";
 import { moduleReplacingTestFiles } from "./tests/support/module-replacing-tests.ts";
 import { CORE_LIVE_FILES, MIXED_LIVE_FILES, selectedLiveTier } from "./tests/runtime/live/tiers.ts";
 import {
@@ -182,8 +183,13 @@ const commonExclude = [
   "node_modules/**",
 ];
 
+// Set by `scripts/live-impact.ts`: the run also records which functions each
+// live file runs. A process per file, so none hides behind another's.
+const liveRecordFolder = process.env[LIVE_RECORD_ENV];
+
 const liveRuntimeProject: TestProjectConfiguration = {
   extends: true,
+  ...(liveRecordFolder ? { plugins: [liveMarksPlugin(import.meta.dirname, liveRecordFolder)] } : {}),
   test: {
     name: LIVE_RUNTIME_PROJECT,
     include: liveRuntimeInclude,
@@ -218,7 +224,8 @@ const liveRuntimeProject: TestProjectConfiguration = {
     // `TEST_RUNTIME_WORKERS=1`, because the cap reads total memory, not free.
     pool: "forks",
     maxWorkers: selectedLiveRuntimeWorkers(),
-    isolate: false,
+    isolate: liveRecordFolder !== undefined,
+    ...(liveRecordFolder ? { setupFiles: ["scripts/live-impact/vitest-setup.ts"] } : {}),
     // A hang backstop far above any healthy tranche, not a budget. The tranches
     // bound their own live work; this only stops a run that has already lost
     // its way from hanging forever.
