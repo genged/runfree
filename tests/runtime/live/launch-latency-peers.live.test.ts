@@ -31,7 +31,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
-import { PEER_LOCK_LEASE_ENV, servedSessionFiles, startRunfree } from "./attached-support.ts";
+import { CONSUMER_CONVERGENCE_TIMEOUT_MS, enforcedSessionSetIps, PEER_LOCK_LEASE_ENV, servedSessionFiles, servedSourceIps, startRunfree } from "./attached-support.ts";
 import {
   composeProjectName,
   composeServiceContainerId,
@@ -236,6 +236,15 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
       for (const peer of peers) {
         expect(dockerOrThrow("peer state", ["inspect", "-f", "{{.State.Running}}", peer.container])).toBe("true");
       }
+      // Both consumers serve exactly the peer again: the launch neither widened
+      // the served set nor took the peer's address out of it.
+      const project = composeProjectName(fixture);
+      const proxyId = composeServiceContainerId(project, "proxy");
+      const network = internalNetworkId(project);
+      const expected = peers.map((peer) => containerAddressOnNetwork(peer.container, network)).sort();
+      await waitUntil(() => (servedSourceIps(proxyId).join() === expected.join()
+        && [...enforcedSessionSetIps(proxyId)].sort().join() === expected.join() ? true : undefined),
+      CONSUMER_CONVERGENCE_TIMEOUT_MS, `both consumers to serve exactly ${expected.join(", ")}`);
     } finally {
       releaseHoldMarker(fixture);
       await endHeldPeers(peers);
