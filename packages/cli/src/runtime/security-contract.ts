@@ -409,22 +409,37 @@ export function runtimeSecurityContractProbeScript(container: RuntimeContainerCo
     "set +e",
     ": runfree_security_contract_probe",
   ];
+  // One `findmnt` per mount, split by the shell: this runs several times per
+  // launch, and a process per field was most of the proxy's work in one. Raw
+  // output escapes a space inside a field, so an odd mount cannot shift them.
+  // A lookup that finds nothing reports empty fields with status 0: the
+  // validator then judges the mount absent, a boundary violation, rather than
+  // unobserved.
+  if (container.mounts.length > 0) {
+    commands.push([
+      "newline='",
+      "'",
+    ].join("\n"));
+  }
   for (const mount of container.mounts) {
     commands.push([
       `target=${shellSingleQuote(mount.containerPath)}`,
-      "actual=$(findmnt -T \"$target\" -n -o TARGET 2>/dev/null | head -n 1)",
-      "target_status=$?",
-      "fstype=$(findmnt -T \"$target\" -n -o FSTYPE 2>/dev/null | head -n 1)",
-      "options=$(findmnt -T \"$target\" -n -o OPTIONS 2>/dev/null | head -n 1)",
-      "printf 'mount\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$target\" \"$target_status\" \"$actual\" \"$fstype\" \"$options\"",
+      "row=$(findmnt -T \"$target\" -n -r -o TARGET,FSTYPE,OPTIONS 2>/dev/null)",
+      "row=${row%%\"$newline\"*}",
+      "actual=${row%% *}",
+      "row=${row#\"$actual\"}; row=${row# }",
+      "fstype=${row%% *}",
+      "row=${row#\"$fstype\"}; options=${row# }",
+      "printf 'mount\\t%s\\t0\\t%s\\t%s\\t%s\\n' \"$target\" \"$actual\" \"$fstype\" \"$options\"",
     ].join("; "));
   }
   for (const content of container.contentChecks) {
     commands.push([
       `target=${shellSingleQuote(content.containerPath)}`,
       "if [ -e \"$target\" ]; then",
-      "  digest=$(sha256sum \"$target\" 2>/dev/null | awk '{print $1}')",
-      "  status=$?",
+      "  digest=$(sha256sum \"$target\" 2>/dev/null)",
+      "  digest=${digest%% *}",
+      "  status=0",
       "else",
       "  digest=",
       "  status=1",
