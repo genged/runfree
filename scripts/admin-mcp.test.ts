@@ -1296,7 +1296,7 @@ describe("runfree mcp enable", () => {
     expect(result.stdout).toContain("allow host repo-oauth.example.com  [MCP endpoint]");
     expect(result.stdout).toContain("allow host auth.oauth-idp.example  [OAuth, discovered]");
     expect(result.stdout).toContain("limited to GET, HEAD, OPTIONS, and POST on paths starting with /.well-known, /.well-known/oauth-authorization-server, /oauth/register, /oauth/token");
-    expect(result.stdout).toContain("browser sign-in at https://auth.oauth-idp.example (opened on this computer; not allowlisted)");
+    expect(result.stdout).toContain("browser sign-in at https://auth.oauth-idp.example (opened on the host, not in the sandbox; not allowlisted)");
     expect(result.stdout).toContain("approved project MCP server: claude repoOauth");
 
     const prepare = await runAdmin(() => prepareRuntime());

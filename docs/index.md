@@ -8,7 +8,7 @@ page is the map.
 | Document | When you need it |
 | --- | --- |
 | [Command reference](cli.md) | Every command, flag, and workflow |
-| [Host services](cli.md#host-services) | Letting the agent use a service that runs on your machine's loopback |
+| [Host services](cli.md#host-services) | Letting the agent use a service that runs on the host's loopback |
 | [Team workflow](team-workflow.md) | Sharing policy across a team without sharing credentials |
 | [Troubleshooting](troubleshooting.md) | A refusal you do not understand, or a runtime that will not start |
 | [What's new in 0.8.0](whats-new-0.8.0.md) | Linux with Docker Engine, 1Password connection sources, runs that never prompt |
