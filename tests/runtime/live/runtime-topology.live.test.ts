@@ -326,7 +326,6 @@ test("a linked Docker call answers exactly what a one-shot client answers", () =
     { args: ["inspect", "--format", '{{.State.Running}}\t{{index .Config.Labels "absent"}}', proxyId] },
     { args: ["inspect", "0".repeat(64)] },
     { args: ["container", "top", sessionId, "-o", "pid,ppid,args"] },
-    { args: ["info", "--format", "{{.ServerVersion}}"] },
     { args: root("sh", "-c", "id; pwd; cat; echo err >&2; exit 7"), input: "stdin \u00e9\n" },
     { args: root("sh", "-c", "kill -9 $$") },
     { args: root("runfree-no-such-command") },

@@ -5534,7 +5534,9 @@ export type ServiceDiffEntry = {
 
 export function dockerAvailable(): boolean {
   if (!commandExists("docker")) return false;
-  return adminDockerClient().info("{{.ServerVersion}}").status === 0;
+  // No `--format`: with one, Docker exits 0 although the daemon answered with
+  // an error, and a caller would then read a running proxy as absent.
+  return adminDockerClient().info().status === 0;
 }
 
 export function composeProject(): string | undefined {

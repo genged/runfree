@@ -537,7 +537,7 @@ each one's next heartbeat adopts the new selection and writes into the
 candidate. The candidate is proved
 again before each durable step. The probes that show blocked traffic is really
 dropped run again only when something that decides their result has changed;
-everything that decides it is read each time. Recovery has a bounded
+everything Runfree controls that decides it is read each time. Recovery has a bounded
 project-wide allowance that ordinary launches cannot reset. Use `runfree runtime recover` to resume a pending
 transaction, or `runfree runtime recover --retry` to authorize a new allowance
 after repair. Recovery preserves the session network, CA pair, OAuth volume,
