@@ -145,9 +145,9 @@ export async function launchConfiguredAgentThroughAdmission(
  * grace and tears the session down; a second signal shortens that grace to
  * none. The process then exits 128+signal, as a signal-terminated run does.
  */
-async function withSignalCancellation(
+export async function withSignalCancellation(
   signals: SessionLaunchSignalSource,
-  launch: (cancellation: SessionLaunchCancellation) => Promise<SessionAdmissionLaunchOutcome>,
+  launch: (cancellation: SessionLaunchCancellation) => Promise<Readonly<{ status: number | null }>>,
 ): Promise<number> {
   const releaseSignalExit = deferSignalExit();
   const cancel = new AbortController();

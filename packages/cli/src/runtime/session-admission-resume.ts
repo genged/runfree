@@ -13,8 +13,10 @@ import {
 import {
   createInternalSessionAdmissionDriver,
   type SessionAdmissionLaunchOptions,
+  type SessionLaunchCancellation,
 } from "./session-admission-driver.ts";
 import { BUILTIN_SESSION_ADMISSION_PROBE_AGENTS, type SessionAdmissionProbeAgent } from "./session-admission-probe.ts";
+import { withSignalCancellation, type SessionLaunchSignalSource } from "./session-public-launch.ts";
 import type { SessionContainerForegroundSpawner } from "./session-container-start.ts";
 import {
   preparedRuntimeContext,
@@ -44,6 +46,8 @@ export type SessionAdmissionResumeInput = Readonly<{
   item: RecoveryItem;
   foregroundSpawner?: SessionContainerForegroundSpawner;
   reprepare?: () => Promise<PreparedRuntime>;
+  /** The host's stop signals; `process` outside tests. */
+  signals?: SessionLaunchSignalSource;
 }>;
 
 function builtinProbeAgent(agent: string): SessionAdmissionProbeAgent {
@@ -72,6 +76,22 @@ function builtinProbeAgent(agent: string): SessionAdmissionProbeAgent {
  */
 export async function resumeInterruptedSessionThroughAdmission(
   input: SessionAdmissionResumeInput,
+): Promise<SessionAdmissionResumeResult> {
+  // A resumed session ends on a host signal exactly as a fresh one does.
+  // Without this, a closed terminal or `runfree sessions stop` ended only the
+  // host process and left the container running with no owner.
+  let consumed = false;
+  const status = await withSignalCancellation(input.signals ?? process, async (cancellation) => {
+    const result = await resumeUnderCancellation(input, cancellation);
+    consumed = result.consumed;
+    return result;
+  });
+  return Object.freeze({ status, consumed });
+}
+
+async function resumeUnderCancellation(
+  input: SessionAdmissionResumeInput,
+  cancellation: SessionLaunchCancellation,
 ): Promise<SessionAdmissionResumeResult> {
   const { io, item } = input;
   const agent = builtinProbeAgent(item.agent);
@@ -105,7 +125,7 @@ export async function resumeInterruptedSessionThroughAdmission(
             pickerWarned = true;
             emit({ severity: "warning", message: pickerWarning });
           }
-          const outcome = await driver.launchBuiltin(agent, current.resume);
+          const outcome = await driver.launchBuiltin(agent, { ...current.resume, cancellation });
           return {
             status: typeof outcome.status === "number" ? outcome.status : 1,
             // A second Docker stop while this resume was attached keeps the
