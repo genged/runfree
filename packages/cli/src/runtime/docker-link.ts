@@ -1,7 +1,7 @@
-// One reused `docker` client per process, for the calls a runtime makes many
+// One reused docker client per process, for the calls a runtime makes many
 // times.
 //
-// A warm launch used to start about ninety `docker` clients. Each start costs
+// A warm launch used to start about ninety docker clients. Each start costs
 // 10-40 ms, and each `docker exec` costs 60-190 ms more, because the daemon
 // builds a new process in the container and most of the sealed scripts start
 // Node there. Two long-lived clients replace them:
@@ -10,7 +10,7 @@
 //            ──fifo── docker exec -i <proxy>   ──── root runner    root execs
 //
 // What does not change:
-//   - Every call still goes through the `docker` client on PATH, with the
+//   - Every call still goes through the docker client on PATH, with the
 //     caller's environment, so the context, endpoint, and credentials are the
 //     ones Docker itself selects.
 //   - The runner is a root `docker exec` in the proxy, as each call was. It
@@ -29,6 +29,8 @@ import * as childProcess from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+
+import { dockerDialCommand, dockerRootRunnerCommand, type DockerSpawnCommand } from "./docker-client.ts";
 
 export const DOCKER_LINK_ENV = "RUNFREE_DOCKER_LINK";
 
@@ -60,7 +62,7 @@ class PipedClient {
   private readonly child: childProcess.ChildProcess;
   private open = true;
 
-  constructor(args: readonly string[], env: NodeJS.ProcessEnv | undefined) {
+  constructor({ command, args }: DockerSpawnCommand, env: NodeJS.ProcessEnv | undefined) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-link-"));
     const toChild = path.join(dir, "in");
     const fromChild = path.join(dir, "out");
@@ -86,7 +88,7 @@ class PipedClient {
       close(placeholder);
       const readFd = openFifo(fromChild, O_RDONLY | O_NONBLOCK);
       const childOut = openFifo(fromChild, O_WRONLY);
-      this.child = childProcess.spawn("docker", [...args], { env, stdio: [childIn, childOut, "ignore"] });
+      this.child = childProcess.spawn(command, [...args], { env, stdio: [childIn, childOut, "ignore"] });
       this.child.on("error", () => {});
       this.child.unref();
       close(childIn);
@@ -247,10 +249,9 @@ class ProxyRunner {
   private retired = false;
 
   constructor(containerId: string, env: NodeJS.ProcessEnv | undefined, deadline: number) {
-    this.client = new PipedClient([
-      "exec", "--interactive", "--user", "0:0", "--env", "BUN_BE_BUN=1", containerId,
+    this.client = new PipedClient(dockerRootRunnerCommand(containerId, "BUN_BE_BUN=1", [
       "/app/proxy/runfree-proxy", "--no-env-file", "-e", PROXY_RUNNER_SCRIPT,
-    ], env);
+    ]), env);
     try {
       while (!this.answers.delete(0)) this.accept(this.client.read(deadline));
     } catch (error) {
@@ -440,7 +441,7 @@ class ApiLink {
   private buffered = Buffer.alloc(0);
 
   constructor(env: NodeJS.ProcessEnv | undefined, deadline: number) {
-    this.client = new PipedClient(["system", "dial-stdio"], env);
+    this.client = new PipedClient(dockerDialCommand(), env);
     try {
       if (this.get("/_ping", deadline).status !== 200) throw new LinkClosed("the daemon did not answer");
     } catch (error) {
@@ -680,7 +681,7 @@ function parseInfo(args: readonly string[]): ApiRead | undefined {
   };
 }
 
-/** The daemon read a `docker` argv asks for, or undefined when only the one-shot client can answer it. */
+/** The daemon read a docker argv asks for, or undefined when only the one-shot client can answer it. */
 export function parseApiRead(args: readonly string[]): ApiRead | undefined {
   return parseList(args) ?? parseInspect(args) ?? parseTop(args) ?? parseInfo(args);
 }
@@ -852,7 +853,7 @@ function withKillSignal(result: SpawnResult, { killSignal }: childProcess.SpawnS
 }
 
 /**
- * `spawnSync` for a captured call (text output). A `docker` call this file
+ * `spawnSync` for a captured call (text output). A docker call this file
  * knows is answered by a link; every other call, and one the link gives back,
  * runs the command. The link gives a call back only when nothing with an
  * effect was sent.

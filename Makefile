@@ -223,8 +223,8 @@ test-runtime-extended:
 test-runtime-smoke:
 	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec vitest run --project runtime-live runtime-topology
 
-# The live scale proofs at full size, run by hand. The gate runs the same cases
-# with a few peers and sessions, which proves the same per-launch and
+# The live scale proofs at full size, run by hand. The gate runs the replacement
+# case with a few sessions and skips peer scaling: they prove the same per-launch and
 # per-session properties; these sizes measure how they hold at scale. The peer
 # count stays capped by Docker's memory.
 test-runtime-stress:
