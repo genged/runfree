@@ -8,6 +8,7 @@
 // between the checks), recovery from a failed candidate proof, and the terminal
 // refusal when the recovery allowance is exhausted.
 
+import { DOCKER_LINK_ENV } from "../../../packages/cli/src/runtime/docker-link.ts";
 import { startLivePhase } from "./timing.ts";
 import childProcess from "node:child_process";
 import fs from "node:fs";
@@ -309,7 +310,8 @@ ${arming}exec ${quote(realDocker)} "$@"
     { mode: 0o755 },
   );
   return Object.freeze({
-    env: { PATH: `${bin}${path.delimiter}${fixture.env.PATH ?? ""}` },
+    // The shim watches for one exact argv, so this run starts a client per call.
+    env: { PATH: `${bin}${path.delimiter}${fixture.env.PATH ?? ""}`, [DOCKER_LINK_ENV]: "0" },
     refusedArgv: () => (fs.existsSync(refusedPath) ? fs.readFileSync(refusedPath, "utf8").trim() : undefined),
     dispose: () => fs.rmSync(bin, { recursive: true, force: true }),
   });

@@ -190,7 +190,7 @@ test-cli-e2e-live: test-cli-e2e-build
 # Use the narrower targets below to iterate on one tranche.
 #
 # Files run up to four at a time: each concurrent runtime is a proxy and its
-# sessions, about 1.5 GiB, so the default drops to what the Docker daemon's
+# sessions, about 0.65 GiB, so the default drops to what the Docker daemon's
 # memory holds (tests/runtime/live/workers.ts). More files at once overload
 # Docker before memory runs out (see vitest.config.ts). On a host loaded by
 # other work, or one

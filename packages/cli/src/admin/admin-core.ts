@@ -114,6 +114,7 @@ import {
   runtimeContainerInspectFormat,
 } from "../runtime/docker.ts";
 import { createDockerClient, type DockerClient } from "../runtime/docker-client.ts";
+import { spawnSyncLinked } from "../runtime/docker-link.ts";
 import { type CredentialRuntimeTarget, runtimeBackend, runtimeBackendName } from "../runtime/backend.ts";
 import { observeVmProxy, type VmCredentialDeps, vmCredentialDeps } from "../vm/credential-runtime.ts";
 import type { SyncSpawn } from "../vm/projectd/client.ts";
@@ -2084,7 +2085,7 @@ function adminSpawnSync(
     ? deadlineBounded
     : { ...deadlineBounded, timeout: Math.max(1, Math.floor(Math.min(deadlineBounded.timeout || callLimit, callLimit))) };
   const result = currentAdminState().processRunner?.(command, args, bounded)
-    ?? childProcess.spawnSync(command, args, bounded) as childProcess.SpawnSyncReturns<string>;
+    ?? spawnSyncLinked(command, args, bounded);
   if (deadline !== undefined && performance.now() >= deadline) throw new Error("proxy reload lifecycle budget ended; sessions were preserved; retry runtime reload-policy --force");
   // A call the total cut short says nothing about what it observed: a
   // timed-out docker inspect must defer like the check above, never read as a
@@ -5514,7 +5515,7 @@ export type ServiceDiffEntry = {
 
 export function dockerAvailable(): boolean {
   if (!commandExists("docker")) return false;
-  return adminDockerClient().info().status === 0;
+  return adminDockerClient().info("{{.ServerVersion}}").status === 0;
 }
 
 export function composeProject(): string | undefined {

@@ -19,14 +19,15 @@ function workersFor(memoryGiB: number | undefined, tierDefault = 4, configured?:
 
 describe("live runtime workers", () => {
   test.each([
-    [3.8, 4, 1],
-    [5.5, 4, 3],
+    [2, 4, 1],
+    [3, 4, 3],
+    [3.8, 4, 4],
     [7.7, 4, 4],
     [32, 4, 4],
     [7.7, 2, 2],
     [0.5, 4, 1],
-    [7.7, 8, 4],
-    [10, 8, 6],
+    [3.8, 8, 4],
+    [5, 8, 6],
     [13, 8, 8],
     [64, 8, 8],
   ])("%s GiB of Docker memory with tier default %s runs %s file(s) at a time", (memory, tierDefault, workers) => {
@@ -42,8 +43,8 @@ describe("live runtime workers", () => {
   });
 
   test("a memory cap is reported; the tier default is not", () => {
-    expect(describeMemoryLimit(workersFor(3.8))).toBe(
-      "runtime-live: 1 file(s) at a time instead of 4 (Docker has 3.8 GiB); set TEST_RUNTIME_WORKERS to override",
+    expect(describeMemoryLimit(workersFor(2))).toBe(
+      "runtime-live: 1 file(s) at a time instead of 4 (Docker has 2.0 GiB); set TEST_RUNTIME_WORKERS to override",
     );
     expect(describeMemoryLimit(workersFor(32))).toBeUndefined();
   });

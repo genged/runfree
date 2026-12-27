@@ -53,7 +53,7 @@ import {
   type CrashReport,
   type HeldSessionState,
 } from "../session-admission-crash.ts";
-import { sessionAdmissionCrashEntryArgv } from "../../support/prebuilt-entry.ts";
+import { sessionAdmissionCrashCommand } from "../../support/prebuilt-entry.ts";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const PROVISION_TIMEOUT_MS = 30 * 60_000;
@@ -86,9 +86,9 @@ async function holdAt(
 ): Promise<HeldRun> {
   const holdDir = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-hold."));
   const child = childProcess.spawn(
-    process.execPath,
+    sessionAdmissionCrashCommand().command,
     [
-      ...sessionAdmissionCrashEntryArgv(),
+      ...sessionAdmissionCrashCommand().args,
       "--workspace",
       fixture.projectRoot,
       "--agent",
@@ -171,8 +171,8 @@ async function crashRunner(fixture: LiveFixture, args: readonly string[]): Promi
   return await new Promise<string>((resolve) => {
     let output = "";
     const child = childProcess.spawn(
-      process.execPath,
-      [...sessionAdmissionCrashEntryArgv(), "--workspace", fixture.projectRoot, "--agent", PROBE_AGENT, ...args],
+      sessionAdmissionCrashCommand().command,
+      [...sessionAdmissionCrashCommand().args, "--workspace", fixture.projectRoot, "--agent", PROBE_AGENT, ...args],
       { cwd: REPO_ROOT, env: fixture.env, stdio: ["ignore", "pipe", "pipe"] },
     );
     child.stdout?.on("data", (chunk: Buffer) => (output += String(chunk)));
@@ -218,8 +218,8 @@ async function assertProjectClean(fixture: LiveFixture, label: string): Promise<
 async function forceClean(fixture: LiveFixture): Promise<void> {
   await new Promise<void>((resolve) => {
     const child = childProcess.spawn(
-      process.execPath,
-      [...sessionAdmissionCrashEntryArgv(), "--workspace", fixture.projectRoot, "--agent", PROBE_AGENT, "--force-clean"],
+      sessionAdmissionCrashCommand().command,
+      [...sessionAdmissionCrashCommand().args, "--workspace", fixture.projectRoot, "--agent", PROBE_AGENT, "--force-clean"],
       { cwd: REPO_ROOT, env: fixture.env, stdio: ["ignore", "ignore", "ignore"] },
     );
     child.once("close", () => resolve());

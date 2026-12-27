@@ -19,7 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { cliCommand, sessionAdmissionCrashEntryArgv } from "../../support/prebuilt-entry.ts";
+import { cliCommand, sessionAdmissionCrashCommand } from "../../support/prebuilt-entry.ts";
 import { LIVE_RUNTIME_BACKENDS, type LiveRuntimeBackend } from "./backends.ts";
 import { liveRunToken } from "./run-token.ts";
 
@@ -508,7 +508,7 @@ const STRIP_TOKEN_ENV = "RUNFREE_SANDBOX_STRIP_TOKEN";
 const STRIP_TOKEN_VALUE = "sandbox-not-a-real-token";
 
 /**
- * The Node stand-in that replaces the pinned Claude launcher's real target.
+ * The stand-in that replaces the pinned Claude launcher's real target.
  *
  * `claude-runfree.sh` (the base image's `/usr/local/bin/claude`) prepends the
  * strict Runfree MCP flags and execs `claude-real`; this file becomes that
@@ -517,40 +517,27 @@ const STRIP_TOKEN_VALUE = "sandbox-not-a-real-token";
  * the launched session holds a container open. `--resume` ends promptly, so a
  * resumed foreground process can complete, mirroring the shared long-lived stub.
  */
-const MANAGED_CLAUDE_REAL_SCRIPT = `#!/usr/bin/env node
-// Live-fixture Claude stand-in. Not a production artifact: it records the
-// managed launch argv to a workspace-bind-mounted file and then either stays up
-// (so a held per-session container remains inspectable) or exits (so a one-shot
-// launch completes). It proves the launch argv, not the agent runtime.
-"use strict";
-const fs = require("node:fs");
-const args = process.argv.slice(2);
-try {
-  fs.mkdirSync("/workspace/${MANAGED_ARGV_DIRNAME}", { recursive: true });
-  fs.appendFileSync("${MANAGED_CLAUDE_ARGV_CONTAINER_PATH}", JSON.stringify(args) + "\\n");
-} catch (error) {
-  process.stderr.write("managed-claude-real: could not record argv: " + String(error) + "\\n");
-}
-if (args.includes("--resume")) {
-  // Mirrors the long-lived stub's resume branch: end promptly so a resumed
-  // foreground process can complete.
-  setTimeout(() => process.exit(0), 45000);
-} else if (fs.existsSync("${MANAGED_HOLD_CONTAINER_PATH}")) {
-  // Held: acknowledge it, so the host knows the marker may now go, then keep the
-  // event loop alive without spinning; the host ends the session with
-  // \`docker kill\`.
-  try {
-    fs.appendFileSync("${MANAGED_HELD_CONTAINER_PATH}", require("node:os").hostname() + "\\n");
-  } catch (error) {
-    process.stderr.write("managed-claude-real: could not acknowledge hold: " + String(error) + "\\n");
-  }
-  setInterval(() => {}, 1 << 30);
-} else {
-  process.exit(0);
-}
+const MANAGED_CLAUDE_REAL_SCRIPT = `#!/bin/sh
+# Live-fixture Claude stand-in. Not a production artifact: it records the
+# managed launch argv to a workspace-bind-mounted file and then either stays up
+# (so a held per-session container remains inspectable) or exits (so a one-shot
+# launch completes). It proves the launch argv, not the agent runtime. A shell
+# and jq, not Node: this starts once per launch, and Node costs ~100 ms each.
+mkdir -p "/workspace/${MANAGED_ARGV_DIRNAME}"
+jq -nc '$ARGS.positional' --args -- "$@" >> "${MANAGED_CLAUDE_ARGV_CONTAINER_PATH}" \\
+  || echo "managed-claude-real: could not record argv" >&2
+for argument in "$@"; do
+  # Ends promptly, so a resumed foreground process can complete.
+  if [ "$argument" = "--resume" ]; then exec sleep 45; fi
+done
+[ -e "${MANAGED_HOLD_CONTAINER_PATH}" ] || exit 0
+# Held: acknowledge it, so the host knows the marker may now go; the host ends
+# the session with \`docker kill\`.
+hostname >> "${MANAGED_HELD_CONTAINER_PATH}" || echo "managed-claude-real: could not acknowledge hold" >&2
+exec sleep infinity
 `;
 
-const MANAGED_CLAUDE_REAL_FILENAME = "managed-claude-real.js";
+const MANAGED_CLAUDE_REAL_FILENAME = "managed-claude-real.sh";
 
 /**
  * The Dockerfile stanza appended to `runfree image init`'s default.
@@ -733,9 +720,9 @@ export async function startStandingSession(
   fs.mkdirSync(path.dirname(holdMarker), { recursive: true });
   fs.writeFileSync(holdMarker, "");
   const child = childProcess.spawn(
-    process.execPath,
+    sessionAdmissionCrashCommand().command,
     [
-      ...sessionAdmissionCrashEntryArgv(),
+      ...sessionAdmissionCrashCommand().args,
       "--workspace", fixture.projectRoot,
       "--agent", SANDBOX_PROBE_AGENT,
       "--launch", "--hold-dir", holdDir,
@@ -817,8 +804,8 @@ export async function forceCleanSessions(fixture: LiveFixture): Promise<void> {
   try {
     await new Promise<void>((resolve, reject) => {
       const child = childProcess.spawn(
-        process.execPath,
-        [...sessionAdmissionCrashEntryArgv(), "--workspace", fixture.projectRoot, "--agent", SANDBOX_PROBE_AGENT, "--force-clean"],
+        sessionAdmissionCrashCommand().command,
+        [...sessionAdmissionCrashCommand().args, "--workspace", fixture.projectRoot, "--agent", SANDBOX_PROBE_AGENT, "--force-clean"],
         { cwd: REPO_ROOT, env: fixture.env, stdio: ["ignore", "pipe", "pipe"] },
       );
       let output = "";

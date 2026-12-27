@@ -99,7 +99,7 @@ const HEADLESS_DENIAL_BOUND_MS = 15_000;
  * launch, so it must outlast startup through the stub's ready mark (seconds on
  * a warm runtime); everything past that is time the case only waits.
  */
-const WAITED_OUT_TIMEOUT_SECONDS = 30;
+const WAITED_OUT_TIMEOUT_SECONDS = 20;
 /**
  * The final-event grace the lingering case runs with. The product's 30 s grace
  * is shortened through its host-only, shorten-only test override; what the
