@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 
-.PHONY: help test test-all test-release test-static test-unit test-unit-isolated test-agent test-proxy test-security test-property-soak test-mutation test-templates test-cli-e2e test-cli-e2e-live test-runtime test-runtime-core test-runtime-extended test-runtime-smoke test-runtime-stress test-runtime-live test-runtime-live-topology test-runtime-live-managed-launch test-runtime-live-egress test-runtime-live-connect-guard test-runtime-live-request-shape test-runtime-live-audit test-runtime-live-allowlist test-runtime-live-policy-mutation test-runtime-live-mcp-enable test-runtime-live-helper-reclaim test-runtime-live-host-service test-live-session-admission-docker-desktop test-live-session-admission-negative-docker-desktop test-live-session-admission-attached-docker-desktop test-live-session-renewal-docker-desktop test-live-session-independence-docker-desktop test-live-session-admission-crash-docker-desktop test-live-session-admission-drift-docker-desktop test-live-session-entry-gate-docker-desktop reclaim-runtime-sandbox reclaim-runtime-sandbox-apply test-watch test-vm-crates test-runtime-vm test-runtime-vm-mac test-runtime-vm-mac-all vm-host-linux vm-test-image-darwin-arm64 bench-vm vm-parts vm-parts-reproducible vm-parts-clean vm-parts-darwin-arm64 vm-parts-darwin-arm64-reproducible test-vm-arm64-guest test-git test-git-build git-bins-add git-bins-pin
+.PHONY: help test test-all test-release test-static test-unit test-unit-isolated test-agent test-proxy test-security test-property-soak test-mutation test-templates test-cli-e2e test-cli-e2e-live test-runtime test-runtime-core test-runtime-extended test-runtime-smoke test-runtime-changed test-runtime-changed-plan test-runtime-stress test-runtime-live test-runtime-live-topology test-runtime-live-managed-launch test-runtime-live-egress test-runtime-live-connect-guard test-runtime-live-request-shape test-runtime-live-audit test-runtime-live-allowlist test-runtime-live-policy-mutation test-runtime-live-mcp-enable test-runtime-live-helper-reclaim test-runtime-live-host-service test-live-session-admission-docker-desktop test-live-session-admission-negative-docker-desktop test-live-session-admission-attached-docker-desktop test-live-session-renewal-docker-desktop test-live-session-independence-docker-desktop test-live-session-admission-crash-docker-desktop test-live-session-admission-drift-docker-desktop test-live-session-entry-gate-docker-desktop reclaim-runtime-sandbox reclaim-runtime-sandbox-apply test-watch test-vm-crates test-runtime-vm test-runtime-vm-mac test-runtime-vm-mac-all vm-host-linux vm-test-image-darwin-arm64 bench-vm vm-parts vm-parts-reproducible vm-parts-clean vm-parts-darwin-arm64 vm-parts-darwin-arm64-reproducible test-vm-arm64-guest test-git test-git-build git-bins-add git-bins-pin
 
 help:
 	@printf '%s\n' \
@@ -24,6 +24,7 @@ help:
 		'  make test-runtime-core    Per-change live gate: trust-boundary proofs only (tests/runtime/live/tiers.ts), same file count' \
 		'  make test-runtime-extended  The rest of the live suite: recovery, upgrades, load, helper cleanup, audit mode' \
 		'  make test-runtime-stress  The live scale proofs at full size: launches beside 10 and 24 held peers, 24 sessions across a proxy replacement (by hand)' \
+		'  make test-runtime-changed Only the live files a change can affect, for daily work; the first run records every file (add -plan to only print the choice)' \
 		'  make test-runtime-smoke   One live tranche (runtime-topology: one fixture, one session, 24 read-only proofs) as a per-commit Docker check' \
 		'  make test-runtime-live    Run the migrated non-admission live tranches only (TEST_RUNTIME_BACKEND, default docker-engine on Linux, else docker-desktop)' \
 		'  make test-runtime-live-<tranche>  One migrated tranche: topology|managed-launch|egress|connect-guard|request-shape|audit|allowlist|policy-mutation|mcp-enable' \
@@ -99,6 +100,9 @@ test-static:
 	@# Docker argv ownership gate (todo 83 Phase 2): docker command lines are
 	@# built only in runtime/docker-client.ts and the sealed session commands.
 	pnpm exec tsx scripts/check-docker-argv.ts
+	@# Import direction gate: the CLI's layers import downward only. Known
+	@# upward imports are listed and may only shrink.
+	pnpm exec tsx scripts/check-import-direction.ts
 	@# Public-documentation gate: every relative link and heading anchor must
 	@# resolve in a clone that has no local/ records.
 	pnpm exec tsx scripts/check-public-docs.ts
@@ -222,6 +226,17 @@ test-runtime-extended:
 # credential changes still need the full gate.
 test-runtime-smoke:
 	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec vitest run --project runtime-live runtime-topology
+
+# For daily work: the live files a change can affect, worked out from what each
+# file ran when it last passed (scripts/live-impact.ts). The first run records
+# every file. It uses a build with recording added, so it never replaces
+# `test-runtime-core` or `test-runtime`. `test-runtime-changed-plan` prints the
+# choice with its reasons and runs nothing.
+test-runtime-changed:
+	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec tsx scripts/live-impact.ts
+
+test-runtime-changed-plan:
+	@TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec tsx scripts/live-impact.ts --plan
 
 # The live scale proofs at full size, run by hand. The gate runs the replacement
 # case with a few sessions and skips peer scaling: they prove the same per-launch and

@@ -23,6 +23,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { LIVE_RECORD_ENV } from "../../scripts/live-impact/vitest-recording.ts";
+
 export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 export const CLI_ENTRY_SOURCE = path.join(repoRoot, "src", "cli.ts");
@@ -34,7 +36,11 @@ export const PROXY_TEST_ENTRY_SOURCE = path.join(repoRoot, "packages", "proxy", 
 // root four directories above the executing module (its depth under
 // `packages/cli/src/admin/`), and after bundling the executing module is the
 // bundle itself.
-export const CLI_BUILD_DIR = path.join(repoRoot, "node_modules", ".cache", "runfree-tests", "cli");
+//
+// A recording run (`scripts/live-impact.ts`) has a folder of its own: another
+// Vitest run in this checkout rebuilds the ordinary one, and the live tests
+// after it would then record nothing.
+export const CLI_BUILD_DIR = path.join(repoRoot, "node_modules", ".cache", "runfree-tests", process.env[LIVE_RECORD_ENV] ? "cli-recording" : "cli");
 /** The compiled CLI executable. */
 export const CLI_BINARY_PATH = path.join(CLI_BUILD_DIR, "runfree");
 
