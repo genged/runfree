@@ -116,7 +116,7 @@ changes.
 change --> compare with the record --> run those live files --> new record
 ```
 
-- The first run on a machine has no record, so it runs every live file.
+- The first run on a host has no record, so it runs every live file.
 - File contents are compared, not commits, so uncommitted changes count.
   Comments and types do not.
 - A change to the proxy, an image, a dependency, the test setup, or a file
