@@ -552,7 +552,8 @@ describe("credential watcher cancellation (F08)", () => {
 
   async function oneTokenFixture(options: { ref?: string; refreshEverySeconds?: number } = {}) {
     githubOnePasswordPolicy();
-    writeTokenConfig({ github: { source: "1password", ref: options.ref ?? "op://Private/GitHub/token", ...(options.refreshEverySeconds ? { refreshEverySeconds: options.refreshEverySeconds } : {}) } });
+    // Cache time 0: the watcher's first pass must start a provider to cancel.
+    writeTokenConfig({ github: { source: "1password", cacheForSeconds: 0, ref: options.ref ?? "op://Private/GitHub/token", ...(options.refreshEverySeconds ? { refreshEverySeconds: options.refreshEverySeconds } : {}) } });
     const fakeDocker = installTokenSyncDockerFake();
     const op = installScriptedProvider("op");
     return { fakeDocker, op };
@@ -629,8 +630,8 @@ describe("credential watcher cancellation (F08)", () => {
   reproduction("ordinary session exit during a later token's read leaves every token held", async () => {
     writeFixtureRepo(exampleTokenPolicy(["alpha", "beta"]));
     writeTokenConfig({
-      alpha: { source: "1password", ref: "op://Private/Alpha/token" },
-      beta: { source: "1password", ref: "op://Private/Beta/token" },
+      alpha: { source: "1password", ref: "op://Private/Alpha/token", cacheForSeconds: 0 },
+      beta: { source: "1password", ref: "op://Private/Beta/token", cacheForSeconds: 0 },
     });
     const fakeDocker = installTokenSyncDockerFake();
     const op = installScriptedProvider("op");

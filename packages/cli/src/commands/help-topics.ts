@@ -136,6 +136,8 @@ Credential commands:
   runfree credential remove <name>
   runfree credential set-source <name> [--from-env ENV | --from-1password op://... | --from-source <name>]
   runfree credential clear-source <name>
+  runfree credential defaults [--cache-for 24h]
+      Show or set the host-wide time a value read from 1Password is used before the next read
   runfree credential status [<name>] [--show-refs]
   runfree credential sync [--verbose] [--watch]`;
 }
@@ -445,7 +447,7 @@ Credentials:
   runfree credential source list
   runfree credential source show <name> [--show-refs]
   runfree credential source remove <name>
-  runfree credential add <name> --host <host> [--header <header>] [--scheme bearer|raw] [--path-prefix /path/] [--description <text>] [--from-env ENV | --from-1password op://... | --from-source <name> | --from-stdin] [--refresh-every 15m] [--replace-source] [--no-sync] [--no-reload]
+  runfree credential add <name> --host <host> [--header <header>] [--scheme bearer|raw] [--path-prefix /path/] [--description <text>] [--from-env ENV | --from-1password op://... | --from-source <name> | --from-stdin] [--refresh-every 15m] [--cache-for 24h] [--replace-source] [--no-sync] [--no-reload]
       Create a credential destination on an already-allowlisted host and optionally bind its source
   runfree credential link <name> --host <host> [--header <header>] [--scheme bearer|raw] [--path-prefix /path/] [--no-reload]
       Add another already-allowlisted destination
@@ -453,8 +455,10 @@ Credentials:
       Remove one destination without changing the host or source
   runfree credential remove <name> [--no-reload]
       Remove a manually managed credential, source binding, and proxy value
-  runfree credential set-source <name> [--from-env ENV | --from-1password op://... | --from-source <name> | --from-stdin] [--refresh-every 15m] [--replace-source] [--no-sync]
+  runfree credential set-source <name> [--from-env ENV | --from-1password op://... | --from-source <name> | --from-stdin] [--refresh-every 15m] [--cache-for 24h] [--replace-source] [--no-sync]
   runfree credential clear-source <name>
+  runfree credential defaults [--cache-for 24h]
+      Show or set the host-wide time a value read from 1Password is used before the next read
   runfree credential status [<name>] [--show-refs]
   runfree credential sync [--verbose] [--watch] [--quiet] [--delay-first-sync] [--no-cache-source-secrets]
 

@@ -22,6 +22,7 @@ export type AdminContext = {
   oauthPolicyPath?: string;
   tokenConfigPath?: string;
   sourceConfigPath?: string;
+  credentialDefaultsPath?: string;
   stateDir?: string;
   env?: NodeJS.ProcessEnv;
   processRunner?: AdminState["processRunner"];
@@ -118,6 +119,11 @@ export function createAdminState(context: AdminContext = {}): AdminState {
       context.sourceConfigPath
         ?? testOnlyPathOverride(env, "RUNFREE_SOURCE_CONFIG_PATH")
         ?? path.join(configRoot, "sources.json"),
+    ),
+    credentialDefaultsPath: assertHostOwnedConfigPath(
+      projectRoot,
+      "credential defaults path",
+      context.credentialDefaultsPath ?? path.join(configRoot, "credential-defaults.json"),
     ),
     agentEnvPath,
     stateDir,

@@ -6,7 +6,9 @@ import type {
   TokenResolutionLedger,
   TokenResolutionReceipt,
 } from "../token-resolution.ts";
+import { effectiveCacheTime } from "./credential-cache.ts";
 import {
+  assertCacheForSeconds,
   assertKnownSourceName,
   assertNotReservedUserTokenName,
   assertRefreshBeforeJwtExpiry,
@@ -35,11 +37,13 @@ import {
   isConnectionSource,
   isTokenResolutionReceipt,
   type JwtPrivateKeyCacheEntry,
+  loadHostCacheDefault,
   loadPolicy,
   loadSourceRegistry,
   loadTokenConfig,
   loadTokenStatus,
   newTokenResolutionLedger,
+  nextSourceReadAt,
   parseDurationSeconds,
   planWatchCredentialReads,
   recordWatchCredentialRefusal,
@@ -52,6 +56,7 @@ import {
   proxyRuntime,
   type ProxyRuntimeState,
   retractPersistedTokenReceipts,
+  saveHostCacheDefault,
   saveTokenConfig,
   saveTokenSource,
   saveTokenStatus,
@@ -62,6 +67,7 @@ import {
   TokenSyncDeferredError,
   type TokenSyncResult,
   withAdminCallTimeout,
+  tokenCacheTime,
   tokenResolutionLedgerKey,
   type SourceRegistry,
   type TokenSource,
@@ -160,6 +166,38 @@ function applyRefreshSeconds(source: TokenSource, refreshEvery: string | undefin
   };
 }
 
+/**
+ * Refuses a `--cache-for` that would do nothing, before any read or write: the
+ * cache time covers a 1Password reference and the key of a Google
+ * service-account source, nothing else.
+ */
+export function assertCacheForApplies(selection: TokenSourceSelection, cacheForSeconds: number | undefined): void {
+  if (cacheForSeconds === undefined) return;
+  assertCacheForSeconds(cacheForSeconds, "--cache-for");
+  if (selection.kind === "1password") return;
+  if (selection.kind === "named") {
+    const source = loadSourceRegistry()[selection.name];
+    // An unknown source is refused by the binding itself, with its own message.
+    if (source === undefined || source.type === "google-service-account") return;
+  }
+  die("--cache-for applies only to --from-1password and to a google-service-account --from-source");
+}
+
+/** The cache line of `credential status` and `set-source`; undefined when no cache time applies. */
+function describeCacheTime(source: TokenSource, registry: SourceRegistry | undefined, hostDefault: number | undefined): string | undefined {
+  const googleKey = source.source === "named" && registry?.[source.name]?.type === "google-service-account";
+  if (source.source !== "1password" && !googleKey) return undefined;
+  const { seconds, origin } = tokenCacheTime(source, hostDefault);
+  return `${googleKey ? "signing key cache" : "1Password cache"}: ${seconds === 0 ? "off" : formatDurationSeconds(seconds)} (${origin})`;
+}
+
+/** Prints the host-wide 1Password cache time, or saves a new one. */
+export function credentialDefaultsIntent(input: { cacheForSeconds?: number }): void {
+  if (input.cacheForSeconds !== undefined) saveHostCacheDefault(input.cacheForSeconds);
+  const { seconds, origin } = effectiveCacheTime(undefined, loadHostCacheDefault());
+  console.log(`1Password cache: ${seconds === 0 ? "off" : formatDurationSeconds(seconds)} (${origin})`);
+}
+
 function assertTokenSourceRefreshValid(source: TokenSource): void {
   assertRefreshBeforeJwtExpiry(effectiveTokenRefresh(source));
 }
@@ -208,6 +246,7 @@ type TokenSyncRuntimeSnapshot = { runtimeState: ProxyRuntimeState; storeGenerati
 
 function nextTokenSyncDelayMs(ledger: TokenResolutionLedger, snapshot?: TokenSyncRuntimeSnapshot): number | undefined {
   const config = loadTokenConfig();
+  const hostCacheDefault = loadHostCacheDefault();
   const policy = loadPolicy();
   const sourceRegistry = Object.values(config).some((source) => tokenSourceReadsRegistry(source))
     ? loadSourceRegistry()
@@ -247,6 +286,7 @@ function nextTokenSyncDelayMs(ledger: TokenResolutionLedger, snapshot?: TokenSyn
 
     if (!runtime.storeGeneration) {
       if (refresh.mode !== "manual") deadlines.push(nowMs + refresh.seconds * 1000);
+      else if (nextSourceReadAt({ source, refresh, hostCacheDefault, resolvedAt: nowMs, nowMs }) !== undefined) deadlines.push(nowMs + TOKEN_SYNC_WATCH_RECHECK_MS);
       continue;
     }
 
@@ -254,7 +294,9 @@ function nextTokenSyncDelayMs(ledger: TokenResolutionLedger, snapshot?: TokenSyn
     const key = tokenResolutionLedgerKey(tokenName, sourceFingerprint, runtime.storeGeneration);
     const retryAt = ledger.retryAfterFailureAt.get(key);
     if (retryAt !== undefined) {
-      deadlines.push(retryAt);
+      // A source not asked for again by itself: wake now and then to pick up a
+      // receipt that another session or a manual sync wrote. Reads nothing.
+      deadlines.push(Number.isFinite(retryAt) ? retryAt : nowMs + TOKEN_SYNC_WATCH_RECHECK_MS);
       continue;
     }
 
@@ -265,7 +307,8 @@ function nextTokenSyncDelayMs(ledger: TokenResolutionLedger, snapshot?: TokenSyn
       continue;
     }
 
-    if (refresh.mode !== "manual") deadlines.push(lastResolvedAt + refresh.seconds * 1000);
+    const dueAt = nextSourceReadAt({ source, refresh, hostCacheDefault, resolvedAt: lastResolvedAt, nowMs });
+    if (dueAt !== undefined) deadlines.push(dueAt);
   }
 
   if (deadlines.length > 0) return Math.max(0, Math.min(...deadlines) - nowMs);
@@ -276,6 +319,7 @@ function nextTokenSyncDelayMs(ledger: TokenResolutionLedger, snapshot?: TokenSyn
 // Retry cadence after a failed watch iteration (thrown sync or unreachable
 // proxy): bounded, matching the ledger's failure-retry convention.
 const TOKEN_SYNC_WATCH_ERROR_RETRY_MS = 60_000;
+const TOKEN_SYNC_WATCH_RECHECK_MS = 60 * 60_000;
 
 function tokenSyncWatchIterationsForTests(): number | undefined {
   const value = childEnv().RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS;
@@ -659,9 +703,15 @@ function structuralOwner(name: string): ReturnType<typeof credentialOwner> {
 }
 
 function prepareCredentialSource(input: CredentialSetSourceInput): TokenSource {
+  assertCacheForApplies(input.tokenSource, input.cacheForSeconds);
+  // An invalid defaults file refuses here, before the source is read or saved.
+  loadHostCacheDefault();
   const parsedSource = tokenSourceFromSelection(input.tokenSource, true);
   if (!parsedSource) throw new Error("internal error: required credential source was not parsed");
-  const source = applyRefreshSeconds(parsedSource, input.refreshEvery);
+  const source: TokenSource = {
+    ...applyRefreshSeconds(parsedSource, input.refreshEvery),
+    ...(input.cacheForSeconds === undefined ? {} : { cacheForSeconds: input.cacheForSeconds }),
+  };
   try {
     assertTokenSourceRefreshValid(source);
   } catch (error) {
@@ -701,6 +751,8 @@ async function savePreparedCredentialSource(input: CredentialSetSourceInput, sou
   console.log(`${input.name} credential ${sourceResult.changed ? "configured" : "source unchanged"}`);
   console.log(`source: ${describeSource(source)}`);
   console.log(`refresh: ${describeEffectiveRefresh(refresh)}`);
+  const cacheLine = describeCacheTime(source, tokenSourceReadsRegistry(source) ? loadSourceRegistry() : undefined, loadHostCacheDefault());
+  if (cacheLine) console.log(cacheLine);
   console.log(`used for: ${hosts || "none"}`);
   console.log("agent exposure: no");
   // A kept last-good value is not "done": the new source was not read into
@@ -729,6 +781,7 @@ export function bindDesiredCredentialSource(input: CredentialAddInput): boolean 
     name: input.name,
     tokenSource: input.tokenSource,
     refreshEvery: input.refreshEvery,
+    cacheForSeconds: input.cacheForSeconds,
     replaceSource: input.replaceSource ?? false,
     sync: false,
   };
@@ -948,6 +1001,7 @@ export function credentialStatus(input: CredentialStatusInput = {}): void {
   const config = loadTokenConfig();
   const status = loadTokenStatus();
   const registry = Object.values(config).some((source) => tokenSourceReadsRegistry(source)) ? loadSourceRegistry() : undefined;
+  const hostCacheDefault = loadHostCacheDefault();
   const allNames = Array.from(new Set([...Object.keys(policy.tokens), ...Object.keys(config)])).sort();
   const names = input.name ? allNames.filter((name) => name === input.name) : allNames;
 
@@ -970,6 +1024,8 @@ export function credentialStatus(input: CredentialStatusInput = {}): void {
     const owner = credentialOwner(name);
     console.log(`  owner: ${owner ? describeCredentialOwner(owner) : "manual"}`);
     console.log(`  refresh: ${describeEffectiveRefresh(refresh)}`);
+    const cacheLine = source && describeCacheTime(source, registry, hostCacheDefault);
+    if (cacheLine) console.log(`  ${cacheLine}`);
     if (source) console.log(`  runfree run: ${describeUnattendedRead(source, registry)}`);
     console.log("  agent exposure: no");
     if (!credentialPolicy && source) {
@@ -986,7 +1042,16 @@ export function credentialStatus(input: CredentialStatusInput = {}): void {
       // A value kept by a detached pass is not retried by that watcher (it
       // would read the source just as non-interactively); the next launch or
       // the token's own refresh interval reads it again.
-      console.log(`  last sync: stale (${sync.message}) — proxy holds the value resolved at ${sync.heldValueResolvedAt ?? "an earlier sync"}; read again at the next launch or when its refresh interval falls due (last attempt ${sync.syncedAt})`);
+      // Inside its cache time a 1Password value is not read at a launch either.
+      const cacheEnd = source?.source === "1password" && sync.heldValueResolvedAt !== undefined
+        ? Date.parse(sync.heldValueResolvedAt) + tokenCacheTime(source, hostCacheDefault).seconds * 1000
+        : 0;
+      const readAgain = cacheEnd > Date.now()
+        ? `read again after its cache time ends at ${new Date(cacheEnd).toISOString()}, or now with \`runfree credential sync\``
+        : source?.source === "1password"
+          ? "read again at the next launch, or now with `runfree credential sync`"
+          : "read again at the next launch or when its refresh interval falls due";
+      console.log(`  last sync: stale (${sync.message}) — proxy holds the value resolved at ${sync.heldValueResolvedAt ?? "an earlier sync"}; ${readAgain} (last attempt ${sync.syncedAt})`);
     } else if (sync) {
       console.log(`  last sync: ${sync.ok ? "ok" : "failed"} (${sync.message}) at ${sync.syncedAt}`);
     } else {

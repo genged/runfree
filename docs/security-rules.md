@@ -444,24 +444,44 @@ Tests: [admin-token-policy.test.ts](../scripts/admin-token-policy.test.ts), [pro
 ### CRED-4. The proxy keeps a token only while its source still gives it.
 
 - A warm launch can reuse a held token without a new source read. The last
-  read must be less than 15 minutes old.
-- Right after the launch, a watcher reads every source again.
-  `runfree credential sync` always reads every source again.
+  read must be less than 15 minutes old. For a value that a binding reads
+  from 1Password (`--from-1password`), it must be inside the cache time:
+  24 hours by default, 30 days at most, 0 for the 15-minute rule.
+- Right after the launch, a watcher reads every source again, except a
+  1Password value inside its cache time. A refresh interval does not cause a
+  read inside the cache time either. When the cache time ends, a running
+  session reads the value again, with or without a refresh interval.
+- After a failed read through the 1Password app, a watcher asks only once
+  more: when the held value may no longer be kept. If that read fails, the
+  value is removed. A launch or `runfree credential sync` asks again.
+- `runfree credential sync` always reads every source again.
+- A cache time never replaces a check. The source, the proxy's token store,
+  and the held value must still match the receipt, and a read time in the
+  future counts as expired.
+- The cache time comes only from host-owned config. Project policy cannot
+  set it. An invalid value is refused; it never becomes the default.
+- The cache stores no secret. The proxy already holds the value, and the
+  host receipt holds only the time of the read.
 
 | Result of a source read | The held token |
 | --- | --- |
 | The source says the token is revoked | Removed |
-| A short failure, such as a locked vault | Kept, for a limited time |
+| A short failure, such as a locked vault | Kept until 24 hours after the last read, or after the cache time ends |
 | You stop the read (exit, Ctrl-C) | Unchanged. This is not a failure. |
 | A write that did not finish, or whose outcome is unknown | Unchanged |
 
 - A sync that a launch defers follows [`LIFE-10`](#lifecycle).
 
-Why: a token revoked at its source must stop working. A short outage must
-not remove a good token.
+Limit: an item changed or removed in 1Password is not noticed inside the cache
+time. After that, the next launch or the running session's watcher reads it.
+`runfree credential sync` reads it at once. A
+token revoked at its provider stops at once.
 
-Enforced: [admin-core.ts](../packages/cli/src/admin/admin-core.ts) `keepLastGoodReceipt`, `classifyOnePasswordFailure`  
-Tests: [admin-token-policy.test.ts](../scripts/admin-token-policy.test.ts), [admin-credential-watcher-cancellation.test.ts](../scripts/admin-credential-watcher-cancellation.test.ts), [credential-cancellation.test.ts](../packages/cli/src/admin/credential-cancellation.test.ts).
+Why: a token revoked at its source must stop working. A short outage must
+not remove a good token. Each 1Password read can ask the user to approve it.
+
+Enforced: [admin-core.ts](../packages/cli/src/admin/admin-core.ts) `sourceReadAges`, `keepLastGoodReceipt`, `classifyOnePasswordFailure`, [credential-cache.ts](../packages/cli/src/admin/credential-cache.ts)  
+Tests: [onepassword-read-cache.test.ts](../scripts/onepassword-read-cache.test.ts), [admin-token-policy.test.ts](../scripts/admin-token-policy.test.ts), [admin-credential-watcher-cancellation.test.ts](../scripts/admin-credential-watcher-cancellation.test.ts), [credential-cancellation.test.ts](../packages/cli/src/admin/credential-cancellation.test.ts).
 
 ### CRED-5. Only the proxy gets the proxy CA private key.
 
@@ -479,8 +499,9 @@ Tests: [runtime-topology.live.test.ts](../tests/runtime/live/runtime-topology.li
 - The host sets the scope from a fixed list. The agent cannot set it.
 - If a step fails after the key is read, the held token is removed.
 - An error message names the bad field. It never shows the key.
-- The watcher keeps the key in memory for at most 4 hours. So a key removed
-  from 1Password stops within 4 hours plus one token lifetime.
+- The watcher keeps the key in memory for at most the cache time (24 hours by
+  default; 0 reads the key for every signature). So a key removed from
+  1Password stops within the cache time plus one token lifetime.
 - If you delete the key in Google Cloud IAM, it stops at once.
 - A token's scope does not make a host read-only. Host rules do
   ([`NET-1`](#network), [`NET-7`](#network)).
