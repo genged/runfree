@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -26,6 +27,7 @@ vi.mock("./prepared-runtime.ts", () => ({
 import { defaultConfig } from "../config.ts";
 import { composeProjectName, projectHash } from "../project-identity.ts";
 import { scanRecoveryInventory, type RecoveryItem } from "./recovery.ts";
+import { SessionLaunchCancelledError } from "./session-admission-probe.ts";
 import { resumeInterruptedSessionThroughAdmission } from "./session-admission-resume.ts";
 import { tryAcquireProjectLifecycleLock } from "./sessions.ts";
 import type { RuntimeContext, RuntimeIO } from "./types.ts";
@@ -179,6 +181,7 @@ describe("resume through session admission", () => {
     expect(result).toEqual({ status: 0, consumed: true });
     expect(mocks.launchBuiltin).toHaveBeenCalledWith("claude", {
       resume: { conversationId: CLAUDE_SESSION },
+      cancellation: expect.anything(),
     });
     const driverInput = mocks.createDriver.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(driverInput.sessionLockManager).toBeDefined();
@@ -207,6 +210,7 @@ describe("resume through session admission", () => {
     expect(result).toEqual({ status: 0, consumed: true });
     expect(mocks.launchBuiltin).toHaveBeenCalledWith("claude", {
       resume: { conversationId: CLAUDE_SESSION },
+      cancellation: expect.anything(),
     });
     expect(fs.existsSync(path.join(stateDir, "sessions", "rf-20260731-abcdef.json"))).toBe(false);
     expect(fs.existsSync(path.join(stateDir, "sessions", "recovery-consumed", consumedRecordName(linkedId, linkedPath)))).toBe(true);
@@ -268,6 +272,41 @@ describe("resume through session admission", () => {
       "agent-claude.json",
       consumedRecordName(item.id, item.evidencePath),
     ]);
+  });
+
+  test("a host signal cancels a resumed launch through the driver, and exits 128+signal", async () => {
+    // Before: a closed terminal or `runfree sessions stop` ended only the host
+    // process, and the resumed session's container ran on with no owner.
+    claudeEvidence();
+    const signals = new EventEmitter();
+    mocks.launchBuiltin.mockImplementationOnce(async (_agent: unknown, options: { cancellation: { signal: AbortSignal } }) => {
+      expect(options.cancellation.signal.aborted).toBe(false);
+      signals.emit("SIGTERM");
+      expect(options.cancellation.signal.aborted).toBe(true);
+      return { status: null, signal: "SIGTERM", cancelled: true };
+    });
+
+    const result = await resumeInterruptedSessionThroughAdmission({
+      preparedRuntime: preparedRuntime(), io, item: firstItem(), signals: signals as unknown as NodeJS.Process,
+    });
+
+    expect(result).toEqual({ status: 143, consumed: false });
+    expect(signals.listenerCount("SIGTERM")).toBe(0);
+  });
+
+  test("a resume cancelled before it attached is a signal exit, and the item stays claimable", async () => {
+    claudeEvidence();
+    const signals = new EventEmitter();
+    mocks.launchBuiltin.mockImplementationOnce(async () => {
+      signals.emit("SIGHUP");
+      throw new SessionLaunchCancelledError("allocation");
+    });
+
+    expect(await resumeInterruptedSessionThroughAdmission({
+      preparedRuntime: preparedRuntime(), io, item: firstItem(), signals: signals as unknown as NodeJS.Process,
+    })).toEqual({ status: 129, consumed: false });
+    expect(await resumeInterruptedSessionThroughAdmission({ preparedRuntime: preparedRuntime(), io, item: firstItem() }))
+      .toEqual({ status: 0, consumed: true });
   });
 
   test("a signal death maps to a nonzero status and does not consume evidence", async () => {
@@ -454,7 +493,7 @@ describe("resume through session admission", () => {
       });
       const result = await resumeInterruptedSessionThroughAdmission({ preparedRuntime: preparedRuntime(), io, item: firstItem() });
       expect(result.status).toBe(0);
-      expect(mocks.launchBuiltin).toHaveBeenCalledWith("antigravity", { resume: {} });
+      expect(mocks.launchBuiltin).toHaveBeenCalledWith("antigravity", { resume: {}, cancellation: expect.anything() });
       expect(lines.filter((line) => line.includes("/resume inside agy"))).toHaveLength(1);
     } finally {
       setOutputWriterForTest(undefined);
@@ -467,7 +506,7 @@ describe("resume through session admission", () => {
     setOutputWriterForTest((line) => lines.push(line));
     try {
       await resumeInterruptedSessionThroughAdmission({ preparedRuntime: preparedRuntime(), io, item: firstItem() });
-      expect(mocks.launchBuiltin).toHaveBeenCalledWith("pi", { resume: {} });
+      expect(mocks.launchBuiltin).toHaveBeenCalledWith("pi", { resume: {}, cancellation: expect.anything() });
       expect(lines).toEqual([]);
     } finally {
       setOutputWriterForTest(undefined);
@@ -572,6 +611,6 @@ describe("resume through session admission", () => {
     const result = await resumeInterruptedSessionThroughAdmission({ preparedRuntime: preparedRuntime(context), io, item: matchItem });
 
     expect(result).toEqual({ status: 0, consumed: true });
-    expect(mocks.launchBuiltin).toHaveBeenCalledWith("codex", { resume: { conversationId: codexUuid } });
+    expect(mocks.launchBuiltin).toHaveBeenCalledWith("codex", { resume: { conversationId: codexUuid }, cancellation: expect.anything() });
   });
 });

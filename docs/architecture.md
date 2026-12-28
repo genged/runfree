@@ -517,6 +517,13 @@ confirms exactly, the owner skips the disconnect and stop. Teardown speed is
 not a security guard: the next container cannot reuse the address until the
 IP fence proves the old authority gone.
 
+**Stopping from another terminal.** `runfree sessions stop` never touches a
+container or a session file. It sends a stop signal to the host process that
+owns the session, and that process runs the revoke sequence above, as it does
+when its terminal closes. The signal goes only to a process whose boot and
+start time match the session's record, so a reused process ID is never
+signalled. A session whose owner is gone is left to reconcile.
+
 **Reconcile** runs under the same held lock as the allocation that follows, at
 every launch preflight (or in the startup that handed over the lock) and at
 `runfree up`. It deletes proxy files no lifecycle record claims, tears down

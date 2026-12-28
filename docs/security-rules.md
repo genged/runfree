@@ -1331,13 +1331,14 @@ These are the only exceptions:
 - Host code opens a file without following links and without blocking. Each
   file counts against file and byte budgets.
 - Rows built from this state are sanitized and labeled "Claude reported" or
-  "Codex match".
+  "Codex match". In `runfree sessions --all` and its stop picker, an agent's
+  title is labeled as the agent title. It never selects the session to stop.
 - These rows are never the default row of the resume prompt.
 
 Why: the agent can write any content, names, and links into this state.
 
-Enforced: [codex-rollouts.ts](../packages/cli/src/runtime/codex-rollouts.ts) `scanCodexThreads`, [claude-transcripts.ts](../packages/cli/src/runtime/claude-transcripts.ts) `indexClaudeTranscripts`, [resume-selection.ts](../packages/cli/src/runtime/resume-selection.ts) `sanitizeAgentText`, [claude-json.ts](../packages/cli/src/claude-json.ts) `ensureClaudeJson`, `updateClaudeJson`  
-Tests: [codex-rollouts.test.ts](../packages/cli/src/runtime/codex-rollouts.test.ts), [recovery.test.ts](../packages/cli/src/runtime/recovery.test.ts), [resume-selection.test.ts](../packages/cli/src/runtime/resume-selection.test.ts), [claude-json.test.ts](../packages/cli/src/claude-json.test.ts)
+Enforced: [codex-rollouts.ts](../packages/cli/src/runtime/codex-rollouts.ts) `scanCodexThreads`, [claude-transcripts.ts](../packages/cli/src/runtime/claude-transcripts.ts) `indexClaudeTranscripts`, [resume-selection.ts](../packages/cli/src/runtime/resume-selection.ts) `sanitizeAgentText`, [recovery-session-titles.ts](../packages/cli/src/runtime/recovery-session-titles.ts) `readSessionTitles`, [claude-json.ts](../packages/cli/src/claude-json.ts) `ensureClaudeJson`, `updateClaudeJson`  
+Tests: [codex-rollouts.test.ts](../packages/cli/src/runtime/codex-rollouts.test.ts), [recovery.test.ts](../packages/cli/src/runtime/recovery.test.ts), [resume-selection.test.ts](../packages/cli/src/runtime/resume-selection.test.ts), [recovery-running-sessions.test.ts](../packages/cli/src/runtime/recovery-running-sessions.test.ts), [claude-json.test.ts](../packages/cli/src/claude-json.test.ts)
 
 ### FILE-4. Runfree reads terminal identifiers only from the host launcher's own environment.
 

@@ -275,9 +275,13 @@ describe("agent session containers run under Docker's init", () => {
     // non-TTY session and what `docker kill -s INT` does here. A PID 1 agent
     // without a handler used to drop it; the init forwards it.
     dockerOrThrow("send SIGINT through the daemon", ["kill", "--signal", "SIGINT", containerId]);
-    await pollUntil(() => !containerExitState(containerId).running, 10_000, "the agent to stop on SIGINT");
-    expect(containerExitState(containerId).exitCode).toBe(SIGINT_EXIT);
-    await launchEnded(run);
+    await pollUntil(() => !containerExitStateOrGone(containerId).running, 10_000, "the agent to stop on SIGINT");
+    // The launch removes the container as soon as the agent exits; once it is
+    // gone, the agent's exit is read from the launch, which passes it through.
+    const state = containerExitStateOrGone(containerId);
+    if (!state.gone) expect(state.exitCode).toBe(SIGINT_EXIT);
+    const ended = await launchEnded(run);
+    if (state.gone) expect(parseLaunchReport(ended).outcome?.status, describeOutput(ended.output, 3000)).toBe(SIGINT_EXIT);
   }, TEST_TIMEOUT_MS);
 
   // macOS's BSD `script` refuses a non-terminal stdin ("tcgetattr/ioctl:
