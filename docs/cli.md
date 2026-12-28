@@ -97,7 +97,7 @@ Created project files include:
 | `runfree stop [--force]` | Stop this project's services. Requires `--force` while live or unprovable session owners remain, while a control-plane rebind is pending, or while any session is mid-teardown. |
 | `runfree destroy [--force]` | Destroy the whole project runtime: session containers, volumes, the project's agent images, and orphans (see [Lifecycle](architecture.md#runtime-lifecycle)). Without `--force` it refuses on live sessions, running project containers no record or Compose claims, quarantined unreadable lifecycle records, an unreadable control-plane rebind journal, or a registry that cannot be enumerated. |
 | `runfree sessions` | List active sessions plus interrupted or unverified recovery evidence for this project. The CONTAINER TTY column reports each session's heartbeat: `attached, served until <aliveUntil>`, or `attached, NOT served since <lastHeartbeatAt> (heartbeat retrying)`. It also compares the proxy's session files with this project's records, without changing either: a session whose owning host process can be proved neither alive nor dead is named, with `runfree destroy --force` as the remedy, and session files no record claims are named with `runfree up` as the remedy. |
-| `runfree sessions --all` | List running sessions from every Runfree project on this machine, oldest first, with each one's project folder and the terminal it was started in. Works from any folder and without Docker. See [Find and stop sessions](#find-and-stop-sessions). |
+| `runfree sessions --all` | List running sessions from every Runfree project on this machine, oldest first, with each one's project folder, the title its agent gave the conversation, and the terminal it was started in. Works from any folder and without Docker. See [Find and stop sessions](#find-and-stop-sessions). |
 | `runfree sessions stop [session-id]` | Stop one running session from any folder. Without an ID, a terminal shows a picker. |
 | `runfree resume` | Pick and resume interrupted Claude, Codex, Pi, or Antigravity CLI work for the current project. |
 | `runfree resume --list` / `--json` | Inspect the current project's bounded recovery inventory offline without contacting Docker. |
@@ -125,9 +125,20 @@ runfree sessions stop <session-id>
 runfree sessions stop
 ```
 
-`runfree sessions --all` reads only this machine's session records. It does
-not show whether an agent is working or waiting for you. The STATE column
-says:
+`runfree sessions --all` reads only this machine's files. It does not show
+whether an agent is working or waiting for you.
+
+AGENT TITLE is the title the agent gave its own conversation. The agent
+writes it, so treat it as a hint. It is `-` when there is none:
+
+- Claude writes a title only after the conversation starts. After `/clear` or
+  `/resume` inside a session, the title is still the first conversation's.
+- For Codex, Runfree matches a conversation by its start time, and shows its
+  title only when no other session of the project could have started it.
+- Pi, Antigravity CLI, and shell sessions have none.
+
+NAME is the session's Runfree name, which `runfree sessions rename` changes.
+The STATE column says:
 
 | State | Meaning |
 | --- | --- |

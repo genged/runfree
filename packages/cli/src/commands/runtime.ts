@@ -497,7 +497,7 @@ export const resourcesCommand = simpleRuntimeCommand({
 
 // Choosing a session asks once more before it ends; "Back" returns to the list.
 async function pickSessionToStop(context: RunfreeCommandContext): Promise<string | undefined> {
-  const inventory = listRunningSessions(context.env);
+  const inventory = listRunningSessions(context.env, { titles: true });
   const running = inventory.sessions.filter(({ state }) => state === "running");
   if (running.length === 0) {
     console.log(formatRunningSessions(inventory));
@@ -588,7 +588,7 @@ export const sessionsCommand: CommandModule = {
         ), "sessions"),
       handler((argv: ArgumentsCamelCase<{ all?: boolean }>) => {
         if (argv.all) {
-          console.log(formatRunningSessions(listRunningSessions(context.env)));
+          console.log(formatRunningSessions(listRunningSessions(context.env, { titles: true })));
           return 0;
         }
         const rc = context.runtimeContext();

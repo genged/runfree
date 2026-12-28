@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { projectHash } from "../project-identity.ts";
 import { hostBootId, hostProcessStart } from "./host-identity.ts";
-import { formatRunningSessions, listRunningSessions, stopRunningSession } from "./recovery-running-sessions.ts";
+import { formatRunningSessions, listRunningSessions, runningSessionPickerLabel, stopRunningSession } from "./recovery-running-sessions.ts";
 import { writeLiveAttachedSessionContainerRecordFixture } from "./session-container.test-harness.ts";
 import {
   sessionContainerRecordPath,
@@ -154,6 +154,82 @@ describe("listRunningSessions", () => {
     expect(formatRunningSessions(listRunningSessions(env))).toBe("no running Runfree sessions");
     hostFile(project("api"), "rf-20260902-aaaaaa", { termProgram: "x\u001b[2Jy‮" });
     expect(formatRunningSessions(listRunningSessions(env))).not.toMatch(/[\u001b‮]/);
+  });
+});
+
+describe("agent titles", () => {
+  const CONVERSATION = "11111111-2222-4333-8444-555555555555";
+
+  function claudeTitle(target: { stateDir: string }, conversationId: string, title: string): string {
+    const dir = path.join(target.stateDir, "claude", "projects", "-workspace");
+    fs.mkdirSync(dir, { recursive: true });
+    const filePath = path.join(dir, `${conversationId}.jsonl`);
+    fs.writeFileSync(filePath, `${JSON.stringify({ type: "ai-title", aiTitle: title, sessionId: conversationId })}\n`);
+    return filePath;
+  }
+
+  function codexThread(target: { stateDir: string }, id: string, startedAt: Date, name: string): void {
+    const codexRoot = path.join(target.stateDir, "codex");
+    const stamp = startedAt.toISOString();
+    const dir = path.join(codexRoot, "sessions", ...stamp.slice(0, 10).split("-"));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `rollout-${stamp.slice(0, 19).replaceAll(":", "-")}-${id}.jsonl`),
+      `${JSON.stringify({ type: "session_meta", payload: { id, timestamp: stamp } })}\n`);
+    fs.appendFileSync(path.join(codexRoot, "session_index.jsonl"), `${JSON.stringify({ id, thread_name: name })}\n`);
+  }
+
+  const minutesAgo = (minutes: number): Date => new Date(Date.now() - minutes * 60_000);
+  const pickerLabel = (): string => listRunningSessions(env, { titles: true }).sessions.map((session) => runningSessionPickerLabel(session)).join("|");
+  const titlesById = (): Record<string, string | undefined> => Object.fromEntries(
+    listRunningSessions(env, { titles: true }).sessions.map(({ sessionId, agentTitle }) => [sessionId, agentTitle]),
+  );
+
+  test("shows the title Claude gave the session's own conversation, and only when asked for titles", () => {
+    const api = project("api");
+    hostFile(api, "rf-20260902-aaaaaa", { launchConversationId: CONVERSATION });
+    claudeTitle(api, CONVERSATION, "Fix the login redirect");
+    claudeTitle(api, "21111111-2222-4333-8444-555555555555", "Some other conversation");
+
+    const inventory = listRunningSessions(env, { titles: true });
+
+    expect(formatRunningSessions(inventory)).toMatch(/AGENT TITLE.*\n.*Fix the login redirect/u);
+    expect(formatRunningSessions(inventory)).not.toContain("Some other conversation");
+    expect(pickerLabel()).toMatch(/^"Fix the login redirect" \(agent title\), payments fix \(claude\) in /u);
+    expect(listRunningSessions(env).sessions[0]).not.toHaveProperty("agentTitle");
+  });
+
+  test("a hostile title cannot control the terminal, close its quotes, or be read through a link", () => {
+    const api = project("api");
+    hostFile(api, "rf-20260902-aaaaaa", { launchConversationId: CONVERSATION });
+    const transcript = claudeTitle(api, CONVERSATION, "a\u001b[2J\u202e\nb\" (agent title), fake");
+
+    expect(pickerLabel()).not.toMatch(/[\u001b\u202e\n]/u);
+    expect(pickerLabel().split('"')).toHaveLength(3);
+
+    const outside = path.join(tmp, "outside.jsonl");
+    fs.renameSync(transcript, outside);
+    fs.symlinkSync(outside, transcript);
+    expect(titlesById()).toEqual({ "rf-20260902-aaaaaa": undefined });
+  });
+
+  test("shows a Codex title only for a thread no other session could have started", () => {
+    const api = project("api");
+    hostFile(api, "rf-20260902-aaaaaa", { command: "codex", startedAt: minutesAgo(60).toISOString() });
+    codexThread(api, "31111111-2222-7333-8444-555555555555", minutesAgo(59), "Upgrade the parser");
+    expect(titlesById()).toEqual({ "rf-20260902-aaaaaa": "Upgrade the parser" });
+
+    // A second session: its thread also falls inside the first one's window.
+    hostFile(api, "rf-20260902-bbbbbb", { command: "codex", startedAt: minutesAgo(30).toISOString() });
+    codexThread(api, "41111111-2222-7333-8444-555555555555", minutesAgo(29), "Whose is this");
+    expect(titlesById()).toEqual({ "rf-20260902-aaaaaa": "Upgrade the parser", "rf-20260902-bbbbbb": undefined });
+  });
+
+  test("a resumed Codex session takes its exact thread's name", () => {
+    const api = project("api");
+    const id = "31111111-2222-7333-8444-555555555555";
+    hostFile(api, "rf-20260902-aaaaaa", { command: "codex", startedAt: minutesAgo(5).toISOString(), resumeConversationId: id });
+    codexThread(api, id, minutesAgo(3000), "Upgrade the parser");
+    expect(titlesById()).toEqual({ "rf-20260902-aaaaaa": "Upgrade the parser" });
   });
 });
 

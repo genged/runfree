@@ -2,7 +2,8 @@
 //
 //   list   host records only: no Docker, no lock, no writes. Each row comes
 //          from the session's lifecycle record, or from its host session file
-//          when it has no record yet (a starting session, a VM session).
+//          when it has no record yet (a starting session, a VM session). Only
+//          the optional title comes from files the agent can write.
 //   stop   SIGTERM to the host `runfree` process that owns the session. That
 //          process already ends its session in the safe order on a signal
 //          (`withSignalCancellation`), so nothing here touches a container.
@@ -20,6 +21,7 @@ import { remedy } from "../remedies.ts";
 import { formatTerminalTable } from "../terminal-table.ts";
 import { recordedOnPreviousBoot } from "./host-identity.ts";
 import { scanHostSessionProjects, type HostSessionProject } from "./recovery.ts";
+import { readSessionTitles } from "./recovery-session-titles.ts";
 import { agoOf, sanitizeAgentText, timeOf } from "./resume-selection.ts";
 import {
   peekSessionContainerRecordsV2,
@@ -46,6 +48,8 @@ export type RunningSession = Readonly<{
   /** The project folder, or the project id when the folder is not known. */
   project: string;
   name: string;
+  /** What the agent called its conversation: raw agent text, for display only. */
+  agentTitle?: string;
   agent: string;
   startedAt: string;
   where: string;
@@ -95,8 +99,14 @@ function sessionRow(
   });
 }
 
-/** Every session that runs on this host, or may still run, oldest first. */
-export function listRunningSessions(env: NodeJS.ProcessEnv = process.env): RunningSessionInventory {
+/**
+ * Every session that runs on this host, or may still run, oldest first.
+ * `titles` also reads each agent's own conversation title.
+ */
+export function listRunningSessions(
+  env: NodeJS.ProcessEnv = process.env,
+  options: Readonly<{ titles?: boolean }> = {},
+): RunningSessionInventory {
   const scan = scanHostSessionProjects(env);
   let incomplete = scan.incomplete;
   const sessions = scan.projects.flatMap((project) => {
@@ -114,9 +124,15 @@ export function listRunningSessions(env: NodeJS.ProcessEnv = process.env): Runni
     }
     const recordsById = new Map(records.map((record) => [record.sessionId, record]));
     const metadataById = new Map(project.sessions.map((metadata) => [metadata.id, metadata]));
-    return [...new Set([...recordsById.keys(), ...metadataById.keys()])].flatMap((id) => {
+    const rows = [...new Set([...recordsById.keys(), ...metadataById.keys()])].flatMap((id) => {
       const row = sessionRow(project, recordsById.get(id), metadataById.get(id), env);
       return row ? [row] : [];
+    });
+    if (!options.titles || rows.length === 0) return rows;
+    const titles = readSessionTitles(project, new Set(rows.map(({ sessionId }) => sessionId)), env);
+    return rows.map((row) => {
+      const agentTitle = titles.get(row.sessionId);
+      return agentTitle === undefined ? row : Object.freeze({ ...row, agentTitle });
     });
   });
   sessions.sort((left, right) => (Date.parse(left.startedAt) || 0) - (Date.parse(right.startedAt) || 0)
@@ -139,13 +155,19 @@ function displayState(state: RunningSessionState): string {
   return state === "owner-gone" ? "owner gone" : state;
 }
 
+function displayTitle(session: RunningSession): string | undefined {
+  const title = session.agentTitle === undefined ? "" : sanitizeAgentText(session.agentTitle, 60).trim();
+  return title === "" ? undefined : title;
+}
+
 /** One session on one line, for the picker and the stop result. */
 export function describeRunningSession(session: RunningSession): string {
   return `${sanitizeAgentText(session.name, 60)} (${sanitizeAgentText(session.agent, 24)}) in ${displayProject(session.project)}`;
 }
 
 export function runningSessionPickerLabel(session: RunningSession, now = new Date()): string {
-  return `${describeRunningSession(session)}, started ${displayStarted(session, now)}, ${sanitizeAgentText(session.where, 80)}`;
+  const title = displayTitle(session);
+  return `${title === undefined ? "" : `"${title}" (agent title), `}${describeRunningSession(session)}, started ${displayStarted(session, now)}, ${sanitizeAgentText(session.where, 80)}`;
 }
 
 export function formatRunningSessions(inventory: RunningSessionInventory, now = new Date()): string {
@@ -159,10 +181,11 @@ export function formatRunningSessions(inventory: RunningSessionInventory, now = 
   ];
   if (sessions.length === 0) return ["no running Runfree sessions", ...notes].join("\n");
   const table = formatTerminalTable({
-    columns: ["ID", "PROJECT", "NAME", "AGENT", "STATE", "STARTED", "WHERE"].map((label) => ({ label })),
+    columns: ["ID", "PROJECT", "AGENT TITLE", "NAME", "AGENT", "STATE", "STARTED", "WHERE"].map((label) => ({ label })),
     rows: sessions.map((session) => [
       session.sessionId,
       displayProject(session.project),
+      displayTitle(session) ?? "-",
       sanitizeAgentText(session.name, 60),
       sanitizeAgentText(session.agent, 24),
       displayState(session.state),
