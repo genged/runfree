@@ -55,11 +55,11 @@ credential behavior, it also needs a Docker host:
 ```bash
 make test-runtime-core     # trust-boundary live proofs: run for every such change
 make test-runtime          # the whole live suite (core + extended): release gate
-make test-runtime-smoke    # one tranche, as a quick per-commit check
+make test-live-<name>      # one live test file, such as test-live-runtime-topology
 make test-all              # everything, including packaged offline and live E2E
 ```
 
-`make test-runtime-smoke` is a subset, not a substitute. Say in the pull request
+A single live file is a subset, not a substitute. Say in the pull request
 which of these you ran and on what.
 
 Run the narrowest relevant test first, then widen. [`docs/testing.md`](docs/testing.md)
