@@ -1627,11 +1627,15 @@ describe("approved host services", () => {
   test("remove cuts an open relay connection, and the request-proxy cut alone closes it", async () => {
     const sessionId = sessions[0].session.containerId;
     const gateway = pinnedGateway(proxyId);
+    const openedAt = new Date().toISOString();
     const client = openLongLivedClient(sessionId, port);
     try {
       const opened = nonce("revoke");
       client.send(opened);
-      await client.waitForLine(`echo ${opened}`, 20_000);
+      // The client sees only a close; the proxy's log names the reason.
+      await client.waitForLine(`echo ${opened}`, 20_000).catch((error: unknown) => {
+        throw new Error(`${error instanceof Error ? error.message : String(error)}; proxy log: ${describeOutput(proxyLogsSince(proxyId, openedAt), 4000)}`);
+      });
       const hostId = hostConnectionCarrying(echo, opened);
       expect(hostId, "the host never saw the long-lived connection").toBeDefined();
 

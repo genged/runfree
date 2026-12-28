@@ -490,6 +490,11 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
         .catch((error: unknown) => {
           throw new Error(`${error instanceof Error ? error.message : String(error)}: ${watcherEvidence(fixture, providerDir, peerWatcher)}`);
         });
+      // The launch starts its watcher before its container, so the read can hang
+      // while the container is only created, and Docker refuses to kill that.
+      // A container that never runs is reported by the kill below.
+      await waitUntil(() => docker(["inspect", "-f", "{{.State.Running}}", exitingContainer]).stdout.trim() === "true" ? true : undefined,
+        PEER_PROBE_WAIT_MS, "the exiting session's container to run").catch(() => undefined);
       const peerReadsBefore = peerProbeReads(providerDir).filter((read) => read.event === "watch-done" && read.watcher === peerWatcher).length;
       const killed = docker(["kill", exitingContainer]);
       if (killed.status !== 0) {
