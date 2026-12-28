@@ -6,7 +6,9 @@ import { describe, expect, test, vi } from "vitest";
 
 import {
   createResolvedHostLookup,
+  DEFAULT_RESOLVED_HOSTS_PATH,
   readResolvedHostsFile,
+  resolvedHostsPathFromEnv,
   writeResolvedHostsFile,
   type DnsLookupFunction,
 } from "./resolved-hosts.ts";
@@ -182,5 +184,20 @@ describe("proxy resolved host lookup", () => {
     expect(fs.statSync(snapshotPath).mode & 0o777).toBe(0o644);
 
     fs.rmSync(tmp, { recursive: true, force: true });
+  });
+});
+
+describe("resolvedHostsPathFromEnv", () => {
+  test("uses the default path when PROXY_RESOLVED_HOSTS_PATH is unset", () => {
+    expect(resolvedHostsPathFromEnv({})).toBe(DEFAULT_RESOLVED_HOSTS_PATH);
+  });
+
+  test("treats an empty PROXY_RESOLVED_HOSTS_PATH as unset", () => {
+    expect(resolvedHostsPathFromEnv({ PROXY_RESOLVED_HOSTS_PATH: "" })).toBe("/run/runfree-resolved-hosts.json");
+  });
+
+  test("returns a non-empty PROXY_RESOLVED_HOSTS_PATH unchanged", () => {
+    expect(resolvedHostsPathFromEnv({ PROXY_RESOLVED_HOSTS_PATH: "/x/hosts.json" })).toBe("/x/hosts.json");
+    expect(resolvedHostsPathFromEnv({ PROXY_RESOLVED_HOSTS_PATH: " " })).toBe(" ");
   });
 });

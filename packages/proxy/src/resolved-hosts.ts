@@ -44,7 +44,7 @@ type MutableDnsModule = typeof Dns & {
 };
 
 export function resolvedHostsPathFromEnv(env: NodeJS.ProcessEnv = process.env): string {
-  return env.PROXY_RESOLVED_HOSTS_PATH ?? DEFAULT_RESOLVED_HOSTS_PATH;
+  return env.PROXY_RESOLVED_HOSTS_PATH || DEFAULT_RESOLVED_HOSTS_PATH;
 }
 
 export function writeResolvedHostsFile(filePath: string, snapshot: ResolvedHostsSnapshot): void {
