@@ -7,6 +7,9 @@ import { SESSION_IP_REUSE_DIR } from "@runfree/runtime-contracts/session-file";
 import { SessionIpAssignments } from "../../../proxy/src/session-ip-reuse.ts";
 import { sessionIpAssignmentReadCommand, sessionIpReuseFenceCommand } from "./session-file-publisher.ts";
 
+// Node or Bun: see `session-file-publisher.bun.test.ts`.
+const SEALED_SCRIPT_RUNTIME = process.env.RUNFREE_TEST_SEALED_SCRIPT_RUNTIME ?? process.execPath;
+
 const roots: string[] = [];
 const uid = process.getuid?.() ?? 0;
 const IP = "172.31.90.20";
@@ -28,7 +31,7 @@ function fixture() {
 async function fence(f: ReturnType<typeof fixture>, options: { respond?: boolean; kernelResidue?: boolean; expectedDigest?: string; umask?: number; deadlineMs?: number } = {}) {
   const read = sessionIpAssignmentReadCommand("a".repeat(64), IP);
   const readScript = read.args[7].replaceAll(SESSION_IP_REUSE_DIR, f.directory).replace("const ownerUid = 0;", `const ownerUid = ${uid};`);
-  const before = spawnSync(process.execPath, ["-e", readScript, f.directory, IP], { encoding: "utf8" });
+  const before = spawnSync(SEALED_SCRIPT_RUNTIME, ["-e", readScript, f.directory, IP], { encoding: "utf8" });
   expect(before.status, before.stderr).toBe(0);
   const expectedDigest = options.expectedDigest ?? before.stdout;
   const command = sessionIpReuseFenceCommand("a".repeat(64), IP, KEY, expectedDigest);
@@ -53,7 +56,7 @@ async function fence(f: ReturnType<typeof fixture>, options: { respond?: boolean
   const rootConsumer = new SessionIpAssignments(f.root, uid);
   const proxyConsumer = new SessionIpAssignments(f.root, uid);
   const observedNonces = new Set<string>();
-  const child = spawn(process.execPath, ["-e", script, f.directory, IP, KEY, expectedDigest], { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(SEALED_SCRIPT_RUNTIME, ["-e", script, f.directory, IP, KEY, expectedDigest], { stdio: ["ignore", "pipe", "pipe"] });
   let stderr = "";
   child.stderr.on("data", (chunk) => { stderr += chunk; });
   const timer = setInterval(() => {

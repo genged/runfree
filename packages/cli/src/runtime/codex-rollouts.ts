@@ -245,6 +245,15 @@ function readThreadNames(
   }
 }
 
+/** The Codex index's own names, by lowercase thread id. Raw agent text; the caller sanitizes it. */
+export function readCodexThreadNames(stateDir: string): ReadonlyMap<string, string> {
+  try {
+    return readThreadNames(path.join(stateDir, "codex"), { bytes: 0 }) ?? new Map();
+  } catch {
+    return new Map();
+  }
+}
+
 // `fileName` is carried only for `dedupeCandidatesById`'s tie-break; it never
 // reaches `CodexThread`.
 type RolloutCandidate = { id: string; startedAtMs: number; fileName: string };

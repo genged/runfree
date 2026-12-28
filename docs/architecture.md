@@ -240,7 +240,7 @@ probe, the proxy and its Dockerfile, and project templates) are built from
 canonical sources and embedded in the CLI, as the
 [pipeline diagram](#runtime-asset-pipeline) shows. The build is reproducible:
 the same commit yields the same embedded assets and component digests on any
-machine. The CLI materializes the embedded version into XDG data before it
+host. The CLI materializes the embedded version into XDG data before it
 starts Docker Compose, and the agent image, proxy image, topology, and session
 template each have their own identity, so a change to one does not replace
 the others. Do not edit generated runtime assets by hand.
@@ -375,6 +375,25 @@ Teardown of utilities and networks, forced or not, removes only exact Docker
 IDs that Runfree inspected and proved it owns. Names and runtime shape
 discover candidates but authorize nothing.
 
+### Reused Docker Clients
+
+One launch asks Docker and the proxy for many small things. Starting a Docker
+client for each would dominate its time, so the CLI keeps two clients open and
+reuses them:
+
+```text
+host CLI --> docker client --> Docker daemon         reads (list, inspect)
+         --> docker client --> root shell in proxy   root commands
+```
+
+Both are ordinary `docker` clients, started from the user's own Docker setup,
+so they reach the same daemon with the same rights as one started per call.
+The root channel is opened only in the project's proxy, never in a session
+container. An answer the reused client cannot give, and any refusal, comes
+from an ordinary client instead. A command that was sent but not answered is
+never sent again: the CLI treats its outcome as unknown and fails closed. Both
+clients close when idle and when the CLI exits.
+
 ### Session Admission
 
 The runtime admits one agent process per container, each with its own address
@@ -498,6 +517,13 @@ confirms exactly, the owner skips the disconnect and stop. Teardown speed is
 not a security guard: the next container cannot reuse the address until the
 IP fence proves the old authority gone.
 
+**Stopping from another terminal.** `runfree sessions stop` never touches a
+container or a session file. It sends a stop signal to the host process that
+owns the session, and that process runs the revoke sequence above, as it does
+when its terminal closes. The signal goes only to a process whose boot and
+start time match the session's record, so a reused process ID is never
+signalled. A session whose owner is gone is left to reconcile.
+
 **Reconcile** runs under the same held lock as the allocation that follows, at
 every launch preflight (or in the startup that handed over the lock) and at
 `runfree up`. It deletes proxy files no lifecycle record claims, tears down
@@ -515,8 +541,11 @@ the lifecycle lock. Eligibility is published into the candidate before the
 selection flips, because a proxy without it serves nothing. The old proxy is
 gone once the candidate is created, so surviving sessions are unserved until
 each one's next heartbeat adopts the new selection and writes into the
-candidate. Recovery has a bounded project-wide allowance that ordinary
-launches cannot reset. Use `runfree runtime recover` to resume a pending
+candidate. The candidate is proved
+again before each durable step. The probes that show blocked traffic is really
+dropped run again only when something that decides their result has changed;
+everything Runfree controls that decides it is read each time. Recovery has a bounded
+project-wide allowance that ordinary launches cannot reset. Use `runfree runtime recover` to resume a pending
 transaction, or `runfree runtime recover --retry` to authorize a new allowance
 after repair. Recovery preserves the session network, CA pair, OAuth volume,
 and agent processes, never replays application writes, and preserves
@@ -769,7 +798,7 @@ in [Headless runs](cli.md#headless-runs).
 ### Interrupted Session Recovery
 
 When a session ends badly (Docker stops, the host client is killed, or the
-machine restarts), the host keeps a record of it in the project's own state
+host restarts), the host keeps a record of it in the project's own state
 directory. A clean exit removes the record. Each record says which process
 and which boot started the session, so a reused process ID cannot make
 abandoned work look active. For Claude and Pi, the host chooses the
@@ -1008,10 +1037,10 @@ that no container publishes the port is the same everywhere. The CLI detects
 the backend once per run, and that one answer decides whether the relay
 should exist.
 
-**Backends.** Docker Desktop on this machine needs no relay: its host gateway
+**Backends.** Docker Desktop on the host needs no relay: its host gateway
 already reaches the host's loopback. A local, rootful Docker Engine on Linux
 gets the relay. Any other daemon (remote, rootless, reached over TCP or SSH,
-or another product) cannot reach this machine's loopback safely, so
+or another product) cannot reach the host's loopback safely, so
 `runfree host-service add` refuses it. The detection rules and the refusal
 text are in [cli.md](cli.md#host-services-on-linux).
 

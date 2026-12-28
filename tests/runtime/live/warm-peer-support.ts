@@ -8,6 +8,7 @@
 // the launch (after its peer judgement, before the effect the case is about).
 // Kept here once so the copies in four tranches cannot drift apart.
 
+import { DOCKER_LINK_ENV } from "../../../packages/cli/src/runtime/docker-link.ts";
 import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -358,7 +359,8 @@ exec "$real_docker" "$@"
     { mode: 0o755 },
   );
   return Object.freeze({
-    env: { PATH: `${bin}${path.delimiter}${fixture.env.PATH ?? ""}` },
+    // The shim watches for one exact argv, so this run starts a client per call.
+    env: { PATH: `${bin}${path.delimiter}${fixture.env.PATH ?? ""}`, [DOCKER_LINK_ENV]: "0" },
     fired: () => fs.existsSync(firedPath),
     dispose: () => fs.rmSync(bin, { recursive: true, force: true }),
   });

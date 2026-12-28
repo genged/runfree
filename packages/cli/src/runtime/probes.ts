@@ -27,6 +27,7 @@ import {
 import { AGENT_UID_GID } from "./constants.ts";
 import { dockerClientEnvOptions, } from "./docker.ts";
 import { createDockerClient } from "./docker-client.ts";
+import { nftRulesetShapeSha256, type ProvedDenials } from "./proved-denials.ts";
 import type { CaptureResult, DockerNetworkInspect, RuntimeContext, RuntimeIO } from "./types.ts";
 
 export type RuntimeProbeIssue = string;
@@ -307,6 +308,10 @@ export type ProxyFirewallProof = {
    * do not run (there is no address to probe).
    */
   hostServiceGatewayIp?: string;
+  /** What this proof's denial probes are keyed by, when a proxy replacement asked for reuse. */
+  denialKey?: string;
+  /** The denial probes already ran for `denialKey`; the agent-position ones need not run either. */
+  denialsProved?: boolean;
 };
 
 /**
@@ -678,6 +683,12 @@ export function validateProxyFirewall(
      * passes it.
      */
     effectiveHostServices?: EffectiveHostServices;
+    /**
+     * Denial probes this proxy replacement already ran (`proved-denials.ts`),
+     * with the topology half of their key. The firewall half is what this
+     * function reads.
+     */
+    denials?: Readonly<{ proved: ProvedDenials; topology: unknown }>;
   } = {},
 ): ProxyFirewallProof {
   const warm = options.warm;
@@ -685,6 +696,7 @@ export function validateProxyFirewall(
   options.onProbe?.("proxy internal and egress route inspections");
   let internalIface: string | undefined;
   let egressIface: string | undefined;
+  let routeBodies: readonly string[] | undefined;
   if (!IPV4_LITERAL_PATTERN.test(runtimeNetwork.agentIp)) {
     issues.push(`proxy internal route inspection failed: agent address is not IPv4: ${runtimeNetwork.agentIp}`);
   } else {
@@ -703,6 +715,7 @@ export function validateProxyFirewall(
       issues.push(`proxy egress route inspection failed: route batch was missing or garbled${detail ? `: ${detail}` : ""}`);
     } else {
       const [internalRoute, egressRoute] = routeSections;
+      routeBodies = routeSections.map((section) => section.body);
       if (internalRoute.exit !== 0) {
         issues.push(`proxy internal route inspection failed: ${compactDiagnostic(internalRoute.body) || `exit ${internalRoute.exit}`}`);
       } else {
@@ -853,6 +866,14 @@ export function validateProxyFirewall(
     ? { gatewayIp, port: unapprovedHostServicePort(approvedPorts) }
     : undefined;
 
+  const nftShape = nftRulesetShapeSha256(proxyTable.stdout);
+  const denialKey = options.denials && nftShape !== undefined && routeBodies !== undefined
+    ? options.denials.proved.key({
+      topology: options.denials.topology, nftShape, routeBodies, gatewayIp: gatewayIp ?? null, approvedPorts,
+    })
+    : undefined;
+  if (options.denials?.proved.has(denialKey)) return { ...proof, denialKey, denialsProved: true };
+
   // Exec 4 (server UID batch): the five failure-expected denial probes, plus
   // the uid-1001 unapproved-port gateway probe as one more concurrent record.
   options.onProbe?.("proxy server UID denial probes");
@@ -865,7 +886,7 @@ export function validateProxyFirewall(
 
   // Exec 5 (root): root to each approved gateway port.
   if (gatewayIp !== undefined) runRootGatewayProbes(issues, context, io, proxyId, gatewayIp, approvedPorts, options);
-  return proof;
+  return denialKey === undefined ? proof : { ...proof, denialKey };
 }
 
 export function containerLogs(context: RuntimeContext, io: RuntimeIO, containerId: string): string {

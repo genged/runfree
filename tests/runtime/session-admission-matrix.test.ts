@@ -64,7 +64,9 @@ function processExists(pid: number): boolean {
       const status = fs.readFileSync(`/proc/${pid}/status`, "utf8");
       if (/^State:\s+Z\b/mu.test(status)) return false;
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+      // Gone before the open is ENOENT; gone between the open and the read
+      // is ESRCH. Both are the exit this helper is waiting for.
+      if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ESRCH")) return false;
       throw error;
     }
   }

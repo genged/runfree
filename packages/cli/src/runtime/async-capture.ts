@@ -1,5 +1,6 @@
 import * as childProcess from "node:child_process";
 
+import { dockerLinkAsync } from "./docker-link.ts";
 import { failClosedSpawnStatus, integerSpawnTimeout, spawnOptionsRefusal } from "./spawn-status.ts";
 import type { CaptureResult } from "./types.ts";
 
@@ -27,13 +28,19 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
  * The status comes from `failClosedSpawnStatus`, the sync capture's mapping.
  * The promise never rejects.
  */
-export function captureAsync(
+export async function captureAsync(
   command: string,
   args: readonly string[],
   options: childProcess.SpawnSyncOptions = {},
 ): Promise<CaptureResult> {
   const refusal = spawnOptionsRefusal(options);
-  if (refusal) return Promise.resolve({ ...failClosedSpawnStatus({ status: null, signal: null, error: refusal }), stdout: "", stderr: "" });
+  if (refusal) return { ...failClosedSpawnStatus({ status: null, signal: null, error: refusal }), stdout: "", stderr: "" };
+  const linked = await dockerLinkAsync(command, args, options);
+  if ("result" in linked) return { ...failClosedSpawnStatus(linked.result), stdout: linked.result.stdout, stderr: linked.result.stderr };
+  return spawnCapture(command, args, linked.unlinked);
+}
+
+function spawnCapture(command: string, args: readonly string[], options: childProcess.SpawnSyncOptions): Promise<CaptureResult> {
   const { input, maxBuffer, timeout, killSignal, encoding: _encoding, stdio: _stdio, ...spawnOptions } = integerSpawnTimeout(options);
   const bound = typeof maxBuffer === "number" && !Number.isNaN(maxBuffer) ? maxBuffer : DEFAULT_MAX_BUFFER;
   const signal = killSignal ?? "SIGTERM";

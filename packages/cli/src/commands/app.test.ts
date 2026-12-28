@@ -14,6 +14,7 @@ import { runAgentCommand } from "../runtime.ts";
 import { runAgentCommandWithControlPlaneRebindRefusal, runCommandApp } from "./app.ts";
 import { approvalsInputFromArgs, runUp, runtimeContextWithSessionName } from "./runtime.ts";
 import type { PromptApi } from "./resume-prompt.ts";
+import { hostBootId, hostProcessStart } from "../runtime/host-identity.ts";
 import type { RunfreeCommandContext } from "./context.ts";
 import { projectInfo } from "../config.ts";
 import { approveNetworkCandidate, approveRuntimeIsolationControl } from "../control/approvals.ts";
@@ -1496,6 +1497,58 @@ describe("runtime commands (typed: rebuild/logs/git; shim: vnc)", () => {
       message: expect.stringContaining("Unknown argument: bogus"),
     });
     expect(runDefault).not.toHaveBeenCalled();
+  });
+
+  // Two live sessions whose owner is this test process; nothing may signal it.
+  function liveSessionsFixture(): NodeJS.ProcessEnv {
+    const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-sessions-all-"));
+    tempDirs.push(stateRoot);
+    for (const [name, id] of [["api", "rf-20260801-aaaaaa"], ["web", "rf-20260802-bbbbbb"]] as const) {
+      const projectRoot = path.join(stateRoot, name);
+      writeHostRecoveryFixture(stateRoot, projectRoot, "claude", { id });
+      const filePath = path.join(stateRoot, "runfree", "projects", projectHash(projectRoot), "sessions", `${id}.json`);
+      const { outcome: _outcome, ...rest } = JSON.parse(fs.readFileSync(filePath, "utf8")) as Record<string, unknown>;
+      fs.writeFileSync(filePath, JSON.stringify({
+        ...rest, name, hostPid: process.pid, hostBootId: hostBootId(), hostProcessStart: hostProcessStart(process.pid),
+      }));
+    }
+    return { XDG_STATE_HOME: stateRoot, RUNFREE_RUNTIME_DRY_RUN: "1" };
+  }
+
+  test("sessions --all lists every project without a project runtime, and is not a rename or stop flag", async () => {
+    const out = captureStdout();
+    const context = strictContext({ env: liveSessionsFixture() });
+    const runDefault = vi.fn(async () => 0);
+
+    expect(await runCommandApp(context, ["sessions", "--all"], runDefault)).toBe(0);
+
+    expect(out.text()).toContain("rf-20260801-aaaaaa");
+    expect(out.text()).toContain("rf-20260802-bbbbbb");
+    await expect(runCommandApp(context, ["sessions", "stop", "--all"], runDefault)).rejects.toBeInstanceOf(CliError);
+  });
+
+  test("sessions stop without an id refuses when there is no terminal to pick in", async () => {
+    await expect(withTty(false, false, () =>
+      runCommandApp(strictContext({ env: liveSessionsFixture() }), ["sessions", "stop"], vi.fn(async () => 0))))
+      .rejects.toThrow(/name the session to stop.*runfree sessions --all/);
+  });
+
+  test("the sessions stop picker asks once more, and Back or cancel stops nothing", async () => {
+    const env = liveSessionsFixture();
+    const out = captureStdout();
+    const answers: unknown[] = ["rf-20260801-aaaaaa", "back", "rf-20260802-bbbbbb", "stop"];
+    const promptApi = fakePromptApi((_call, index) => answers[index]);
+
+    expect(await withTty(true, true, () =>
+      runCommandApp(strictContext({ env, promptApi }), ["sessions", "stop"], vi.fn(async () => 0)))).toBe(0);
+
+    expect(promptApi.calls[0]?.options.map(({ value }) => value)).toEqual(["rf-20260801-aaaaaa", "rf-20260802-bbbbbb"]);
+    expect(out.text()).toBe("would stop session rf-20260802-bbbbbb");
+
+    const cancelling = fakePromptApi((_call, index) => (index === 0 ? "rf-20260801-aaaaaa" : PROMPT_CANCEL));
+    await withTty(true, true, () =>
+      runCommandApp(strictContext({ env, promptApi: cancelling }), ["sessions", "stop"], vi.fn(async () => 0)));
+    expect(out.text()).toBe("would stop session rf-20260802-bbbbbb");
   });
 
   test("sessions rename replaces only the host-owned display name", async () => {

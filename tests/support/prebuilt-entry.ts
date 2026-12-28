@@ -23,6 +23,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { LIVE_RECORD_ENV } from "../../scripts/live-impact/vitest-recording.ts";
+
 export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 export const CLI_ENTRY_SOURCE = path.join(repoRoot, "src", "cli.ts");
@@ -34,7 +36,11 @@ export const PROXY_TEST_ENTRY_SOURCE = path.join(repoRoot, "packages", "proxy", 
 // root four directories above the executing module (its depth under
 // `packages/cli/src/admin/`), and after bundling the executing module is the
 // bundle itself.
-export const CLI_BUILD_DIR = path.join(repoRoot, "node_modules", ".cache", "runfree-tests", "cli");
+//
+// A recording run (`scripts/live-impact.ts`) has a folder of its own: another
+// Vitest run in this checkout rebuilds the ordinary one, and the live tests
+// after it would then record nothing.
+export const CLI_BUILD_DIR = path.join(repoRoot, "node_modules", ".cache", "runfree-tests", process.env[LIVE_RECORD_ENV] ? "cli-recording" : "cli");
 /** The compiled CLI executable. */
 export const CLI_BINARY_PATH = path.join(CLI_BUILD_DIR, "runfree");
 
@@ -56,7 +62,7 @@ export const PROXY_TEST_BINARY_PATH = path.join(
 // they sit beside the CLI bundle.
 export const SESSION_ADMISSION_CRASH_ENTRY_SOURCE = path.join(repoRoot, "tests", "runtime", "session-admission-crash.ts");
 export const SESSION_ADMISSION_MATRIX_ENTRY_SOURCE = path.join(repoRoot, "tests", "runtime", "session-admission-matrix.ts");
-export const SESSION_ADMISSION_CRASH_BUNDLE_PATH = path.join(CLI_BUILD_DIR, "session-admission-crash.mjs");
+export const SESSION_ADMISSION_CRASH_BUNDLE_PATH = path.join(CLI_BUILD_DIR, "session-admission-crash");
 export const SESSION_ADMISSION_MATRIX_BUNDLE_PATH = path.join(CLI_BUILD_DIR, "session-admission-matrix.mjs");
 
 // The credential watcher cancellation harness (scripts/credential-watch.test-harness.ts)
@@ -131,9 +137,15 @@ export function credentialWatchHarnessEntryArgv(): readonly string[] {
   return entryArgv(CREDENTIAL_WATCH_HARNESS_BUNDLE_PATH, CREDENTIAL_WATCH_HARNESS_ENTRY_SOURCE);
 }
 
-/** Node argv (before runner arguments) that runs the live crash/launch runner. */
-export function sessionAdmissionCrashEntryArgv(): readonly string[] {
-  return entryArgv(SESSION_ADMISSION_CRASH_BUNDLE_PATH, SESSION_ADMISSION_CRASH_ENTRY_SOURCE);
+/**
+ * The command, and the arguments before the runner's own, for the live
+ * crash/launch runner. Compiled like the shipped CLI: a run starts it for
+ * every launch and every cleanup check, 15 ms each against 117 ms for Node.
+ */
+export function sessionAdmissionCrashCommand(): CliCommand {
+  return fs.existsSync(SESSION_ADMISSION_CRASH_BUNDLE_PATH)
+    ? { command: SESSION_ADMISSION_CRASH_BUNDLE_PATH, args: [] }
+    : { command: process.execPath, args: ["--import", "tsx", SESSION_ADMISSION_CRASH_ENTRY_SOURCE] };
 }
 
 /** Node argv (before runner arguments) that runs the live nominal admission matrix. */

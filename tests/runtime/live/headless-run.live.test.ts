@@ -99,7 +99,7 @@ const HEADLESS_DENIAL_BOUND_MS = 15_000;
  * launch, so it must outlast startup through the stub's ready mark (seconds on
  * a warm runtime); everything past that is time the case only waits.
  */
-const WAITED_OUT_TIMEOUT_SECONDS = 30;
+const WAITED_OUT_TIMEOUT_SECONDS = 20;
 /**
  * The final-event grace the lingering case runs with. The product's 30 s grace
  * is shortened through its host-only, shorten-only test override; what the
@@ -903,6 +903,96 @@ describe("headless runs (runfree run) on the real backend", () => {
       fs.writeFileSync(dockerfile, approved);
     }
     await forceCleanSessions(fixture);
+  }, TEST_TIMEOUT_MS);
+
+  /** Runs the public CLI in a pseudo-terminal of its own (`script`). */
+  function startInTerminal(args: readonly string[]): StartedRun {
+    const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+    const command = [cliCommand().command, ...cliCommand().args, "--workspace", fixture.projectRoot, ...args].map(quote).join(" ");
+    const child = childProcess.spawn("script", ["-q", "-f", "-e", "-c", command, "/dev/null"], {
+      cwd: REPO_ROOT,
+      env: { ...fixture.env, TERM: "xterm", RUNFREE_INVOCATION_CWD: REPO_ROOT, RUNFREE_PROJECT_ROOT: REPO_ROOT },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let output = "";
+    child.stdout?.on("data", (chunk) => { output += String(chunk); });
+    child.stderr?.on("data", (chunk) => { output += String(chunk); });
+    let outcome: RunOutcome | undefined;
+    const completion = new Promise<RunOutcome>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", (status, signal) => {
+        outcome = Object.freeze({ status, signal, stdout: output, output });
+        resolve(outcome);
+      });
+    });
+    return Object.freeze({ child, completion, ended: () => outcome });
+  }
+
+  // BSD `script` (macOS) refuses a non-terminal stdin; see session-init-stop.
+  (process.platform === "darwin" ? test.skip : extendedTest)("sessions stop ends a headless, an interactive, and a resumed session from another folder, and leaves a peer running", async () => {
+    const tag = "stopped-elsewhere";
+    const started: StartedRun[] = [];
+    // The commands run with no project of their own, as from any folder.
+    const elsewhere = fs.mkdtempSync(path.join(fixture.ownerRoot, "elsewhere-"));
+    const fromElsewhere = (args: readonly string[]) => {
+      const result = childProcess.spawnSync(cliCommand().command, [...cliCommand().args, "--workspace", elsewhere, ...args], {
+        cwd: REPO_ROOT, encoding: "utf8", env: { ...fixture.env, RUNFREE_INVOCATION_CWD: elsewhere },
+      });
+      return { status: result.status, output: `${result.stdout}${result.stderr}` };
+    };
+    const runningIds = (): string[] => {
+      const listed = fromElsewhere(["sessions", "--all"]);
+      expect(listed.status, describeOutput(listed.output)).toBe(0);
+      return listed.output.split("\n").filter((line) => /^rf-\S+ .* running /u.test(line)).map((line) => line.split(" ")[0]);
+    };
+    const peer = await startStandingSession(fixture);
+    const newSession = async (label: string, run: StartedRun): Promise<string> => {
+      started.push(run);
+      return await waitFor(() => {
+        // Only a session with its container up: the stop must have one to end.
+        const id = runningIds().find((candidate) => candidate !== peer.session.sessionId);
+        return id !== undefined && sessionAgentContainerIds(project).length === 2 ? id : undefined;
+      }, RUN_READY_TIMEOUT_MS, label, run);
+    };
+    const stopAndCheck = async (label: string, id: string, run: StartedRun): Promise<RunOutcome> => {
+      const stopped = fromElsewhere(["sessions", "stop", id]);
+      expect(stopped.status, `${label}: ${describeOutput(stopped.output, 4000)}`).toBe(0);
+      expect(stopped.output, label).toContain("stopped ");
+      expect(allSessionAgentContainers(project), `${label}: only the peer's container remains`).toEqual([peer.session.containerId]);
+      expect(readSessionFileEvidence(proxyId).files, `${label}: only the peer is served`).toHaveLength(1);
+      expect(runningIds(), label).toEqual([peer.session.sessionId]);
+      return await finishRun(run, RUN_FINISH_TIMEOUT_MS, label);
+    };
+    try {
+      const headless = startRun(fixture, writePrompt(fixture, { tag, hold: true }));
+      started.push(headless);
+      await waitForStubReady(fixture, tag, headless);
+      const headlessId = await newSession("the headless run to be listed", headless);
+      await stopAndCheck("headless", headlessId, headless);
+      expect(runLockPresent(paths), "the stopped run kept its lock").toBe(false);
+
+      const interactive = startInTerminal(["claude"]);
+      const interactiveId = await newSession("the interactive session to be listed", interactive);
+      expect((await stopAndCheck("interactive", interactiveId, interactive)).status).toBe(143);
+
+      const inventory = JSON.parse(runOrThrow(fixture, ["resume", "--json"])) as {
+        items: { id: string; state: string; evidence: string; conversationId?: string }[];
+      };
+      const item = inventory.items.find(({ state, evidence }) => state !== "active" && evidence === "host");
+      expect(item, `the stopped session cannot be resumed: ${JSON.stringify(inventory)}`).toBeDefined();
+      // Claude saves the conversation it can resume; the stand-in does not.
+      const conversations = path.join(paths.stateDir, "claude", "projects", "-workspace");
+      fs.mkdirSync(conversations, { recursive: true });
+      fs.writeFileSync(path.join(conversations, `${item?.conversationId}.jsonl`),
+        `${JSON.stringify({ type: "user", sessionId: item?.conversationId })}\n`);
+      const resumed = startInTerminal(["resume", item?.id as string]);
+      const resumedId = await newSession("the resumed session to be listed", resumed);
+      expect(resumedId).not.toBe(interactiveId);
+      expect((await stopAndCheck("resumed", resumedId, resumed)).status).toBe(143);
+    } finally {
+      for (const run of started) await abandonRun(run, fixture, tag);
+      await peer.release();
+    }
   }, TEST_TIMEOUT_MS);
 
   // An older proxy (admission contract epoch 4) is not something any live

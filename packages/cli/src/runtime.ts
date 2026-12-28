@@ -4,6 +4,7 @@ import path from "node:path";
 import { currentRunfreeSelfInvocation, resolveRunfreeSelfInvocation, type RunfreeSelfInvocation } from "./self-invocation.ts";
 import { assertSessionDisruptionAuthorized } from "./runtime/session-disruption.ts";
 import { captureAsync } from "./runtime/async-capture.ts";
+import { spawnSyncLinked } from "./runtime/docker-link.ts";
 
 import { DEFAULT_WRITE_ACTION, effectiveWriteAction, validateNetworkPolicy } from "@runfree/runtime-contracts/network-policy";
 import { service, serviceHostNames } from "../../../scripts/services.ts";
@@ -119,7 +120,7 @@ function run(command: string, args: string[], rawOptions: childProcess.SpawnSync
 
 function capture(command: string, args: string[], rawOptions: childProcess.SpawnSyncOptions = {}): CaptureResult {
   const options = integerSpawnTimeout(rawOptions);
-  const result = childProcess.spawnSync(command, args, {
+  const result = spawnSyncLinked(command, args, {
     encoding: "utf8",
     ...options,
   });

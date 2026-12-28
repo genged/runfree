@@ -234,6 +234,15 @@ arguments, ids, or output, so the lines are safe to paste into an issue.
 The first start after an upgrade that changes the agent image inputs
 rebuilds the image and is expected to be slow.
 
+The CLI reuses its Docker clients instead of starting one per call. To rule
+that out as the cause of a problem, start one per call for a single command:
+
+```bash
+RUNFREE_DOCKER_LINK=0 runfree up
+```
+
+This is slower and changes no check.
+
 ## A host service is refused or unreachable
 
 `runfree host-service add` checks the port before it writes any policy:

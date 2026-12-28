@@ -23,6 +23,7 @@ import {
   shellRuntime,
   statusRuntime,
   stopRuntime,
+  runHeadlessAgentRuntime,
 } from "../runtime.ts";
 import { createRuntimeAdapters } from "./adapters.ts";
 import { approvalsRuntime, approveRuntime } from "./approvals.ts";
@@ -70,7 +71,7 @@ export const dockerRuntimeBackend: RuntimeBackend = Object.freeze({
       case "interactive":
         return runAgentCommand(request.context, request.io, request.agent, request.options);
       case "headless":
-        return runHeadlessAgent(request.context, request.io, request.agent, request.options);
+        return runHeadlessAgent(request.context, request.io, request.agent, request.options, { runtime: runHeadlessAgentRuntime });
       case "shell":
         return shellRuntime(request.context, request.io, request.options);
       case "resume":

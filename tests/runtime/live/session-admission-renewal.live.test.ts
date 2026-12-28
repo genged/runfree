@@ -61,13 +61,13 @@ const CONTENDED_RENEWAL_LAUNCH_WORKERS = 4;
 /**
  * Lease and heartbeat cadence are independent. Keep six cadence intervals
  * of slack at scale, and observe longer than the whole configured lease. The
- * lease is the shortest that keeps that slack at a 5 s cadence, because the
+ * lease is the shortest that keeps that slack at a 2.5 s cadence, because the
  * observation after the ramp has to outlast it.
  */
-const CONTENDED_RENEWAL_LEASE_MS = 30_000;
+const CONTENDED_RENEWAL_LEASE_MS = 15_000;
 const CONTENDED_RENEWAL_LEASE_ENV = {
   RUNFREE_SESSION_INTERNAL_LEASE_DURATION_MS: String(CONTENDED_RENEWAL_LEASE_MS),
-  RUNFREE_SESSION_HEARTBEAT_CADENCE_MS: "5000",
+  RUNFREE_SESSION_HEARTBEAT_CADENCE_MS: "2500",
 } as const;
 const CONTENDED_RENEWAL_OBSERVATION_MS = CONTENDED_RENEWAL_LEASE_MS + 5000;
 

@@ -114,6 +114,7 @@ import {
   runtimeContainerInspectFormat,
 } from "../runtime/docker.ts";
 import { createDockerClient, type DockerClient } from "../runtime/docker-client.ts";
+import { spawnSyncLinked } from "../runtime/docker-link.ts";
 import { type CredentialRuntimeTarget, runtimeBackend, runtimeBackendName } from "../runtime/backend.ts";
 import { observeVmProxy, type VmCredentialDeps, vmCredentialDeps } from "../vm/credential-runtime.ts";
 import type { SyncSpawn } from "../vm/projectd/client.ts";
@@ -2084,7 +2085,7 @@ function adminSpawnSync(
     ? deadlineBounded
     : { ...deadlineBounded, timeout: Math.max(1, Math.floor(Math.min(deadlineBounded.timeout || callLimit, callLimit))) };
   const result = currentAdminState().processRunner?.(command, args, bounded)
-    ?? childProcess.spawnSync(command, args, bounded) as childProcess.SpawnSyncReturns<string>;
+    ?? spawnSyncLinked(command, args, bounded);
   if (deadline !== undefined && performance.now() >= deadline) throw new Error("proxy reload lifecycle budget ended; sessions were preserved; retry runtime reload-policy --force");
   // A call the total cut short says nothing about what it observed: a
   // timed-out docker inspect must defer like the check above, never read as a
@@ -3786,6 +3787,7 @@ export async function planWatchCredentialReads(input: Readonly<{
   /** The watch's lifetime: a wait for a busy control lock ends with it. */
   lifetime?: CredentialLifetime;
 }>): Promise<WatchCredentialReads> {
+  let observation: ProxyRuntimeObservation | undefined;
   let observedRuntime: ProxyRuntime | undefined;
   let runtimeState: ProxyRuntimeState;
   let storeGeneration: string | undefined;
@@ -3793,7 +3795,10 @@ export async function planWatchCredentialReads(input: Readonly<{
     runtimeState = input.snapshot.runtimeState;
     storeGeneration = input.snapshot.storeGeneration;
   } else {
-    observedRuntime = proxyRuntime();
+    // The consumers' acknowledgements ride along: the convergence check below
+    // reads them from here instead of proving the same proxy again.
+    observation = observeProxyRuntime("preparation", ["firewall-status", "request-proxy-status"]);
+    observedRuntime = observation.runtime;
     runtimeState = observedRuntime.state;
     storeGeneration = observedRuntime.storeGeneration;
   }
@@ -3866,7 +3871,12 @@ export async function planWatchCredentialReads(input: Readonly<{
     // selection the proxy has not converged on.
     const effective = await withLaunchControlLockWait(() => {
       input.lifetime?.assertActive();
-      return assertEffectiveControlConvergedBeforeCredentialResolution({ onBusy: "die", phase: "preparation" });
+      // Good for the first try only: past a busy lock, the proxy is observed again.
+      const observed = observation;
+      observation = undefined;
+      return assertEffectiveControlConvergedBeforeCredentialResolution({
+        onBusy: "die", phase: "preparation", ...(observed ? { observed } : {}),
+      });
     });
     effective?.lock.release();
     observedRuntime ??= effective?.runtime;
@@ -4243,7 +4253,17 @@ export async function withLaunchControlLockWait<T>(attempt: () => T | Promise<T>
 const CONTROL_LOCK_BUSY_REFUSAL = "credential resolution cannot start while another control operation is in progress";
 
 function assertEffectiveControlConvergedBeforeCredentialResolution(
-  options: Readonly<{ onBusy: "die" | "defer"; phase: CredentialObservationPhase }>,
+  options: Readonly<{
+    onBusy: "die" | "defer";
+    phase: CredentialObservationPhase;
+    /**
+     * An observation this same step just made, with both consumer statuses.
+     * Only the watcher's unlocked planning passes one: what it gates is
+     * reading a source. The locked sync that writes always observes the proxy
+     * itself, under the lock.
+     */
+    observed?: ProxyRuntimeObservation;
+  }>,
 ): EffectiveCredentialSnapshot | undefined {
   if (currentAdminState().policyAccess !== "effective-read-only") return undefined;
   const discovered = projectInfo(projectRoot(), childEnv());
@@ -4275,7 +4295,7 @@ function assertEffectiveControlConvergedBeforeCredentialResolution(
     }
     // The consumers' acknowledgements are read in the same root exec as the
     // validation marker, bound to the incarnation the runtime state names.
-    const observed = observeProxyRuntime(options.phase, ["firewall-status", "request-proxy-status"]);
+    const observed = options.observed ?? observeProxyRuntime(options.phase, ["firewall-status", "request-proxy-status"]);
     const runtime = observed.runtime;
     // A sync under the held lifecycle lock bounds every Docker call by what
     // is left of its allowance. An observation cut there proves nothing, so
@@ -5514,6 +5534,8 @@ export type ServiceDiffEntry = {
 
 export function dockerAvailable(): boolean {
   if (!commandExists("docker")) return false;
+  // No `--format`: with one, Docker exits 0 although the daemon answered with
+  // an error, and a caller would then read a running proxy as absent.
   return adminDockerClient().info().status === 0;
 }
 

@@ -73,6 +73,7 @@ import { assertComposeManagedLocalVolume } from "./session-named-volume-proof.ts
 import { listIpAssignmentsScript, parseIpAssignmentEntries, servedSetReadScript } from "./session-file-publisher.ts";
 import { parseProxySessionFileListing } from "./session-reconcile.ts";
 import { runtimeValidationMarkerProof, type RuntimeValidationProof } from "./state.ts";
+import { nftRulesetShapeSha256 } from "./proved-denials.ts";
 import { validateRuntimeTopologyWithProof, type WarmTopologyEvidence } from "./topology.ts";
 import { describeInternalNetworkParticipant, internalNetworkSessionStateBlocker } from "./utility-containers.ts";
 import type { DockerContainerInspect, DockerNetworkInspect, RuntimeContext, RuntimeIO } from "./types.ts";
@@ -233,23 +234,6 @@ function hostFileSha256(filePath: string): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-/** The nft table with every set's element list removed: the shape, not the members. */
-export function nftRulesetShapeSha256(rawJson: string): string | undefined {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawJson);
-  } catch {
-    return undefined;
-  }
-  if (!isRecord(parsed) || !Array.isArray(parsed.nftables)) return undefined;
-  const statements = parsed.nftables.map((statement: unknown) => {
-    if (!isRecord(statement) || !isRecord(statement.set)) return statement;
-    const { elem: _members, ...set } = statement.set;
-    return { ...statement, set };
-  });
-  return sha256(stableJson({ nftables: statements }));
 }
 
 function warmBatchCommands(plan: ActiveRuntimePlan, securityProbe: string): string[] {

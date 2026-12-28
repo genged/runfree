@@ -1,44 +1,33 @@
 SHELL := /bin/bash
 
-.PHONY: help test test-all test-release test-static test-unit test-unit-isolated test-agent test-proxy test-security test-property-soak test-mutation test-templates test-cli-e2e test-cli-e2e-live test-runtime test-runtime-core test-runtime-extended test-runtime-smoke test-runtime-stress test-runtime-live test-runtime-live-topology test-runtime-live-managed-launch test-runtime-live-egress test-runtime-live-connect-guard test-runtime-live-request-shape test-runtime-live-audit test-runtime-live-allowlist test-runtime-live-policy-mutation test-runtime-live-mcp-enable test-runtime-live-helper-reclaim test-runtime-live-host-service test-live-session-admission-docker-desktop test-live-session-admission-negative-docker-desktop test-live-session-admission-attached-docker-desktop test-live-session-renewal-docker-desktop test-live-session-independence-docker-desktop test-live-session-admission-crash-docker-desktop test-live-session-admission-drift-docker-desktop test-live-session-entry-gate-docker-desktop reclaim-runtime-sandbox reclaim-runtime-sandbox-apply test-watch test-vm-crates test-runtime-vm test-runtime-vm-mac test-runtime-vm-mac-all vm-host-linux vm-test-image-darwin-arm64 bench-vm vm-parts vm-parts-reproducible vm-parts-clean vm-parts-darwin-arm64 vm-parts-darwin-arm64-reproducible test-vm-arm64-guest test-git test-git-build git-bins-add git-bins-pin
+.PHONY: help test test-all test-release test-static test-unit test-unit-isolated test-property-soak test-mutation test-templates test-cli-e2e test-cli-e2e-live test-runtime test-runtime-core test-runtime-changed test-runtime-changed-plan test-runtime-stress reclaim-runtime-sandbox reclaim-runtime-sandbox-apply test-watch test-vm-crates test-runtime-vm test-runtime-vm-mac test-runtime-vm-mac-all vm-host-linux vm-test-image-darwin-arm64 bench-vm vm-parts vm-parts-reproducible vm-parts-clean vm-parts-darwin-arm64 vm-parts-darwin-arm64-reproducible test-vm-arm64-guest test-git test-git-build git-bins-add git-bins-pin
 
 help:
 	@printf '%s\n' \
-		'Targets:' \
-		'  make test                 Static checks + Vitest suites' \
-		'  make test-all             All static, unit, template, live runtime, and packaged offline/live tests (TEST_RUNTIME_BACKEND)' \
-		'  make test-release         Pre-tag gate: the Test workflow'"'"'s checks a release commit must pass (Docker CLI and Bun)' \
+		'Everyday:' \
+		'  make test                 Static checks + unit tests' \
+		'  make test-runtime-changed Only the live files a change can affect; the first run records every file (add -plan to only print the choice)' \
+		'  make test-live-<name>     One live test file: tests/runtime/live/<name>.live.test.ts' \
+		'  make test-runtime-core    Per-change live gate for security-related changes: trust-boundary proofs only (tests/runtime/live/tiers.ts)' \
+		'  make test-runtime         Release gate: the whole live suite. Up to 4 files at a time, fewer when Docker has little memory' \
+		'  make test-all             All static, unit, template, live runtime, and packaged offline/live tests' \
+		'' \
+		'Live targets take TEST_RUNTIME_BACKEND (default docker-engine on Linux, else docker-desktop) and TEST_RUNTIME_WORKERS (files at a time).' \
+		'' \
+		'Specialist:' \
 		'  make test-static          Syntax/config checks only' \
-		'  make test-unit            All Vitest suites' \
-		'  make test-unit-isolated   All Vitest suites, each test file with its own module cache (as CI runs them)' \
-		'  make test-agent           Runfree bootstrap Vitest suite' \
-		'  make test-proxy           Proxy Vitest suite' \
-		'  make test-security        Security-sensitive Vitest suites' \
-		'  make test-property-soak   Path, GraphQL, MCP, and .mcp.json property tests at 100000 cases each (by hand; up to ~15 min)' \
-		'  make test-mutation        Stryker mutation run over the terminal-session, approval, and classifier modules (by hand; report under local/mutation)' \
+		'  make test-unit            All unit tests' \
+		'  make test-unit-isolated   All unit tests, each file with its own module cache (as CI runs them)' \
+		'  make test-watch           Vitest watch mode' \
+		'  make test-release         Pre-tag gate: the Test workflow'"'"'s checks a release commit must pass (Docker CLI and Bun)' \
 		'  make test-templates       Docker Compose template validation' \
 		'  make test-cli-e2e         Build dist/runfree and run packaged CLI scenarios' \
 		'  make test-cli-e2e-live    Build dist/runfree and run its real-Docker lifecycle scenario' \
-		'  make test-runtime         Release gate: the whole live suite, core and extended (TEST_RUNTIME_BACKEND, default docker-engine on Linux, else docker-desktop)' \
-		'                            Up to 4 files at a time, fewer when Docker has little memory; TEST_RUNTIME_WORKERS overrides' \
-		'  make test-runtime-core    Per-change live gate: trust-boundary proofs only (tests/runtime/live/tiers.ts), same file count' \
-		'  make test-runtime-extended  The rest of the live suite: recovery, upgrades, load, helper cleanup, audit mode' \
 		'  make test-runtime-stress  The live scale proofs at full size: launches beside 10 and 24 held peers, 24 sessions across a proxy replacement (by hand)' \
-		'  make test-runtime-smoke   One live tranche (runtime-topology: one fixture, one session, 24 read-only proofs) as a per-commit Docker check' \
-		'  make test-runtime-live    Run the migrated non-admission live tranches only (TEST_RUNTIME_BACKEND, default docker-engine on Linux, else docker-desktop)' \
-		'  make test-runtime-live-<tranche>  One migrated tranche: topology|managed-launch|egress|connect-guard|request-shape|audit|allowlist|policy-mutation|mcp-enable' \
-		'  make test-runtime-live-helper-reclaim  Ephemeral-helper tranche: bounded runs, exact-id reclaim, the pinned helper address' \
-		'  make test-runtime-live-host-service  Host-service tranche: relay reach, refusals, revocation cuts, gateway change and rebuild reclaim' \
-		'  make test-live-session-admission-docker-desktop  Run every standalone admission tranche on Docker Desktop' \
-		'  make test-live-session-admission-negative-docker-desktop  Negative refusal tranche only' \
-		'  make test-live-session-admission-attached-docker-desktop  Attached authority/consumer tranche only' \
-		'  make test-live-session-renewal-docker-desktop  Renewal availability under sustained contention only' \
-		'  make test-live-session-independence-docker-desktop       Session-independence replacement cases only' \
-		'  make test-live-session-admission-crash-docker-desktop     Crash/recovery tranche only' \
-		'  make test-live-session-admission-drift-docker-desktop     Mid-lifecycle drift tranche only' \
+		'  make test-property-soak   Path, GraphQL, MCP, and .mcp.json property tests at 100000 cases each (by hand; up to ~15 min)' \
+		'  make test-mutation        Stryker mutation run over the terminal-session, approval, and classifier modules (by hand; report under local/mutation)' \
 		'  make reclaim-runtime-sandbox  List Docker resources left by kept live runs' \
 		'  make reclaim-runtime-sandbox-apply  Remove what reclaim-runtime-sandbox lists' \
-		'  make test-watch           Vitest watch mode' \
 		'  make test-vm-crates       VM runtime Rust crates: cargo fmt --check, clippy -D warnings, cargo test --locked (runs rfconfine for real)' \
 		'  make vm-parts             Build the VM parts the release ships (pinned, Docker) into dist/vm-parts and compile their manifest in' \
 		'  make vm-parts-reproducible  vm-parts twice (second --no-cache); fails unless every part is byte-identical' \
@@ -99,6 +88,9 @@ test-static:
 	@# Docker argv ownership gate (todo 83 Phase 2): docker command lines are
 	@# built only in runtime/docker-client.ts and the sealed session commands.
 	pnpm exec tsx scripts/check-docker-argv.ts
+	@# Import direction gate: the CLI's layers import downward only. Known
+	@# upward imports are listed and may only shrink.
+	pnpm exec tsx scripts/check-import-direction.ts
 	@# Public-documentation gate: every relative link and heading anchor must
 	@# resolve in a clone that has no local/ records.
 	pnpm exec tsx scripts/check-public-docs.ts
@@ -142,12 +134,6 @@ test-unit:
 test-unit-isolated:
 	env -u TEST_RUNTIME_BACKEND -u RUNFREE_E2E_ARTIFACT -u RUNFREE_E2E_DOCKER_HOST RUNFREE_TEST_ISOLATE=1 pnpm test
 
-test-agent:
-	pnpm exec vitest run scripts/installable-cli-admin.test.ts scripts/installable-cli-help.test.ts scripts/installable-cli-init.test.ts scripts/installable-cli-intent.test.ts scripts/installable-cli-process.test.ts scripts/installable-cli-runtime.test.ts scripts/installable-cli-wrapper.test.ts
-
-test-proxy:
-	pnpm exec vitest run packages/proxy/src/policy.test.ts
-
 # The soak campaign: the agent-controlled-input properties at a high case
 # count, run by hand before a release that changes those classifiers. Not part
 # of any other target. RUNFREE_PROP_RUNS=<n> overrides the count; the long
@@ -159,12 +145,6 @@ test-mutation:
 
 test-property-soak:
 	RUNFREE_PROP_RUNS=$${RUNFREE_PROP_RUNS:-$(RUNFREE_PROP_SOAK_RUNS)} pnpm exec vitest run --testTimeout=1800000 packages/proxy/src/policy.property.test.ts packages/proxy/src/graphql-classify.property.test.ts packages/proxy/src/mcp-classify.property.test.ts packages/cli/src/runtime/mcp-project-config.property.test.ts
-
-# A filter matching no file is not an error to Vitest: the run reports green over
-# whatever else matched, so scripts/check-test-inventory.ts asserts every path
-# named in this file still exists.
-test-security:
-	pnpm exec vitest run scripts/admin-mcp.test.ts scripts/admin-token-policy.test.ts scripts/admin-credential-watcher-cancellation.test.ts packages/cli/src/runtime.test.ts packages/cli/src/proxy-nftables-proof.test.ts packages/proxy/src/policy.test.ts packages/proxy/src/server-core.test.ts packages/proxy/src/server-guard.test.ts packages/proxy/src/server-tunnels.test.ts packages/proxy/src/server-provenance.test.ts packages/proxy/src/server-approvals.test.ts packages/proxy/src/server-session-identity.test.ts packages/proxy/src/server-mcp.test.ts packages/proxy/src/server-oauth.test.ts packages/proxy/src/server-oauth-unmediated.test.ts packages/proxy/src/oauth-mediation-cross-host.test.ts packages/proxy/src/server-graphql.test.ts packages/proxy/src/server-lfs.test.ts packages/proxy/src/server-git-http.test.ts packages/proxy/src/lfs-classify.test.ts packages/proxy/src/firewall/nftables.test.ts packages/proxy/src/firewall/env.test.ts packages/proxy/src/firewall/command.test.ts packages/proxy/src/firewall/supervisor.test.ts packages/proxy/src/entrypoint.test.ts
 
 test-templates:
 	pnpm build:runtime
@@ -187,10 +167,10 @@ test-cli-e2e-live: test-cli-e2e-build
 # *.live.test.ts, session-admission tranches included. Replaces the retired
 # tests/runtime/sandbox.sh (which was pre-flip: it exec'd into the removed shared
 # `agent` service). Each describe block provisions and destroys its own runtime.
-# Use the narrower targets below to iterate on one tranche.
+# Use `make test-live-<name>` to iterate on one file.
 #
 # Files run up to four at a time: each concurrent runtime is a proxy and its
-# sessions, about 1.5 GiB, so the default drops to what the Docker daemon's
+# sessions, about 0.65 GiB, so the default drops to what the Docker daemon's
 # memory holds (tests/runtime/live/workers.ts). More files at once overload
 # Docker before memory runs out (see vitest.config.ts). On a host loaded by
 # other work, or one
@@ -208,152 +188,33 @@ test-runtime:
 test-runtime-core:
 	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) TEST_RUNTIME_TIER=core pnpm exec vitest run --project runtime-live
 
-test-runtime-extended:
-	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) TEST_RUNTIME_TIER=extended pnpm exec vitest run --project runtime-live
+# For daily work: the live files a change can affect, worked out from what each
+# file ran when it last passed (scripts/live-impact.ts). The first run records
+# every file. It uses a build with recording added, so it never replaces
+# `test-runtime-core` or `test-runtime`. `test-runtime-changed-plan` prints the
+# choice with its reasons and runs nothing.
+test-runtime-changed:
+	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec tsx scripts/live-impact.ts
 
-# The smoke tier: one live tranche on a Docker host in a few minutes, meant to
-# run per commit so drift between the CLI and the live fixture surfaces in
-# hours rather than at the next full gate. runtime-topology is the pick because
-# it is the widest proof per unit time — one fixture, one standing session, and
-# the read-only topology/capability, egress-containment, and CONNECT-guard
-# tranches — and its fixture is the seeded sandbox project the other ported
-# tranches share, so a fixture-level break shows here first. It is a subset of
-# `test-runtime`, not a substitute: runtime, proxy, firewall, network, or
-# credential changes still need the full gate.
-test-runtime-smoke:
-	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec vitest run --project runtime-live runtime-topology
+test-runtime-changed-plan:
+	@TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec tsx scripts/live-impact.ts --plan
 
-# The live scale proofs at full size, run by hand. The gate runs the same cases
-# with a few peers and sessions, which proves the same per-launch and
+# One live file by name: `make test-live-audit-mode` runs
+# tests/runtime/live/audit-mode.live.test.ts. A name with no file fails and
+# lists the names that exist.
+test-live-%:
+	@test -f "tests/runtime/live/$*.live.test.ts" || { \
+		echo "test-live: no live test file named '$*'. Names:" >&2; \
+		ls tests/runtime/live/*.live.test.ts | sed -e 's|.*/|  |' -e 's|\.live\.test\.ts$$||' >&2; \
+		exit 1; }
+	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec vitest run --project runtime-live "tests/runtime/live/$*.live.test.ts"
+
+# The live scale proofs at full size, run by hand. The gate runs the replacement
+# case with a few sessions and skips peer scaling: they prove the same per-launch and
 # per-session properties; these sizes measure how they hold at scale. The peer
 # count stays capped by Docker's memory.
 test-runtime-stress:
 	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) LAUNCH_PEER_FULL_SCALE=1 RUNFREE_LIVE_REPLACEMENT_SESSIONS=24 TEST_RUNTIME_TIER=extended pnpm exec vitest run --project runtime-live launch-latency-peers session-independence-1
-
-# Standalone live tranches, provisioning their own minimal fixture instead of
-# running behind the cumulative sandbox.
-#
-# This target runs every `*.live.test.ts` under tests/runtime, the same
-# files as `test-runtime`. Each describe block provisions and destroys its own
-# runtime, so this is several full builds. Use the per-tranche targets below
-# while iterating on one of them.
-test-live-session-admission-docker-desktop:
-	TEST_RUNTIME_BACKEND=docker-desktop pnpm exec vitest run --project runtime-live
-
-
-# Negative only: unknown participant, capability drop and its mutation, address
-# conflict at start, and convergence after a proxy restart.
-test-live-session-admission-negative-docker-desktop:
-	TEST_RUNTIME_BACKEND=docker-desktop pnpm exec vitest run --project runtime-live session-admission-negative
-
-
-# Drift only: the world changes under a paused lifecycle (address taken before
-# start, second network attached after start, address reuse identity).
-test-live-session-admission-drift-docker-desktop:
-	TEST_RUNTIME_BACKEND=docker-desktop pnpm exec vitest run --project runtime-live session-admission-drift
-
-
-# Attached only: an activated session's authority is exactly its source IP in
-# both paired consumers, and drift after the running proof is refused by lease
-# renewal. One of the three files the old single attached tranche was split
-# into; `attached-support.ts` holds what they share.
-test-live-session-admission-attached-docker-desktop:
-	TEST_RUNTIME_BACKEND=docker-desktop pnpm exec vitest run --project runtime-live session-admission-attached
-
-
-# Renewal availability only: every short-lease session renewing under sustained
-# competing launches.
-test-live-session-renewal-docker-desktop:
-	TEST_RUNTIME_BACKEND=docker-desktop pnpm exec vitest run --project runtime-live session-admission-renewal
-
-
-# The session-independence replacement cases only: sessions surviving a
-# compatible proxy replacement (L5), a candidate whose allowed destination IPs
-# changed between the checks (L6), and containment after a proved boundary
-# violation (L3). Its own file since the attached tranche was split, so the
-# ramp-heavy replacement case no longer needs a name filter to run without the
-# authority tranche ahead of it. RUNFREE_LIVE_REPLACEMENT_SESSIONS overrides
-# how many sessions that case carries across the replacement.
-test-live-session-independence-docker-desktop:
-	TEST_RUNTIME_BACKEND=docker-desktop pnpm exec vitest run --project runtime-live session-independence
-
-
-# Session entry gate negative only: a project image whose entry sends before
-# activation is refused as a provisioning peer, and the runtime still admits.
-# The gate's positive (first request succeeds) and reclaim (entry timeout)
-# cases run in the attached tranche, because only the production launch
-# activates.
-test-live-session-entry-gate-docker-desktop:
-	TEST_RUNTIME_BACKEND=docker-desktop pnpm exec vitest run --project runtime-live session-entry-gate
-
-
-# Crash only: SIGKILL at each lifecycle transition, then recovery to empty.
-# No transition is skipped: preflight reclaims records whose owning host process
-# is gone, which is what the after-start transition needed.
-test-live-session-admission-crash-docker-desktop:
-	TEST_RUNTIME_BACKEND=docker-desktop pnpm exec vitest run --project runtime-live session-admission-crash
-
-
-# The migrated non-admission live runtime security tranches (topology, managed
-# launch, egress containment, CONNECT guard, request shape, audit mode,
-# empty-allowlist lifecycle) — the ones ported off the retired
-# tests/runtime/sandbox.sh. This is a subset of `make test-runtime` (which also
-# runs the admission tranches); use it to iterate on the ported security proof.
-# The three read-only tranches (topology, egress containment, CONNECT guard)
-# share one provisioned fixture and one standing session inside
-# tests/runtime/live/runtime-topology.live.test.ts; the per-tranche targets
-# below select their describe blocks with -t. Other tranches provision and
-# destroy their own runtime. Backend is $(TEST_RUNTIME_BACKEND) (default
-# docker-engine on Linux, docker-desktop elsewhere).
-test-runtime-live:
-	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec vitest run --project runtime-live \
-		runtime-topology managed-launch request-shape audit-mode allowlist-lifecycle live-policy-mutation mcp-enable
-
-test-runtime-live-topology:
-	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec vitest run --project runtime-live runtime-topology -t "runtime topology and capability floor"
-
-test-runtime-live-managed-launch:
-	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec vitest run --project runtime-live managed-launch
-
-test-runtime-live-egress:
-	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec vitest run --project runtime-live runtime-topology -t "egress containment"
-
-test-runtime-live-connect-guard:
-	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec vitest run --project runtime-live runtime-topology -t "pre-TLS CONNECT guard"
-
-test-runtime-live-request-shape:
-	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec vitest run --project runtime-live request-shape
-
-test-runtime-live-audit:
-	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec vitest run --project runtime-live audit-mode
-
-test-runtime-live-allowlist:
-	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec vitest run --project runtime-live allowlist-lifecycle
-
-test-runtime-live-policy-mutation:
-	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec vitest run --project runtime-live live-policy-mutation
-
-# One-step `mcp enable` and exact `mcp revoke`: its own fixture.
-test-runtime-live-mcp-enable:
-	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec vitest run --project runtime-live tests/runtime/live/mcp-enable.live.test.ts
-
-# Ephemeral helpers only: a normal up pins the deny-probe helper in .13-.19 and
-# leaves no residue; a hung helper is SIGKILLed at a test-shortened bound and
-# removed by exact id; a CLI killed mid-helper leaves residue the next lock
-# holder reclaims; an exhausted helper block refuses with its remedies. It also
-# checks the daemon behaviour the removal proof assumes (image id, IPAM pin,
-# network id, cidfile shape, address-in-use status). Its own fixture; the full
-# path keeps the filter checked by scripts/check-test-inventory.ts.
-test-runtime-live-helper-reclaim:
-	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec vitest run --project runtime-live tests/runtime/live/ephemeral-helper-reclaim.live.test.ts
-
-# Approved host services only: the agent's loopback relay to a host echo
-# server, refused pairs and direct gateway paths, kernel set members,
-# cross-session reach, port admission and the host-global registry, revocation
-# with each cut proven where it can be staged, and the gateway-change refusal
-# reclaimed by rebuild. Its own fixture; core tier.
-test-runtime-live-host-service:
-	TEST_RUNTIME_BACKEND=$(TEST_RUNTIME_BACKEND) pnpm exec vitest run --project runtime-live tests/runtime/live/host-service.live.test.ts
 
 reclaim-runtime-sandbox:
 	tests/runtime/reclaim-sandbox-runtimes.sh

@@ -4,10 +4,12 @@ export const LIVE_RUNTIME_WORKERS_ENV = "TEST_RUNTIME_WORKERS";
 
 const GIB = 1024 ** 3;
 // Each concurrent live file holds a proxy, its sessions, and the host-side
-// vitest and runfree processes driving them. On a 3.8 GiB Docker Engine VM
-// with no swap, four files plus ~1 GiB of unrelated load ran out of memory
-// (2026-12-03): the kernel's table showed ~3.3 GiB across ~50 Node processes.
-export const LIVE_WORKER_MEMORY_BYTES = 1.5 * GIB;
+// vitest and runfree processes driving them. Measured on a 3.8 GiB Docker
+// Engine VM with no swap (2026-12-26): two files left 1.5 GiB available at the
+// lowest, four left 0.9 GiB, and all 178 cases passed. The earlier 1.5 GiB
+// came from a memory kill (2026-12-03) with ~50 Node processes, before the
+// CLI reused its Docker clients.
+export const LIVE_WORKER_MEMORY_BYTES = 0.65 * GIB;
 // The daemon, containerd, and whatever else the host runs.
 export const LIVE_HOST_RESERVE_BYTES = 1 * GIB;
 

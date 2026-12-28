@@ -782,7 +782,7 @@ export async function mcpEnableIntent(input: McpEnableInput, deps: McpEnableDeps
       for (const line of lines) console.log(`  ${line}`);
     }
     for (const origin of discovery.authorizationEndpoints) {
-      console.log(`  browser sign-in at ${origin} (opened on this computer; not allowlisted)`);
+      console.log(`  browser sign-in at ${origin} (opened on the host, not in the sandbox; not allowlisted)`);
     }
     if (!discovery.oauthDetected) console.log("  no valid OAuth metadata found; no OAuth hosts added");
   }

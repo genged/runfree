@@ -52,7 +52,7 @@ import {
   requireLiveRuntimeBackend,
   type LiveRuntimeBackend,
 } from "./fixture.ts";
-import { sessionAdmissionCrashEntryArgv } from "../../support/prebuilt-entry.ts";
+import { sessionAdmissionCrashCommand } from "../../support/prebuilt-entry.ts";
 import { SESSION_CONTAINER_LABELS } from "../../../packages/cli/src/runtime/session-containers.ts";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -103,9 +103,9 @@ type HeldLaunchRun = Readonly<{
 async function holdLaunchBeforeAuthority(fixture: LiveFixture): Promise<HeldLaunchRun> {
   const holdDir = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-entry-gate-launch."));
   const child = childProcess.spawn(
-    process.execPath,
+    sessionAdmissionCrashCommand().command,
     [
-      ...sessionAdmissionCrashEntryArgv(),
+      ...sessionAdmissionCrashCommand().args,
       "--workspace",
       fixture.projectRoot,
       "--agent",
@@ -208,8 +208,8 @@ function clearEarlyAnswer(fixture: LiveFixture): void {
 async function forceClean(fixture: LiveFixture): Promise<void> {
   await new Promise<void>((resolve) => {
     const child = childProcess.spawn(
-      process.execPath,
-      [...sessionAdmissionCrashEntryArgv(), "--workspace", fixture.projectRoot, "--agent", PROBE_AGENT, "--force-clean"],
+      sessionAdmissionCrashCommand().command,
+      [...sessionAdmissionCrashCommand().args, "--workspace", fixture.projectRoot, "--agent", PROBE_AGENT, "--force-clean"],
       { cwd: REPO_ROOT, env: fixture.env, stdio: ["ignore", "ignore", "ignore"] },
     );
     child.once("close", () => resolve());

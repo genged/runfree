@@ -1,3 +1,4 @@
+import { ProvedDenials } from "./proved-denials.ts";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
@@ -206,6 +207,22 @@ test("firewall probes merge into one exec per identity group plus the dedicated 
   expect(proof.nftablesProofInput?.rawJson).toBe(proxyNftablesTableJson());
   expect(proof.nftablesProofInput?.internalIface).toBe("eth0");
   expect(proof.nftablesProofInput?.egressIface).toBe("eth1");
+});
+
+test("a repeated proof skips the denial batch only after a recorded clean proof of the same inputs", () => {
+  const proved = new ProvedDenials(() => "lock");
+  const fixture = firewallFixture();
+  const denials = { proved, topology: { proxy: [PROXY_ID, "started-1"] } };
+  const first = fixture.run({ denials });
+  // Not recorded yet, as after a proof that found an issue: it probes again.
+  expect(fixture.run({ denials }).denialsProved).toBeUndefined();
+  expect(fixture.execs).toHaveLength(8);
+  proved.record(first.denialKey);
+  expect(fixture.run({ denials }).denialsProved).toBe(true);
+  // Routes, ruleset, and root batch are still read; only the denial batch is not.
+  expect(fixture.execs).toHaveLength(11);
+  expect(fixture.run({ denials: { proved, topology: { proxy: [PROXY_ID, "started-2"] } } }).denialsProved).toBeUndefined();
+  expect(fixture.execs).toHaveLength(15);
 });
 
 test("the route batch proves the default egress route uses the proxy_egress address", () => {

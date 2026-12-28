@@ -25,7 +25,7 @@ import { builtinAgent } from "../agents.ts";
 import { CliError, die } from "../errors.ts";
 import type { HeadlessRuntimeHooks, HeadlessRuntimeResult } from "../runtime.ts";
 import type { SessionStartRequest } from "../runtime/backend.ts";
-import { countHeadlessDenialEvents, type HeadlessRunDeps } from "../runtime/headless-run.ts";
+import { countHeadlessDenialEvents, type HeadlessRunOverrides } from "../runtime/headless-run.ts";
 import { acquireHeadlessRunLock } from "../runtime/headless-run-lock.ts";
 import type { HeadlessForegroundCapture, HeadlessForegroundSinks } from "../runtime/headless-foreground.ts";
 import type { McpAuthInput } from "../runtime/mcp-auth.ts";
@@ -111,7 +111,7 @@ function agentSession(request: Extract<SessionStartRequest, { mode: "interactive
 type HeadlessState = { prepared?: VmPreparedSession; sinks?: HeadlessForegroundSinks; drained?: Promise<boolean>; resolveDrained?: (clean: boolean) => void };
 
 /** The headless run's VM parts (headless-run.ts deps): reviews, VM launch with pipes, denial count from the event log. */
-export function vmHeadlessRunDeps(deps: VmSessionBackendDeps, verbose: boolean): Partial<HeadlessRunDeps> {
+export function vmHeadlessRunDeps(deps: VmSessionBackendDeps, verbose: boolean): HeadlessRunOverrides {
   const state: HeadlessState = {};
   return {
     recordSessionInLock: false,
@@ -212,7 +212,7 @@ export function vmHeadlessRunDeps(deps: VmSessionBackendDeps, verbose: boolean):
       }
     },
     countDenials: (input) => vmCountHeadlessDenials(deps, input.context, input.sinceIso, input.sessionId),
-  } as Partial<HeadlessRunDeps>;
+  } as HeadlessRunOverrides;
 }
 
 /** This session's headless denials since the run started, from the event log; null when it cannot be read whole. */

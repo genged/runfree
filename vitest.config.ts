@@ -1,6 +1,7 @@
 import { defineConfig, type TestProjectConfiguration } from "vitest/config";
 
 import { LIVE_RUNTIME_PROJECT, selectLiveProjects } from "./tests/runtime/live/backends.ts";
+import { LIVE_RECORD_ENV, liveMarksPlugin } from "./scripts/live-impact/vitest-recording.ts";
 import { moduleReplacingTestFiles } from "./tests/support/module-replacing-tests.ts";
 import { CORE_LIVE_FILES, MIXED_LIVE_FILES, selectedLiveTier } from "./tests/runtime/live/tiers.ts";
 import {
@@ -63,6 +64,13 @@ const PARALLEL_WORKERS = "100%";
 // where its handful of spawns take seconds. It does not overlap the
 // repo-serial project: each groupOrder is its own sequence group, so
 // bin-wrapper (1) finishes before repo-serial (2) starts.
+const UNIT_ENV = {
+  // The unit fakes answer one `docker` process per call; a long-lived client
+  // to them never gets an answer. `docker-link.test.ts` turns the link on
+  // against a fake that speaks its protocols, and the live suite runs it for real.
+  RUNFREE_DOCKER_LINK: "0",
+} as const;
+
 const binWrapperTests = ["scripts/installable-cli-wrapper.test.ts"];
 
 // Live tranches start Docker, take minutes, and must never run inside the
@@ -175,8 +183,13 @@ const commonExclude = [
   "node_modules/**",
 ];
 
+// Set by `scripts/live-impact.ts`: the run also records which functions each
+// live file runs. A process per file, so none hides behind another's.
+const liveRecordFolder = process.env[LIVE_RECORD_ENV];
+
 const liveRuntimeProject: TestProjectConfiguration = {
   extends: true,
+  ...(liveRecordFolder ? { plugins: [liveMarksPlugin(import.meta.dirname, liveRecordFolder)] } : {}),
   test: {
     name: LIVE_RUNTIME_PROJECT,
     include: liveRuntimeInclude,
@@ -211,7 +224,8 @@ const liveRuntimeProject: TestProjectConfiguration = {
     // `TEST_RUNTIME_WORKERS=1`, because the cap reads total memory, not free.
     pool: "forks",
     maxWorkers: selectedLiveRuntimeWorkers(),
-    isolate: false,
+    isolate: liveRecordFolder !== undefined,
+    ...(liveRecordFolder ? { setupFiles: ["scripts/live-impact/vitest-setup.ts"] } : {}),
     // A hang backstop far above any healthy tranche, not a budget. The tranches
     // bound their own live work; this only stops a run that has already lost
     // its way from hanging forever.
@@ -308,7 +322,7 @@ export default defineConfig({
       {
         extends: true,
         test: {
-          name: "parallel",
+          name: "parallel", env: UNIT_ENV,
           include: ["**/*.test.ts"],
           exclude: [...commonExclude, ...repoMutatingTests, ...binWrapperTests, ...moduleReplacingTests],
           isolate: isolateEveryFile,
@@ -334,7 +348,7 @@ export default defineConfig({
         ? [{
           extends: true as const,
           test: {
-            name: "parallel-isolated",
+            name: "parallel-isolated", env: UNIT_ENV,
             include: moduleReplacingTests,
             exclude: [...commonExclude, ...repoMutatingTests, ...binWrapperTests],
             // Same bundles and same sequence group as `parallel`: the two
@@ -348,7 +362,7 @@ export default defineConfig({
       {
         extends: true,
         test: {
-          name: "bin-wrapper",
+          name: "bin-wrapper", env: UNIT_ENV,
           include: binWrapperTests,
           globalSetup: [pinnedGitSetup],
           sequence: { groupOrder: 1 },
@@ -357,7 +371,7 @@ export default defineConfig({
       {
         extends: true,
         test: {
-          name: "repo-serial",
+          name: "repo-serial", env: UNIT_ENV,
           include: repoMutatingTests,
           globalSetup: [pinnedGitSetup],
           maxWorkers: 1,

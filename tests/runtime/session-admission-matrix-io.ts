@@ -13,6 +13,7 @@ import childProcess from "node:child_process";
 
 import { commandExistsArgv } from "../../packages/cli/src/command-exists.ts";
 import { captureAsync } from "../../packages/cli/src/runtime/async-capture.ts";
+import { spawnSyncLinked } from "../../packages/cli/src/runtime/docker-link.ts";
 import { failClosedSpawnStatus } from "../../packages/cli/src/runtime/spawn-status.ts";
 import { runtimeValidationMarkerStatus } from "../../packages/cli/src/runtime/state.ts";
 import type { RuntimeContext, RuntimeIO } from "../../packages/cli/src/runtime/types.ts";
@@ -27,7 +28,7 @@ export function createMatrixRuntimeIO(): RuntimeIO {
       return result.status ?? 1;
     },
     capture(command, args, options = {}) {
-      const result = childProcess.spawnSync(command, args, {
+      const result = spawnSyncLinked(command, args, {
         encoding: "utf8",
         maxBuffer: CAPTURE_MAX_BYTES,
         ...options,
