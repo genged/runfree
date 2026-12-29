@@ -28,6 +28,7 @@ type RuntimeInputLock = {
   npm: Record<string, string>;
   vm: {
     images: Record<string, { ref: string }>;
+    ubuntuArchive: Parameters<typeof refreshVmDebs>[0]["vm"]["ubuntuArchive"];
     debs: Parameters<typeof refreshVmDebs>[0]["vm"]["debs"];
     darwinArm64?: Parameters<typeof refreshDarwinArm64Inputs>[0]["vm"]["darwinArm64"];
   };
@@ -254,7 +255,7 @@ async function main(): Promise<void> {
   console.log(`apt packages pinned from Ubuntu snapshot ${lock.apt.snapshot}`);
   console.log(`GitHub CLI checksums checked for v${lock.releaseArtifacts.githubCli.version}`);
   console.log(`npm lockfiles checked: ${npmLocks.join(", ")}`);
-  console.log(`VM debs checked against the Ubuntu noble archive indexes (amd64; arm64 from the ports archive)`);
+  console.log(`VM debs checked against the Ubuntu noble snapshot indexes (amd64 and arm64)`);
   for (const note of vmDebs.notes) console.log(`note: ${note}`);
   console.log(`VM crate lock checked: ${path.relative(repoRoot, vmCratesLock)} (${vmCrates} crates.io packages, all with checksums)`);
   console.log("release checklist: run `cargo audit` (RustSec) on that Cargo.lock before tagging; the lock refresh does not");

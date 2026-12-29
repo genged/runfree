@@ -69,7 +69,13 @@ export const VM_SHIPPED_PACKAGE_ROLES = ["kernelImage", "busybox", "virtiofsd", 
 const KERNEL_IMAGE = /^linux-image-(\d+\.\d+\.\d+-\d+)-generic$/;
 const KERNEL_MODULES = /^linux-modules-(\d+\.\d+\.\d+-\d+)-generic$/;
 
-export const VM_UBUNTU_ARCHIVE = "https://archive.ubuntu.com/ubuntu";
+/**
+ * A dated snapshot of the Ubuntu archive, which holds every architecture. The
+ * live archives drop a .deb once an update replaces it, and the parts build
+ * would then fail on a pinned file.
+ */
+export const UBUNTU_SNAPSHOT_ARCHIVE = "https://snapshot.ubuntu.com/ubuntu";
+const VM_UBUNTU_ARCHIVE = /^https:\/\/snapshot\.ubuntu\.com\/ubuntu\/\d{8}T\d{6}Z$/;
 export const VM_UBUNTU_SUITES = ["noble", "noble-updates", "noble-security"] as const;
 export const VM_UBUNTU_COMPONENTS = ["main", "universe"] as const;
 /** S12: only flags that exist in virtiofsd 1.10 are passed; a newer upstream needs a review. */
@@ -145,7 +151,7 @@ export function parseVmPartInputs(lock: unknown): VmPartInputs {
   const bunRef = typeof bun === "object" && bun !== null ? ((bun as Record<string, unknown>).bun as Record<string, unknown> | undefined)?.ref : undefined;
   if (typeof bunRef !== "string" || !BUN_IMAGE.test(bunRef)) throw new Error("runtime input lock: images.bun.ref must be an official oven/bun:<x.y.z>-slim@sha256:<digest> ref");
   const archive = record(vm.ubuntuArchive, "vm.ubuntuArchive", ["url", "suites", "components"]);
-  if (archive.url !== VM_UBUNTU_ARCHIVE) fail(`vm.ubuntuArchive.url must be ${VM_UBUNTU_ARCHIVE}`);
+  const archiveUrl = string(archive.url, "vm.ubuntuArchive.url", VM_UBUNTU_ARCHIVE, `${UBUNTU_SNAPSHOT_ARCHIVE}/<YYYYMMDDTHHMMSSZ>`);
   exactList(archive.suites, "vm.ubuntuArchive.suites", VM_UBUNTU_SUITES);
   exactList(archive.components, "vm.ubuntuArchive.components", VM_UBUNTU_COMPONENTS);
   const debsRaw = record(vm.debs, "vm.debs", VM_DEB_ROLES);
@@ -161,7 +167,7 @@ export function parseVmPartInputs(lock: unknown): VmPartInputs {
     if (role === "kernelModules" && !KERNEL_MODULES.test(pkg)) fail(`${label}.package must be linux-modules-<abi>-generic`);
     const filename = string(d.filename, `${label}.filename`, debPoolFilename(pkg, version), `the archive pool file of ${pkg} ${version}`);
     const sha256 = string(d.sha256, `${label}.sha256`, SHA256, "a 64-character lowercase sha256");
-    debs[role] = { package: pkg, version, filename, sha256, url: `${VM_UBUNTU_ARCHIVE}/${filename}` };
+    debs[role] = { package: pkg, version, filename, sha256, url: `${archiveUrl}/${filename}` };
   }
   const abi = KERNEL_IMAGE.exec(debs.kernelImage.package)?.[1] as string;
   if (KERNEL_MODULES.exec(debs.kernelModules.package)?.[1] !== abi) fail("vm.debs.kernelModules must be the same kernel ABI as vm.debs.kernelImage");
@@ -175,8 +181,7 @@ export function parseVmPartInputs(lock: unknown): VmPartInputs {
 // darwin-arm64 guest parts (plan phase M, M0; spec §18, D22).
 //
 // Built on the same amd64 builder as linux-x64: the guest kernel and busybox
-// are Ubuntu 24.04 arm64 debs from the Ubuntu ports archive (signed by the
-// same Ubuntu archive key), and `vsockbridge` is cross-compiled for
+// are Ubuntu 24.04 arm64 debs from a snapshot of the Ubuntu archive, and `vsockbridge` is cross-compiled for
 // aarch64-unknown-linux-musl with the pinned Rust image plus that exact
 // toolchain's `rust-std` for the target, pinned by SHA-256 from the Rust
 // channel manifest. The build tools (cpio, zstd) stay the amd64 debs of the
@@ -196,7 +201,6 @@ export function parseProxyBuildLabel(text: string, label: string): string {
   if (match === null) throw new Error(`${label}: not a proxy build label (sha256:<64 hex> and a newline)`);
   return match[1] as string;
 }
-export const VM_UBUNTU_PORTS_ARCHIVE = "https://ports.ubuntu.com/ubuntu-ports";
 export const DARWIN_ARM64_RUST_TARGET = "aarch64-unknown-linux-musl";
 /**
  * The arm64 debs. libc6, libcap-ng0 and util-linux (for `setpriv`) go into
@@ -305,7 +309,7 @@ export function parseDarwinArm64Inputs(lock: unknown): DarwinArm64Inputs {
   const d = record(vm[DARWIN_ARM64_KEY], `vm.${DARWIN_ARM64_KEY}`, ["ubuntuArchive", "rustStd", "bun", "debs"]);
   const label = `vm.${DARWIN_ARM64_KEY}`;
   const archive = record(d.ubuntuArchive, `${label}.ubuntuArchive`, ["url", "suites", "components"]);
-  if (archive.url !== VM_UBUNTU_PORTS_ARCHIVE) fail(`${label}.ubuntuArchive.url must be ${VM_UBUNTU_PORTS_ARCHIVE}`);
+  const archiveUrl = string(archive.url, `${label}.ubuntuArchive.url`, VM_UBUNTU_ARCHIVE, `${UBUNTU_SNAPSHOT_ARCHIVE}/<YYYYMMDDTHHMMSSZ>`);
   exactList(archive.suites, `${label}.ubuntuArchive.suites`, VM_UBUNTU_SUITES);
   exactList(archive.components, `${label}.ubuntuArchive.components`, VM_UBUNTU_COMPONENTS);
   const std = record(d.rustStd, `${label}.rustStd`, ["target", "url", "sha256"]);
@@ -348,7 +352,7 @@ export function parseDarwinArm64Inputs(lock: unknown): DarwinArm64Inputs {
     if (role === "kernelModules" && !KERNEL_MODULES.test(pkg)) fail(`${l}.package must be linux-modules-<abi>-generic`);
     const filename = string(e.filename, `${l}.filename`, debPoolFilename(pkg, version, "arm64"), `the arm64 pool file of ${pkg} ${version}`);
     const sha256 = string(e.sha256, `${l}.sha256`, SHA256, "a 64-character lowercase sha256");
-    debs[role] = { package: pkg, version, filename, sha256, url: `${VM_UBUNTU_PORTS_ARCHIVE}/${filename}` };
+    debs[role] = { package: pkg, version, filename, sha256, url: `${archiveUrl}/${filename}` };
   }
   const abi = KERNEL_IMAGE.exec(debs.kernelImage.package)?.[1] as string;
   if (KERNEL_MODULES.exec(debs.kernelModules.package)?.[1] !== abi) fail(`${label}.debs.kernelModules must be the same kernel ABI as ${label}.debs.kernelImage`);

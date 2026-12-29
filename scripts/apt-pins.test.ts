@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { describe, expect, test } from "vitest";
 
-import { aptSnapshotId, type LockWithApt, refreshAptPins } from "./apt-pins.ts";
+import { type LockWithApt, refreshAptPins } from "./apt-pins.ts";
 import type { Fetch, InReleaseVerifier } from "./vm-input-refresh.ts";
 
 const NOW = new Date("2026-12-28T14:25:00Z");
@@ -88,8 +88,4 @@ describe("refreshAptPins", () => {
     await expect(refreshAptPins(lock, snapshotOf(versions).fetcher, verify, NOW)).rejects.toThrow(message);
     expect(lock).toEqual(before);
   });
-});
-
-test("the snapshot ID is a finished hour, across a day boundary", () => {
-  expect(aptSnapshotId(new Date("2027-01-01T00:10:00Z"))).toBe("20261231T230000Z");
 });

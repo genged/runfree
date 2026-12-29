@@ -155,6 +155,9 @@ in the repository settings. The job that can write runs no npm package;
 To move the pins by hand, run `pnpm run update:apt-pins` (it needs `gpgv`),
 then `pnpm test` and `make test-runtime-core`.
 
+The VM parts have their own snapshot in the same file (`vm.ubuntuArchive`).
+`pnpm run update:runtime-inputs` moves it when a VM package has an update.
+
 Never change a version or the snapshot by hand. Canonical says it intends to
 keep snapshots for at least 2 years, so a release older than that may stop
 building.

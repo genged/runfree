@@ -69,7 +69,7 @@ describe("VM part inputs in runtime-inputs.lock.json", () => {
     const inputs = parseVmPartInputs(lock());
     expect(inputs.kernelRelease).toMatch(/^\d+\.\d+\.\d+-\d+-generic$/);
     expect(Object.keys(inputs.debs).sort()).toEqual([...VM_DEB_ROLES].sort());
-    for (const deb of Object.values(inputs.debs)) expect(deb.url.startsWith("https://archive.ubuntu.com/ubuntu/pool/")).toBe(true);
+    for (const deb of Object.values(inputs.debs)) expect(deb.url).toMatch(/^https:\/\/snapshot\.ubuntu\.com\/ubuntu\/\d{8}T\d{6}Z\/pool\//);
     expect(inputs.debs.virtiofsd.version).toBe("1.10.0-1ubuntu0.1");
   });
 
@@ -81,8 +81,10 @@ describe("VM part inputs in runtime-inputs.lock.json", () => {
     ["a buildkit image from another repository", (l) => (l.vm.images.buildkit.ref = `docker.io/evil/buildkit:v0.34.2@sha256:${"a".repeat(64)}`), /official moby\/buildkit/],
     ["no buildkit image", (l) => delete l.vm.images.buildkit, /missing vm.images.buildkit/],
     ["a non-24.04 ubuntu image", (l) => (l.vm.images.ubuntu.ref = `ubuntu:26.04@sha256:${"a".repeat(64)}`), /ubuntu:24.04/],
-    ["an http archive", (l) => (l.vm.ubuntuArchive.url = "http://archive.ubuntu.com/ubuntu"), /must be https:\/\/archive.ubuntu.com\/ubuntu/],
-    ["a mirror archive", (l) => (l.vm.ubuntuArchive.url = "https://mirror.example/ubuntu"), /must be https:\/\/archive.ubuntu.com/],
+    ["the live archive", (l) => (l.vm.ubuntuArchive.url = "https://archive.ubuntu.com/ubuntu"), /must be https:\/\/snapshot.ubuntu.com\/ubuntu/],
+    ["an http snapshot", (l) => (l.vm.ubuntuArchive.url = l.vm.ubuntuArchive.url.replace("https", "http")), /must be https:\/\/snapshot/],
+    ["a snapshot without a date", (l) => (l.vm.ubuntuArchive.url = "https://snapshot.ubuntu.com/ubuntu"), /must be https:\/\/snapshot/],
+    ["a mirror archive", (l) => (l.vm.ubuntuArchive.url = "https://mirror.example/ubuntu"), /must be https:\/\/snapshot/],
     ["a proposed suite", (l) => l.vm.ubuntuArchive.suites.push("noble-proposed"), /suites must be noble noble-updates noble-security/],
     ["a missing role", (l) => delete l.vm.debs.zstd, /missing vm.debs.zstd/],
     ["no pinned setpriv for the proxy image", (l) => delete l.vm.debs.utilLinux, /missing vm.debs.utilLinux/],
@@ -490,7 +492,7 @@ describe("darwin-arm64 guest parts (plan phase M, M0; spec §18, D22)", () => {
     const inputs = parseDarwinArm64Inputs(lock());
     expect(inputs.kernelRelease).toMatch(/^\d+\.\d+\.\d+-\d+-generic$/);
     for (const deb of Object.values(inputs.debs)) {
-      expect(deb.url.startsWith("https://ports.ubuntu.com/ubuntu-ports/pool/")).toBe(true);
+      expect(deb.url).toMatch(/^https:\/\/snapshot\.ubuntu\.com\/ubuntu\/\d{8}T\d{6}Z\/pool\//);
       expect(deb.filename).toMatch(/_arm64\.deb$/);
     }
     expect(inputs.rustStd.url).toContain(`rust-std-${/^rust:(\d+\.\d+\.\d+)/.exec(lock().vm.images.rust.ref)?.[1]}-aarch64-unknown-linux-musl.tar.gz`);
@@ -501,8 +503,7 @@ describe("darwin-arm64 guest parts (plan phase M, M0; spec §18, D22)", () => {
 
   const refusals: Array<[string, (l: ReturnType<typeof lock>) => void, RegExp]> = [
     ["no darwinArm64 section", (l) => delete l.vm.darwinArm64, /missing vm.darwinArm64/],
-    ["the amd64 archive for arm64 debs", (l) => (l.vm.darwinArm64.ubuntuArchive.url = "https://archive.ubuntu.com/ubuntu"), /must be https:\/\/ports.ubuntu.com\/ubuntu-ports/],
-    ["an http ports archive", (l) => (l.vm.darwinArm64.ubuntuArchive.url = "http://ports.ubuntu.com/ubuntu-ports"), /must be https:\/\/ports/],
+    ["the live ports archive", (l) => (l.vm.darwinArm64.ubuntuArchive.url = "https://ports.ubuntu.com/ubuntu-ports"), /darwinArm64.ubuntuArchive.url must be https:\/\/snapshot/],
     ["an amd64 deb in an arm64 role", (l) => (l.vm.darwinArm64.debs.busybox.filename = l.vm.darwinArm64.debs.busybox.filename.replace("_arm64", "_amd64")), /arm64 pool file of busybox-static/],
     ["another busybox package", (l) => (l.vm.darwinArm64.debs.busybox.package = "busybox"), /must be busybox-static/],
     ["kernel modules of another version", (l) => (l.vm.darwinArm64.debs.kernelModules.version = "6.8.0-151.152"), /arm64 pool file|must equal/],

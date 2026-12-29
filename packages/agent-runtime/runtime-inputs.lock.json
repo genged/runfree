@@ -103,7 +103,7 @@
       }
     },
     "ubuntuArchive": {
-      "url": "https://archive.ubuntu.com/ubuntu",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261217T120000Z",
       "suites": [
         "noble",
         "noble-updates",
@@ -196,7 +196,7 @@
     },
     "darwinArm64": {
       "ubuntuArchive": {
-        "url": "https://ports.ubuntu.com/ubuntu-ports",
+        "url": "https://snapshot.ubuntu.com/ubuntu/20261217T120000Z",
         "suites": [
           "noble",
           "noble-updates",
