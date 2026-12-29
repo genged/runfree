@@ -114,8 +114,11 @@ export function parsePackagesIndex(text: string): IndexEntry[] {
   return entries;
 }
 
-/** One Ubuntu archive and architecture: amd64 from the main archive, arm64 from the ports archive. */
-export type ArchiveArch = Readonly<{ archive: string; arch: "amd64" | "arm64" }>;
+/**
+ * One Ubuntu archive and architecture: amd64 from the main archive, arm64 from the ports archive.
+ * `suites` starts with the release pocket; the default is the VM parts' noble.
+ */
+export type ArchiveArch = Readonly<{ archive: string; arch: "amd64" | "arm64"; suites?: readonly string[]; components?: readonly string[] }>;
 export const AMD64_ARCHIVE: ArchiveArch = { archive: VM_UBUNTU_ARCHIVE, arch: "amd64" };
 export const ARM64_PORTS_ARCHIVE: ArchiveArch = { archive: VM_UBUNTU_PORTS_ARCHIVE, arch: "arm64" };
 
@@ -188,8 +191,6 @@ export type ReleaseFile = Readonly<{ sha256: string; size: number }>;
 
 /** Largest age of the signed `Date:` of an updating suite (review R4). */
 export const RELEASE_MAX_AGE_DAYS = 14;
-/** The release pocket: frozen since release day, so its signed date is old by design. */
-const FROZEN_SUITE = VM_UBUNTU_SUITES[0];
 
 /** The `Suite` and the `SHA256:` file list of a verified Release text. */
 export function parseRelease(text: string): { suite: string; date: string; validUntil: string; files: Map<string, ReleaseFile> } {
@@ -218,9 +219,12 @@ async function fetchBytes(fetcher: Fetch, url: string, what: string): Promise<Bu
   return Buffer.from(await response.arrayBuffer());
 }
 
-async function loadIndex(fetcher: Fetch, verify: InReleaseVerifier, now: Date, from: ArchiveArch = AMD64_ARCHIVE): Promise<Map<string, IndexEntry[]>> {
+export async function loadIndex(fetcher: Fetch, verify: InReleaseVerifier, now: Date, from: ArchiveArch = AMD64_ARCHIVE): Promise<Map<string, IndexEntry[]>> {
   const byName = new Map<string, IndexEntry[]>();
-  for (const suite of VM_UBUNTU_SUITES) {
+  const suites: readonly string[] = from.suites ?? VM_UBUNTU_SUITES;
+  // The release pocket: frozen since release day, so its signed date is old by design.
+  const frozenSuite = suites[0];
+  for (const suite of suites) {
     const url = inReleaseUrl(suite, from.archive);
     const release = parseRelease(verify(await fetchBytes(fetcher, url, "Ubuntu InRelease"), url));
     // A validly signed Release of another suite (or an expired one) is a replay.
@@ -228,10 +232,10 @@ async function loadIndex(fetcher: Fetch, verify: InReleaseVerifier, now: Date, f
     if (release.validUntil !== "" && !(Date.parse(release.validUntil) > now.getTime())) throw new Error(`${url}: signed Release expired (Valid-Until ${release.validUntil}); refusing`);
     const signed = Date.parse(release.date);
     if (Number.isNaN(signed)) throw new Error(`${url}: signed Release has no valid Date (${JSON.stringify(release.date)}); refusing`);
-    if (suite !== FROZEN_SUITE && now.getTime() - signed > RELEASE_MAX_AGE_DAYS * 86_400_000) {
+    if (suite !== frozenSuite && now.getTime() - signed > RELEASE_MAX_AGE_DAYS * 86_400_000) {
       throw new Error(`${url}: signed Release is dated ${release.date}, more than ${RELEASE_MAX_AGE_DAYS} days old (a replay, or a stale mirror); refusing`);
     }
-    for (const component of VM_UBUNTU_COMPONENTS) {
+    for (const component of from.components ?? VM_UBUNTU_COMPONENTS) {
       const rel = `${component}/binary-${from.arch}/Packages.gz`;
       const want = release.files.get(rel);
       if (want === undefined) throw new Error(`${url}: signed Release lists no SHA-256 for ${rel}; refusing`);

@@ -45,6 +45,7 @@ ARG RUNFREE_APT_SOURCE_UBUNTU_COMPONENTS
 ARG RUNFREE_APT_SOURCE_UBUNTU_SECURITY_URL
 ARG RUNFREE_APT_SOURCE_UBUNTU_SECURITY_SUITES
 ARG RUNFREE_APT_SOURCE_UBUNTU_SECURITY_COMPONENTS
+ARG RUNFREE_APT_SNAPSHOT
 ARG RUNFREE_APT_SIGNED_BY
 ARG RUNFREE_APT_PACKAGE_CA_CERTIFICATES
 ARG RUNFREE_APT_PACKAGE_DUMB_INIT
@@ -67,6 +68,7 @@ RUN set -eu \
       "$RUNFREE_APT_SOURCE_UBUNTU_SECURITY_URL" \
       "$RUNFREE_APT_SOURCE_UBUNTU_SECURITY_SUITES" \
       "$RUNFREE_APT_SOURCE_UBUNTU_SECURITY_COMPONENTS" \
+      "$RUNFREE_APT_SNAPSHOT" \
       "$RUNFREE_APT_SIGNED_BY" \
       "$RUNFREE_APT_PACKAGE_CA_CERTIFICATES" \
       "$RUNFREE_APT_PACKAGE_DUMB_INIT" \
@@ -79,6 +81,13 @@ RUN set -eu \
         test -n "$value"; \
     done
 
+# Installs from a dated snapshot of the Ubuntu archive, because the live archive
+# drops a pinned version as soon as an update replaces it. The snapshot server
+# redirects to HTTPS and the base image has no CA certificates yet, so this one
+# step skips TLS checks for that host. Integrity is apt's check of the Ubuntu
+# archive signature, as it is for the plain-HTTP archives. The options are per
+# command: the finished image keeps the live archives and normal TLS checks.
+# The upgrade brings the base image's own packages to the same snapshot.
 RUN set -eu \
  && rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources \
  && test -f "$RUNFREE_APT_SIGNED_BY" \
@@ -95,8 +104,14 @@ RUN set -eu \
         "$RUNFREE_APT_SIGNED_BY"; \
     } > /etc/apt/sources.list.d/runfree.sources \
  && printf 'Acquire::Retries "3";\n' > /etc/apt/apt.conf.d/99runfree-apt \
- && apt-get update \
- && apt-get install -y --no-install-recommends \
+ && snapshot=( \
+      --snapshot "$RUNFREE_APT_SNAPSHOT" \
+      -o Acquire::https::snapshot.ubuntu.com::Verify-Peer=false \
+      -o Acquire::https::snapshot.ubuntu.com::Verify-Host=false \
+    ) \
+ && apt-get update "${snapshot[@]}" \
+ && apt-get upgrade -y --with-new-pkgs --no-install-recommends "${snapshot[@]}" \
+ && apt-get install -y --no-install-recommends "${snapshot[@]}" \
       "ca-certificates=${RUNFREE_APT_PACKAGE_CA_CERTIFICATES}" \
       "dumb-init=${RUNFREE_APT_PACKAGE_DUMB_INIT}" \
       "iproute2=${RUNFREE_APT_PACKAGE_IPROUTE2}" \

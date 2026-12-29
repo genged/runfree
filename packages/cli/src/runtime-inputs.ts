@@ -32,6 +32,7 @@ export const RUNTIME_INPUT_BUILD_ARGUMENTS = [
     owner: "shared",
     lockPaths: ["apt.sources.ubuntuSecurity.components"],
   },
+  { name: "RUNFREE_APT_SNAPSHOT", owner: "shared", lockPaths: ["apt.snapshot"] },
   {
     name: "RUNFREE_APT_SIGNED_BY",
     owner: "shared",
@@ -310,6 +311,18 @@ function requiredAptSourceUrl(value: unknown, label: string, expectedHost: strin
   return parsed.toString().replace(/\/$/, "");
 }
 
+// The dated copy of the Ubuntu archive that the image builds install from. The
+// live archive drops a version once an update replaces it, which would break
+// the build of every release that pins it.
+function requiredAptSnapshot(value: unknown, label: string): string {
+  const id = requiredString(value, label);
+  const time = Date.parse(id.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, "$1-$2-$3T$4:$5:$6Z"));
+  if (!/^\d{8}T\d{6}Z$/.test(id) || Number.isNaN(time)) {
+    die(`runtime input ${label} must be a snapshot time such as 20261228T130000Z`);
+  }
+  return id;
+}
+
 function requiredLiteral(value: unknown, label: string, expected: string): string {
   const actual = requiredString(value, label);
   if (actual !== expected) {
@@ -395,7 +408,7 @@ export function runtimeInputBuildEnvironment(runtimeRoot: string): NodeJS.Proces
   const proxyBase = requireOnlyFields(images.proxyBase, "images.proxyBase", ["ref"]);
   const bunImage = requireOnlyFields(images.bun, "images.bun", ["ref"]);
 
-  const apt = requireOnlyFields(lock.apt, "apt", ["family", "sources", "packages"]);
+  const apt = requireOnlyFields(lock.apt, "apt", ["family", "snapshot", "sources", "packages"]);
   if (apt.family !== "ubuntu") {
     die("runtime input lock apt.family must be ubuntu");
   }
@@ -474,6 +487,7 @@ export function runtimeInputBuildEnvironment(runtimeRoot: string): NodeJS.Proces
       "apt.sources.ubuntuSecurity.components",
       ["main", "universe"],
     ),
+    RUNFREE_APT_SNAPSHOT: requiredAptSnapshot(apt.snapshot, "apt.snapshot"),
     RUNFREE_APT_SIGNED_BY: aptSignedBy,
     RUNFREE_GH_VERSION: ghVersion,
     RUNFREE_GH_LINUX_AMD64_DEB_URL: requiredGithubCliDebUrl(

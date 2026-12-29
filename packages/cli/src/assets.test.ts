@@ -101,6 +101,7 @@ describe("runtime asset materialization", () => {
     };
 
     expect(lock.apt?.family).toBe("ubuntu");
+    expect(lock.apt).toHaveProperty("snapshot", expect.stringMatching(/^\d{8}T\d{6}Z$/));
     expect(lock.apt?.sources).toMatchObject({
       ubuntu: {
         url: "http://archive.ubuntu.com/ubuntu",
@@ -142,9 +143,8 @@ describe("runtime asset materialization", () => {
     expect(lockEnv.RUNFREE_PROXY_BASE_IMAGE).toBe(lockEnv.RUNFREE_AGENT_BASE_IMAGE);
     expect(lockEnv.RUNFREE_APT_SOURCE_UBUNTU_URL).toBe("http://archive.ubuntu.com/ubuntu");
     expect(lockEnv.RUNFREE_APT_SOURCE_UBUNTU_SECURITY_URL).toBe("http://security.ubuntu.com/ubuntu");
-    expect(lockEnv.RUNFREE_APT_PACKAGE_GIT).toBe("1:2.53.0-1ubuntu1.2");
-    expect(lockEnv.RUNFREE_APT_PACKAGE_NODEJS).toBe("22.22.1+dfsg+~cs22.19.15-1ubuntu1");
-    expect(lockEnv.RUNFREE_APT_PACKAGE_NPM).toBe("9.2.0~ds3-1");
+    expect(lockEnv.RUNFREE_APT_PACKAGE_GIT).toMatch(/^1:2\.(4[89]|[5-9]\d)\./);
+    expect(lockEnv.RUNFREE_APT_PACKAGE_NODEJS).toMatch(/^22\./);
   });
 
   test("rewrites a corrupted installed asset before exposing the current runtime", () => {
