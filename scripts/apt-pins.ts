@@ -25,10 +25,11 @@ import {
   type IndexEntry,
   type InReleaseVerifier,
   loadIndex,
+  ubuntuSnapshotId,
 } from "./vm-input-refresh.ts";
+import { UBUNTU_SNAPSHOT_ARCHIVE } from "./vm-parts.ts";
 
 const LOCK_PATH = path.resolve(import.meta.dirname, "..", "packages", "agent-runtime", "runtime-inputs.lock.json");
-const SNAPSHOT_ARCHIVE = "https://snapshot.ubuntu.com/ubuntu";
 const ARCHES = ["amd64", "arm64"] as const;
 
 type AptSource = { suites: string[]; components: string[] };
@@ -39,13 +40,6 @@ export type LockWithApt = {
     packages: Record<string, string>;
   };
 };
-
-/** The snapshot ID (`YYYYMMDDTHHMMSSZ`) of the last full hour that ended at least an hour ago. */
-export function aptSnapshotId(now: Date): string {
-  const hour = 3_600_000;
-  const at = new Date((Math.floor(now.getTime() / hour) - 1) * hour);
-  return at.toISOString().replace(/\.\d{3}Z$/, "Z").replace(/[-:]/g, "");
-}
 
 /** The newest version that every architecture has; the images build on both. */
 function newestCommonVersion(name: string, indexes: readonly Map<string, IndexEntry[]>[]): string | undefined {
@@ -64,12 +58,12 @@ export async function refreshAptPins(
   verify: InReleaseVerifier = gpgvInReleaseVerifier(),
   now: Date = new Date(),
 ): Promise<string[]> {
-  const snapshot = aptSnapshotId(now);
+  const snapshot = ubuntuSnapshotId(now);
   const { ubuntu, ubuntuSecurity } = lock.apt.sources;
   const indexes: Map<string, IndexEntry[]>[] = [];
   for (const arch of ARCHES) {
     indexes.push(await loadIndex(fetcher, verify, now, {
-      archive: `${SNAPSHOT_ARCHIVE}/${snapshot}`,
+      archive: `${UBUNTU_SNAPSHOT_ARCHIVE}/${snapshot}`,
       arch,
       suites: [...ubuntu.suites, ...ubuntuSecurity.suites],
       components: ubuntu.components,

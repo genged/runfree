@@ -46,9 +46,8 @@ import {
   parseVmPartInputs,
   rustImageVersion,
   VIRTIOFSD_UPSTREAM,
-  VM_UBUNTU_ARCHIVE,
+  UBUNTU_SNAPSHOT_ARCHIVE,
   VM_UBUNTU_COMPONENTS,
-  VM_UBUNTU_PORTS_ARCHIVE,
   VM_UBUNTU_SUITES,
   type VmDebRole,
 } from "./vm-parts.ts";
@@ -115,14 +114,23 @@ export function parsePackagesIndex(text: string): IndexEntry[] {
 }
 
 /**
- * One Ubuntu archive and architecture: amd64 from the main archive, arm64 from the ports archive.
+ * One Ubuntu archive (a dated snapshot, which holds every architecture) and one architecture.
  * `suites` starts with the release pocket; the default is the VM parts' noble.
  */
 export type ArchiveArch = Readonly<{ archive: string; arch: "amd64" | "arm64"; suites?: readonly string[]; components?: readonly string[] }>;
-export const AMD64_ARCHIVE: ArchiveArch = { archive: VM_UBUNTU_ARCHIVE, arch: "amd64" };
-export const ARM64_PORTS_ARCHIVE: ArchiveArch = { archive: VM_UBUNTU_PORTS_ARCHIVE, arch: "arm64" };
 
-export function packagesIndexUrls(from: ArchiveArch = AMD64_ARCHIVE): string[] {
+/** The snapshot ID (`YYYYMMDDTHHMMSSZ`) of the last full hour that ended at least an hour ago. */
+export function ubuntuSnapshotId(now: Date): string {
+  const hour = 3_600_000;
+  const at = new Date((Math.floor(now.getTime() / hour) - 1) * hour);
+  return at.toISOString().replace(/\.\d{3}Z$/, "Z").replace(/[-:]/g, "");
+}
+
+function snapshotArchiveUrl(now: Date): string {
+  return `${UBUNTU_SNAPSHOT_ARCHIVE}/${ubuntuSnapshotId(now)}`;
+}
+
+export function packagesIndexUrls(from: ArchiveArch): string[] {
   return VM_UBUNTU_SUITES.flatMap((suite) => VM_UBUNTU_COMPONENTS.map((c) => `${from.archive}/dists/${suite}/${c}/binary-${from.arch}/Packages.gz`));
 }
 
@@ -209,7 +217,7 @@ export function parseRelease(text: string): { suite: string; date: string; valid
   return { suite: field("Suite"), date: field("Date"), validUntil: field("Valid-Until"), files };
 }
 
-export function inReleaseUrl(suite: string, archive: string = VM_UBUNTU_ARCHIVE): string {
+export function inReleaseUrl(suite: string, archive: string): string {
   return `${archive}/dists/${suite}/InRelease`;
 }
 
@@ -219,7 +227,7 @@ async function fetchBytes(fetcher: Fetch, url: string, what: string): Promise<Bu
   return Buffer.from(await response.arrayBuffer());
 }
 
-export async function loadIndex(fetcher: Fetch, verify: InReleaseVerifier, now: Date, from: ArchiveArch = AMD64_ARCHIVE): Promise<Map<string, IndexEntry[]>> {
+export async function loadIndex(fetcher: Fetch, verify: InReleaseVerifier, now: Date, from: ArchiveArch): Promise<Map<string, IndexEntry[]>> {
   const byName = new Map<string, IndexEntry[]>();
   const suites: readonly string[] = from.suites ?? VM_UBUNTU_SUITES;
   // The release pocket: frozen since release day, so its signed date is old by design.
@@ -258,7 +266,7 @@ function newest(entries: readonly IndexEntry[] | undefined, accept: (e: IndexEnt
 }
 
 type LockDeb = { package: string; version: string; filename: string; sha256: string };
-type LockWithVm = { vm: { debs: Record<VmDebRole, LockDeb> } };
+type LockWithVm = { vm: { ubuntuArchive: { url: string }; debs: Record<VmDebRole, LockDeb> } };
 
 /**
  * Updates `lock.vm.debs` in place to the newest pinned-eligible versions and
@@ -272,7 +280,8 @@ export async function refreshVmDebs(
   verify: InReleaseVerifier = gpgvInReleaseVerifier(),
   now: Date = new Date(),
 ): Promise<{ changed: string[]; notes: string[] }> {
-  const index = await loadIndex(fetcher, verify, now);
+  const archive = snapshotArchiveUrl(now);
+  const index = await loadIndex(fetcher, verify, now, { archive, arch: "amd64" });
   const notes: string[] = [];
   const meta = newest(index.get("linux-image-generic"));
   if (meta === undefined) throw new Error("Ubuntu index has no linux-image-generic");
@@ -316,7 +325,10 @@ export async function refreshVmDebs(
   });
   const candidate = JSON.parse(JSON.stringify(lock)) as LockWithVm;
   candidate.vm.debs = next;
+  // The snapshot moves only with a deb; until then the locked one has them all.
+  if (changed.length > 0) candidate.vm.ubuntuArchive.url = archive;
   parseVmPartInputs(candidate);
+  lock.vm.ubuntuArchive.url = candidate.vm.ubuntuArchive.url;
   lock.vm.debs = next;
   return { changed: changed.map((role) => `vm deb ${role} ${next[role].package} ${next[role].version}`), notes };
 }
@@ -374,9 +386,8 @@ export function rustStdFromChannel(toml: string, target: string): { url: string;
 
 /**
  * Refreshes `lock.vm.darwinArm64` (plan phase M, S13): the arm64 kernel and
- * busybox from the Ubuntu ports archive, with the same signature, freshness
- * and no-downgrade rules as the amd64 debs (the ports archive is signed by
- * the same Ubuntu archive key), and the `rust-std` of the pinned Rust image's
+ * busybox from the Ubuntu archive snapshot, with the same signature, freshness
+ * and no-downgrade rules as the amd64 debs, and the `rust-std` of the pinned Rust image's
  * exact release for aarch64-unknown-linux-musl. The Rust channel manifest is
  * read over TLS from static.rust-lang.org and its published `.sha256` must
  * match; the lock then pins the tarball's SHA-256, and the build checks it
@@ -388,15 +399,16 @@ export async function refreshDarwinArm64Inputs(
   verify: InReleaseVerifier = gpgvInReleaseVerifier(),
   now: Date = new Date(),
 ): Promise<{ changed: string[] }> {
-  const index = await loadIndex(fetcher, verify, now, ARM64_PORTS_ARCHIVE);
+  const archive = snapshotArchiveUrl(now);
+  const index = await loadIndex(fetcher, verify, now, { archive, arch: "arm64" });
   const meta = newest(index.get("linux-image-generic"));
-  if (meta === undefined) throw new Error("Ubuntu ports arm64 index has no linux-image-generic");
+  if (meta === undefined) throw new Error("Ubuntu arm64 index has no linux-image-generic");
   const abi = /linux-image-(\d+\.\d+\.\d+-\d+)-generic/.exec(meta.depends)?.[1];
   if (abi === undefined) throw new Error(`arm64 linux-image-generic ${meta.version} does not name a kernel image`);
   const pick = (role: DarwinArm64DebRole, pkg: string): LockDeb => {
     const entry = newest(index.get(pkg));
-    if (entry === undefined) throw new Error(`Ubuntu ports arm64 index has no ${pkg} for vm.${DARWIN_ARM64_KEY}.debs.${role}`);
-    if (!entry.filename.endsWith(`_${debFileVersion(entry.version)}_arm64.deb`)) throw new Error(`Ubuntu ports index entry ${pkg} ${entry.version} has an unexpected file ${entry.filename}`);
+    if (entry === undefined) throw new Error(`Ubuntu arm64 index has no ${pkg} for vm.${DARWIN_ARM64_KEY}.debs.${role}`);
+    if (!entry.filename.endsWith(`_${debFileVersion(entry.version)}_arm64.deb`)) throw new Error(`Ubuntu arm64 index entry ${pkg} ${entry.version} has an unexpected file ${entry.filename}`);
     return { package: pkg, version: entry.version, filename: entry.filename, sha256: entry.sha256 };
   };
   const debs: Record<DarwinArm64DebRole, LockDeb> = {
@@ -438,16 +450,17 @@ export async function refreshDarwinArm64Inputs(
   const bunZip = `bun-${DARWIN_ARM64_BUN_TARGET}.zip`;
   const shasums = await fetchBytes(fetcher, bunShasumsUrl(bunVersion), "Bun SHASUMS256.txt");
   const bun: LockBunRuntime = { target: DARWIN_ARM64_BUN_TARGET, url: bunRuntimeUrl(bunVersion), sha256: bunSha256FromShasums(shasums.toString("utf8"), bunZip) };
+  const changedDebs = (Object.keys(debs) as DarwinArm64DebRole[])
+    .filter((role) => was?.debs[role]?.sha256 !== debs[role].sha256 || was?.debs[role]?.package !== debs[role].package);
   const next: LockDarwinArm64 = {
-    ubuntuArchive: { url: VM_UBUNTU_PORTS_ARCHIVE, suites: [...VM_UBUNTU_SUITES], components: [...VM_UBUNTU_COMPONENTS] },
+    // The snapshot moves only with a deb; until then the locked one has them all.
+    ubuntuArchive: { url: changedDebs.length > 0 || was === undefined ? archive : was.ubuntuArchive.url, suites: [...VM_UBUNTU_SUITES], components: [...VM_UBUNTU_COMPONENTS] },
     rustStd: { target: DARWIN_ARM64_RUST_TARGET, url: std.url, sha256: std.sha256 },
     bun,
     debs,
   };
   const changed = [
-    ...(Object.keys(debs) as DarwinArm64DebRole[])
-      .filter((role) => was?.debs[role]?.sha256 !== debs[role].sha256 || was?.debs[role]?.package !== debs[role].package)
-      .map((role) => `vm ${DARWIN_ARM64_KEY} deb ${role} ${debs[role].package} ${debs[role].version}`),
+    ...changedDebs.map((role) => `vm ${DARWIN_ARM64_KEY} deb ${role} ${debs[role].package} ${debs[role].version}`),
     ...(was?.rustStd.sha256 === next.rustStd.sha256 ? [] : [`vm ${DARWIN_ARM64_KEY} rust-std ${version} ${DARWIN_ARM64_RUST_TARGET}`]),
     ...(was?.bun?.sha256 === next.bun.sha256 ? [] : [`vm ${DARWIN_ARM64_KEY} bun ${bunVersion} ${DARWIN_ARM64_BUN_TARGET}`]),
   ];

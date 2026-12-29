@@ -7,8 +7,8 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { createHash } from "node:crypto";
 
-import { ARM64_PORTS_ARCHIVE, inReleaseUrl, packagesIndexUrls, rustChannelUrl, UBUNTU_ARCHIVE_KEY } from "./vm-input-refresh.ts";
-import { VM_UBUNTU_PORTS_ARCHIVE, VM_UBUNTU_SUITES } from "./vm-parts.ts";
+import { inReleaseUrl, packagesIndexUrls, rustChannelUrl, UBUNTU_ARCHIVE_KEY } from "./vm-input-refresh.ts";
+import { VM_UBUNTU_SUITES } from "./vm-parts.ts";
 
 const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
 const runtimeRoot = path.join(repoRoot, "dist", "runtime");
@@ -95,13 +95,7 @@ function writeMockFetch(): string {
   const packagesBytes = gzipSync(stanzas.join("\n"));
   const packagesIndex = packagesBytes.toString("base64");
   const packagesSha = createHash("sha256").update(packagesBytes).digest("hex");
-  const inReleases = Object.fromEntries(
-    VM_UBUNTU_SUITES.map((suite) => [
-      inReleaseUrl(suite),
-      `Suite: ${suite}\nDate: ${new Date().toUTCString()}\nSHA256:\n ${packagesSha} ${packagesBytes.length} main/binary-amd64/Packages.gz\n ${packagesSha} ${packagesBytes.length} universe/binary-amd64/Packages.gz\n`,
-    ]),
-  );
-  // The same for the darwin-arm64 inputs: the ports archive's arm64 index and the Rust channel manifest.
+  // The same for the darwin-arm64 inputs: the arm64 index and the Rust channel manifest.
   const darwin = lock.vm.darwinArm64;
   const armAbi = /^linux-image-(.+)-generic$/.exec(darwin.debs.kernelImage.package)?.[1];
   const armBytes = gzipSync([
@@ -109,9 +103,12 @@ function writeMockFetch(): string {
     `Package: linux-image-generic\nVersion: ${darwin.debs.kernelImage.version}\nDepends: linux-image-${armAbi}-generic\nFilename: pool/main/l/linux-meta/x.deb\nSHA256: ${"0".repeat(64)}\n`,
   ].join("\n"));
   const armSha = createHash("sha256").update(armBytes).digest("hex");
-  for (const suite of VM_UBUNTU_SUITES) {
-    inReleases[inReleaseUrl(suite, VM_UBUNTU_PORTS_ARCHIVE)] = `Suite: ${suite}\nDate: ${new Date().toUTCString()}\nSHA256:\n ${armSha} ${armBytes.length} main/binary-arm64/Packages.gz\n ${armSha} ${armBytes.length} universe/binary-arm64/Packages.gz\n`;
-  }
+  const vmFiles = [["amd64", packagesSha, packagesBytes.length], ["arm64", armSha, armBytes.length]]
+    .flatMap(([arch, sha, size]) => ["main", "universe"].map((c) => ` ${sha} ${size} ${c}/binary-${arch}/Packages.gz`)).join("\n");
+  // "SNAPSHOT" stands for the dated snapshot URL, which follows the clock.
+  const inReleases = Object.fromEntries(
+    VM_UBUNTU_SUITES.map((suite) => [inReleaseUrl(suite, "SNAPSHOT"), `Suite: ${suite}\nDate: ${new Date().toUTCString()}\nSHA256:\n${vmFiles}\n`]),
+  );
   // The Docker images' apt snapshot offers exactly the locked versions, for both architectures.
   const aptBytes = gzipSync(Object.entries(lock.apt.packages).map(([name, version]) => `Package: ${name}\nVersion: ${version}\n`).join("\n"));
   const aptSha = createHash("sha256").update(aptBytes).digest("hex");
@@ -132,10 +129,10 @@ function writeMockFetch(): string {
   fs.writeFileSync(mockPath, `
 const manifestDigests = new Map(${JSON.stringify([...manifestDigests])});
 const checksums = ${JSON.stringify(checksums)};
-const packagesIndexUrls = ${JSON.stringify(packagesIndexUrls())};
+const packagesIndexUrls = ${JSON.stringify(packagesIndexUrls({ archive: "SNAPSHOT", arch: "amd64" }))};
 const packagesIndex = ${JSON.stringify(packagesIndex)};
 const inReleases = ${JSON.stringify(inReleases)};
-const armIndexUrls = ${JSON.stringify(packagesIndexUrls(ARM64_PORTS_ARCHIVE))};
+const armIndexUrls = ${JSON.stringify(packagesIndexUrls({ archive: "SNAPSHOT", arch: "arm64" }))};
 const armIndex = ${JSON.stringify(armBytes.toString("base64"))};
 const channel = ${JSON.stringify(channel)};
 const bunShasums = ${JSON.stringify(bunShasums)};
@@ -144,6 +141,7 @@ const aptFiles = ${JSON.stringify(aptFiles)};
 
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
+  const undated = url.replace(/^https:\\/\\/snapshot\\.ubuntu\\.com\\/ubuntu\\/\\d{8}T\\d{6}Z(?=\\/)/, "SNAPSHOT");
   if (init.method === "HEAD" && manifestDigests.has(url)) {
     return new Response("", {
       status: 200,
@@ -153,13 +151,13 @@ globalThis.fetch = async (input, init = {}) => {
   if (url.endsWith("_checksums.txt")) {
     return new Response(checksums, { status: 200 });
   }
-  if (Object.hasOwn(inReleases, url)) {
-    return new Response(inReleases[url], { status: 200 });
+  if (Object.hasOwn(inReleases, undated)) {
+    return new Response(inReleases[undated], { status: 200 });
   }
-  if (packagesIndexUrls.includes(url)) {
+  if (packagesIndexUrls.includes(undated)) {
     return new Response(Buffer.from(packagesIndex, "base64"), { status: 200 });
   }
-  if (armIndexUrls.includes(url)) {
+  if (armIndexUrls.includes(undated)) {
     return new Response(Buffer.from(armIndex, "base64"), { status: 200 });
   }
   const apt = /^https:\\/\\/snapshot\\.ubuntu\\.com\\/ubuntu\\/\\d{8}T\\d{6}Z\\/dists\\/(resolute[a-z-]*)\\/(.+)$/.exec(url);

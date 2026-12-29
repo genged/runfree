@@ -15,7 +15,6 @@ import {
   gpgvInReleaseVerifier,
   inReleaseUrl,
   type InReleaseVerifier,
-  ARM64_PORTS_ARCHIVE,
   packagesIndexUrls,
   refreshDarwinArm64Inputs,
   refreshVmDebs,
@@ -23,13 +22,14 @@ import {
   rustStdFromChannel,
   runGpgv,
   UBUNTU_ARCHIVE_KEY,
+  ubuntuSnapshotId,
 } from "./vm-input-refresh.ts";
-import { VM_UBUNTU_PORTS_ARCHIVE, VM_UBUNTU_SUITES } from "./vm-parts.ts";
+import { VM_UBUNTU_SUITES } from "./vm-parts.ts";
 
 const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
 const lockText = fs.readFileSync(path.join(repoRoot, "packages/agent-runtime/runtime-inputs.lock.json"), "utf8");
 type Deb = { package: string; version: string; filename: string; sha256: string };
-const lock = () => JSON.parse(lockText) as { vm: { debs: Record<string, Deb> } };
+const lock = () => JSON.parse(lockText) as { vm: { ubuntuArchive: { url: string }; debs: Record<string, Deb> } };
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -39,6 +39,12 @@ afterEach(() => {
 const stanza = (d: Deb, depends = "") =>
   `Package: ${d.package}\nVersion: ${d.version}\n${depends === "" ? "" : `Depends: ${depends}\n`}Filename: ${d.filename}\nSHA256: ${d.sha256}\n`;
 const sha = (c: string) => c.repeat(64);
+
+const SNAPSHOT_URL = /^https:\/\/snapshot\.ubuntu\.com\/ubuntu\/\d{8}T\d{6}Z(?=\/)/;
+/** The snapshot URL without its date, which follows the clock; any other host stays as it is and is not served. */
+const undated = (url: string) => url.replace(SNAPSHOT_URL, "SNAPSHOT");
+const NOW = new Date();
+const NEW_SNAPSHOT = `https://snapshot.ubuntu.com/ubuntu/${ubuntuSnapshotId(NOW)}`;
 
 const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
 const SIGNED = "-----FAKE SIGNED-----\n";
@@ -71,9 +77,9 @@ function archive(debs: readonly Deb[], kernelAbi: string, kernelVersion: string,
   const f = Object.assign(
     async (url: string) => {
       f.urls.push(url);
-      const suite = VM_UBUNTU_SUITES.find((x) => inReleaseUrl(x) === url);
+      const suite = VM_UBUNTU_SUITES.find((x) => inReleaseUrl(x, "SNAPSHOT") === undated(url));
       if (suite !== undefined) return ok(release(suite));
-      if (!packagesIndexUrls().includes(url)) return { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) };
+      if (!packagesIndexUrls({ archive: "SNAPSHOT", arch: "amd64" }).includes(undated(url))) return { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) };
       return ok(served);
     },
     { urls: [] as string[] },
@@ -85,6 +91,10 @@ const kernel = (abi: string, upload: string): Deb[] => [
   { package: `linux-image-${abi}-generic`, version: `${abi}.${upload}`, filename: `pool/main/l/linux-signed/linux-image-${abi}-generic_${abi}.${upload}_amd64.deb`, sha256: sha("1") },
   { package: `linux-modules-${abi}-generic`, version: `${abi}.${upload}`, filename: `pool/main/l/linux/linux-modules-${abi}-generic_${abi}.${upload}_amd64.deb`, sha256: sha("2") },
 ];
+
+test("the snapshot ID is a finished hour, across a day boundary", () => {
+  expect(ubuntuSnapshotId(new Date("2027-01-01T00:10:00Z"))).toBe("20261231T230000Z");
+});
 
 describe("Debian version order", () => {
   test.each([
@@ -117,7 +127,7 @@ describe("VM deb refresh (review S13)", () => {
     const others = Object.entries(l.vm.debs).filter(([role]) => !role.startsWith("kernel")).map(([, d]) => d);
     const libc = { package: "libc6", version: "2.39-0ubuntu8.14", filename: "pool/main/g/glibc/libc6_2.39-0ubuntu8.14_amd64.deb", sha256: sha("3") };
     const index = archive([...others, ...kernel("6.8.0-155", "155"), ...kernel("6.8.0-160", "160"), libc], "6.8.0-160", "6.8.0-160.160");
-    const result = await refreshVmDebs(l as never, index, fakeVerify);
+    const result = await refreshVmDebs(l as never, index, fakeVerify, NOW);
     expect(l.vm.debs.kernelImage?.package).toBe("linux-image-6.8.0-160-generic");
     expect(l.vm.debs.kernelModules?.package).toBe("linux-modules-6.8.0-160-generic");
     expect(l.vm.debs.kernelModules?.version).toBe("6.8.0-160.160");
@@ -127,7 +137,9 @@ describe("VM deb refresh (review S13)", () => {
       "vm deb kernelModules linux-modules-6.8.0-160-generic 6.8.0-160.160",
       "vm deb libc6 libc6 2.39-0ubuntu8.14",
     ]);
-    expect(index.urls.every((u) => u.startsWith("https://archive.ubuntu.com/ubuntu/dists/noble"))).toBe(true);
+    // The locked snapshot is the one the indexes came from, so it has the new files.
+    expect(l.vm.ubuntuArchive.url).toBe(NEW_SNAPSHOT);
+    expect(index.urls.every((u) => u.startsWith(`${NEW_SNAPSHOT}/dists/noble`))).toBe(true);
   });
 
   test("the proxy image's inputs move with the index too (WP2.8, S13)", async () => {
@@ -339,8 +351,9 @@ describe("darwin-arm64 input refresh (plan phase M; S13)", () => {
     images: Record<string, { ref: string }>;
     vm: {
       images: Record<string, { ref: string }>;
+      ubuntuArchive: { url: string };
       debs: Record<string, Deb>;
-      darwinArm64: { rustStd: { target: string; url: string; sha256: string }; bun: { target: string; url: string; sha256: string }; debs: Record<string, Deb> };
+      darwinArm64: { ubuntuArchive: { url: string }; rustStd: { target: string; url: string; sha256: string }; bun: { target: string; url: string; sha256: string }; debs: Record<string, Deb> };
     };
   };
   const dlock = () => JSON.parse(lockText) as DarwinLock;
@@ -350,7 +363,7 @@ describe("darwin-arm64 input refresh (plan phase M; S13)", () => {
 
   const bunVersion = () => /^oven\/bun:(\d+\.\d+\.\d+)/.exec(dlock().images.bun?.ref ?? "")?.[1] as string;
   const bunShasums = (aarch64: string) => `${sha("a")}  bun-linux-x64.zip\n${aarch64}  bun-linux-aarch64.zip\n${sha("b")}  bun-darwin-aarch64.zip\n`;
-  /** The ports archive (arm64 indexes, same fake signature), the Rust channel manifest and its .sha256, and the Bun release's SHASUMS256.txt. */
+  /** The archive snapshot (arm64 indexes, same fake signature), the Rust channel manifest and its .sha256, and the Bun release's SHASUMS256.txt. */
   function ports(debs: readonly Deb[], abi: string, kernelVersion: string, toml: string, published?: string, bunText?: string): Fetch & { urls: string[] } {
     const meta = stanza({ package: "linux-image-generic", version: kernelVersion, filename: "pool/main/l/linux-meta/m.deb", sha256: sha("0") }, `linux-image-${abi}-generic, linux-modules-extra-${abi}-generic`);
     const body = gzipSync([...debs.map((d) => stanza(d)), meta].join("\n"));
@@ -361,9 +374,9 @@ describe("darwin-arm64 input refresh (plan phase M; S13)", () => {
     const f = Object.assign(
       async (url: string) => {
         f.urls.push(url);
-        const suite = VM_UBUNTU_SUITES.find((x) => inReleaseUrl(x, VM_UBUNTU_PORTS_ARCHIVE) === url);
+        const suite = VM_UBUNTU_SUITES.find((x) => inReleaseUrl(x, "SNAPSHOT") === undated(url));
         if (suite !== undefined) return ok(release(suite));
-        if (packagesIndexUrls(ARM64_PORTS_ARCHIVE).includes(url)) return ok(body);
+        if (packagesIndexUrls({ archive: "SNAPSHOT", arch: "arm64" }).includes(undated(url))) return ok(body);
         if (url === chan) return ok(toml);
         if (url === `${chan}.sha256`) return ok(`${published ?? sha256(toml)}  channel-rust-${rustVersion()}.toml\n`);
         if (url === `https://github.com/oven-sh/bun/releases/download/bun-v${bunVersion()}/SHASUMS256.txt`) return ok(bunText ?? bunShasums(dlock().vm.darwinArm64.bun.sha256));
@@ -381,29 +394,31 @@ describe("darwin-arm64 input refresh (plan phase M; S13)", () => {
     return { l, d, abi, toml: channel(d.rustStd.url, d.rustStd.sha256) };
   };
 
-  test("the locked arm64 debs and rust-std change nothing, and every index comes from the ports archive", async () => {
+  test("the locked arm64 debs and rust-std change nothing, and every index is an arm64 one from a snapshot", async () => {
     const { l, d, abi, toml } = locked();
     const f = ports(Object.values(d.debs), abi, d.debs.kernelImage?.version as string, toml);
     expect((await refreshDarwinArm64Inputs(l as never, f, fakeVerify)).changed).toEqual([]);
     expect(l).toEqual(dlock());
-    expect(f.urls.filter((u) => u.includes("/dists/")).every((u) => u.startsWith(`${VM_UBUNTU_PORTS_ARCHIVE}/dists/`) && !u.includes("amd64"))).toBe(true);
+    expect(f.urls.filter((u) => u.includes("/dists/")).every((u) => SNAPSHOT_URL.test(u) && !u.includes("amd64"))).toBe(true);
   });
 
   test("a newer arm64 kernel ABI moves image and modules together; a new rust-std hash is taken", async () => {
     const { l, d } = locked();
     const others = ["busybox", "libc6", "libcapNg0", "utilLinux", "e2fsprogs", "libext2fs2", "libcomErr2", "libblkid1", "libuuid1"].map((role) => d.debs[role] as Deb);
     const index = ports([...others, ...arm64Kernel("6.8.0-160", "160")], "6.8.0-160", "6.8.0-160.160", channel(d.rustStd.url, sha("7")));
-    const r = await refreshDarwinArm64Inputs(l as never, index, fakeVerify);
+    const r = await refreshDarwinArm64Inputs(l as never, index, fakeVerify, NOW);
     expect(l.vm.darwinArm64.debs.kernelImage?.package).toBe("linux-image-6.8.0-160-generic");
     expect(l.vm.darwinArm64.debs.kernelModules?.version).toBe("6.8.0-160.160");
     expect(l.vm.darwinArm64.rustStd.sha256).toBe(sha("7"));
     expect(r.changed).toContain(`vm darwinArm64 rust-std ${rustVersion()} aarch64-unknown-linux-musl`);
+    expect(l.vm.darwinArm64.ubuntuArchive.url).toBe(NEW_SNAPSHOT);
     // The linux-x64 inputs never move with it.
+    expect(l.vm.ubuntuArchive).toEqual(lock().vm.ubuntuArchive);
     expect(l.vm.debs).toEqual(dlock().vm.debs);
   });
 
   test.each([
-    ["an unsigned ports InRelease", (f: Fetch): Fetch => async (url) => {
+    ["an unsigned InRelease", (f: Fetch): Fetch => async (url) => {
       const r = await f(url);
       if (!url.endsWith("/InRelease")) return r;
       const text = Buffer.from(await r.arrayBuffer()).toString("utf8").replace(SIGNED, "");
