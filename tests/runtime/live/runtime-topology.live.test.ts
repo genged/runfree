@@ -440,6 +440,9 @@ describe("runtime topology and capability floor on real Docker", () => {
     const sessionLabel = inspectField(sessionId, '{{index .Config.Labels "io.runfree.session-id"}}');
     const boundForwarders = dockerOrThrow("session callback forwarders", [
       "ps", "-q", "--no-trunc",
+      // This project only: another test file can remove its own forwarder
+      // between this listing and the inspect below.
+      "--filter", `label=io.runfree.project-id=${project.replace(/^runfree-/u, "")}`,
       "--filter", "label=io.runfree.container-role=ingress-forwarder",
       "--filter", "label=io.runfree.ingress-purpose=mcp-callback",
     ]).split("\n").filter(Boolean)
