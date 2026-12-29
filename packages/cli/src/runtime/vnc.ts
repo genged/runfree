@@ -170,7 +170,6 @@ export function vncOptionsFromArgs(argv: VncArgs, env: NodeJS.ProcessEnv = {}): 
     display: argv.display !== undefined ? validatedDisplay(argv.display) : ":0",
     // --no-password forces an empty password; otherwise an explicit --password,
     // else the env seed, else a generated one (matches parseVncArgs precedence).
-    // An empty env value carries no password, so it generates one like unset.
     password: argv["no-password"] ? "" : (argv.password ?? (env.RUNFREE_VNC_PASSWORD || generatedPassword())),
     clipboard: Boolean(argv.clipboard),
     startServer: !argv["no-start-server"],
