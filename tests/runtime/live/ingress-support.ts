@@ -121,7 +121,7 @@ require("node:http").createServer((request, response) => {
   response.end("signed in", () => process.exit(0));
 }).listen(port, "127.0.0.1", () => {
   const callback = encodeURIComponent("http://localhost:" + port + "/callback");
-  console.log("\x1b[2Jvisit:\n  https://${LOGIN_SIGN_IN_HOST}/authorize?response_type=code&redirect_uri=" + callback + "&state=live");
+  console.log("\\x1b[2Jvisit:\\n  https://${LOGIN_SIGN_IN_HOST}/authorize?response_type=code&redirect_uri=" + callback + "&state=live");
 });
 `, { mode: 0o755 });
   fs.appendFileSync(path.join(imageDir, "Dockerfile"), [
@@ -141,6 +141,9 @@ require("node:http").createServer((request, response) => {
  * `ensureMcpOAuthEligible` makes it eligible the way a user would.
  */
 export function configureIngressProject(fixture: LiveFixture): void {
+  // The image's `claude` is a link to the launcher `mcp auth` also uses, and
+  // COPY writes through a link: unlink it so the stub replaces only `claude`.
+  fs.appendFileSync(path.join(fixture.projectRoot, ".runfree", "image", "Dockerfile"), "\nUSER root\nRUN rm /usr/local/bin/claude\nUSER agent\n");
   // Only this tranche records the callback port file at the agent's first
   // instruction; every other tranche stages the plain long-lived stub.
   stageLongLivedAgentBinary(fixture, { firstInstructions: startObservationStub(CALLBACK_AT_START_CONTAINER_DIR, CALLBACK_PORT_FILE) });
