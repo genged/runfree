@@ -982,8 +982,11 @@ agent trusts the proxy CA through a bundle the host renders into a read-only
 mount, so the agent never needs root to install trust.
 
 **Runtime inputs lock.** The runtime inputs lock pins base images by digest,
-exact apt package versions, and release artifact checksums. A missing or
-malformed lock fails before any build.
+exact apt package versions, and release artifact checksums. It also pins the
+dated snapshot of the Ubuntu archive that holds those versions, because the
+live archive drops a version once an update replaces it. A missing or
+malformed lock fails before any build. The finished images keep the live
+archives, so project images and later installs get current packages.
 
 ### Host Services
 

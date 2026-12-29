@@ -14,6 +14,7 @@ ARG RUNFREE_APT_SOURCE_UBUNTU_COMPONENTS
 ARG RUNFREE_APT_SOURCE_UBUNTU_SECURITY_URL
 ARG RUNFREE_APT_SOURCE_UBUNTU_SECURITY_SUITES
 ARG RUNFREE_APT_SOURCE_UBUNTU_SECURITY_COMPONENTS
+ARG RUNFREE_APT_SNAPSHOT
 ARG RUNFREE_APT_SIGNED_BY
 ARG RUNFREE_APT_PACKAGE_CA_CERTIFICATES
 ARG RUNFREE_APT_PACKAGE_CURL
@@ -55,6 +56,7 @@ RUN set -eu \
       "$RUNFREE_APT_SOURCE_UBUNTU_SECURITY_URL" \
       "$RUNFREE_APT_SOURCE_UBUNTU_SECURITY_SUITES" \
       "$RUNFREE_APT_SOURCE_UBUNTU_SECURITY_COMPONENTS" \
+      "$RUNFREE_APT_SNAPSHOT" \
       "$RUNFREE_APT_SIGNED_BY" \
       "$RUNFREE_APT_PACKAGE_CA_CERTIFICATES" \
       "$RUNFREE_APT_PACKAGE_CURL" \
@@ -82,6 +84,13 @@ RUN set -eu \
         test -n "$value"; \
     done
 
+# Installs from a dated snapshot of the Ubuntu archive, because the live archive
+# drops a pinned version as soon as an update replaces it. The snapshot server
+# redirects to HTTPS and the base image has no CA certificates yet, so this one
+# step skips TLS checks for that host. Integrity is apt's check of the Ubuntu
+# archive signature, as it is for the plain-HTTP archives. The options are per
+# command: the finished image keeps the live archives and normal TLS checks.
+# The upgrade brings the base image's own packages to the same snapshot.
 RUN set -eu \
  && rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources \
  && test -f "$RUNFREE_APT_SIGNED_BY" \
@@ -98,8 +107,14 @@ RUN set -eu \
         "$RUNFREE_APT_SIGNED_BY"; \
     } > /etc/apt/sources.list.d/runfree.sources \
  && printf 'Acquire::Retries "3";\n' > /etc/apt/apt.conf.d/99runfree-apt \
- && apt-get update \
- && apt-get install -y --no-install-recommends \
+ && snapshot=( \
+      --snapshot "$RUNFREE_APT_SNAPSHOT" \
+      -o Acquire::https::snapshot.ubuntu.com::Verify-Peer=false \
+      -o Acquire::https::snapshot.ubuntu.com::Verify-Host=false \
+    ) \
+ && apt-get update "${snapshot[@]}" \
+ && apt-get upgrade -y --with-new-pkgs --no-install-recommends "${snapshot[@]}" \
+ && apt-get install -y --no-install-recommends "${snapshot[@]}" \
       "ca-certificates=${RUNFREE_APT_PACKAGE_CA_CERTIFICATES}" \
       "curl=${RUNFREE_APT_PACKAGE_CURL}" \
       "sudo=${RUNFREE_APT_PACKAGE_SUDO}" \
@@ -133,8 +148,8 @@ RUN set -eu \
     esac \
  && curl -fsSLo /tmp/gh.deb "$gh_url" \
  && printf '%s  /tmp/gh.deb\n' "$gh_sha" | sha256sum -c - \
- && apt-get update \
- && apt-get install -y --no-install-recommends /tmp/gh.deb \
+ && apt-get update --snapshot "$RUNFREE_APT_SNAPSHOT" \
+ && apt-get install -y --no-install-recommends --snapshot "$RUNFREE_APT_SNAPSHOT" /tmp/gh.deb \
  && rm -f /tmp/gh.deb \
  && rm -rf /var/lib/apt/lists/* \
  && gh --version | grep -F "gh version $RUNFREE_GH_VERSION" >/dev/null

@@ -40,6 +40,7 @@ function runUpdateRuntimeInputs(mockFetchPath: string): childProcess.SpawnSyncRe
 
 function writeMockFetch(): string {
   const lock = JSON.parse(originalLock) as {
+    apt: { packages: Record<string, string> };
     vm: {
       images: Record<string, { ref: string }>;
       debs: Record<string, { package: string; version: string; filename: string; sha256: string }>;
@@ -111,6 +112,10 @@ function writeMockFetch(): string {
   for (const suite of VM_UBUNTU_SUITES) {
     inReleases[inReleaseUrl(suite, VM_UBUNTU_PORTS_ARCHIVE)] = `Suite: ${suite}\nDate: ${new Date().toUTCString()}\nSHA256:\n ${armSha} ${armBytes.length} main/binary-arm64/Packages.gz\n ${armSha} ${armBytes.length} universe/binary-arm64/Packages.gz\n`;
   }
+  // The Docker images' apt snapshot offers exactly the locked versions, for both architectures.
+  const aptBytes = gzipSync(Object.entries(lock.apt.packages).map(([name, version]) => `Package: ${name}\nVersion: ${version}\n`).join("\n"));
+  const aptSha = createHash("sha256").update(aptBytes).digest("hex");
+  const aptFiles = ["amd64", "arm64"].flatMap((arch) => ["main", "universe"].map((c) => ` ${aptSha} ${aptBytes.length} ${c}/binary-${arch}/Packages.gz`)).join("\n");
   const rustVersion = /^rust:(\d+\.\d+\.\d+)/.exec(lock.vm.images.rust.ref)?.[1] as string;
   const channelToml = `[pkg.rust-std.target.aarch64-unknown-linux-musl]\navailable = true\nurl = "${darwin.rustStd.url}"\nhash = "${darwin.rustStd.sha256}"\n`;
   const channel = { url: rustChannelUrl(rustVersion), toml: channelToml, sha: createHash("sha256").update(channelToml).digest("hex") };
@@ -134,6 +139,8 @@ const armIndexUrls = ${JSON.stringify(packagesIndexUrls(ARM64_PORTS_ARCHIVE))};
 const armIndex = ${JSON.stringify(armBytes.toString("base64"))};
 const channel = ${JSON.stringify(channel)};
 const bunShasums = ${JSON.stringify(bunShasums)};
+const aptIndex = ${JSON.stringify(aptBytes.toString("base64"))};
+const aptFiles = ${JSON.stringify(aptFiles)};
 
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
@@ -155,6 +162,9 @@ globalThis.fetch = async (input, init = {}) => {
   if (armIndexUrls.includes(url)) {
     return new Response(Buffer.from(armIndex, "base64"), { status: 200 });
   }
+  const apt = /^https:\\/\\/snapshot\\.ubuntu\\.com\\/ubuntu\\/\\d{8}T\\d{6}Z\\/dists\\/(resolute[a-z-]*)\\/(.+)$/.exec(url);
+  if (apt?.[2] === "InRelease") return new Response("Suite: " + apt[1] + "\\nDate: " + new Date().toUTCString() + "\\nSHA256:\\n" + aptFiles + "\\n", { status: 200 });
+  if (apt) return new Response(Buffer.from(aptIndex, "base64"), { status: 200 });
   if (url === channel.url) return new Response(channel.toml, { status: 200 });
   if (url === channel.url + ".sha256") return new Response(channel.sha + "  channel.toml", { status: 200 });
   if (url === bunShasums.url) return new Response(bunShasums.text, { status: 200 });
@@ -203,8 +213,10 @@ describe("runtime input lock updater", () => {
     expect(fs.readFileSync(embeddedAssetsPath, "utf8")).toContain(
       `"content": ${JSON.stringify(fs.readFileSync(lockPath, "utf8"))}`,
     );
-    // Same digests and the same debs in the index: the VM inputs stay as locked.
-    expect(fs.readFileSync(lockPath, "utf8")).toBe(originalLock);
+    // Same digests, debs and apt versions in the indexes: only the apt snapshot moves.
+    const snapshotLine = /"snapshot": "\d{8}T\d{6}Z"/;
+    const updatedLock = fs.readFileSync(lockPath, "utf8");
+    expect(updatedLock.replace(snapshotLine, "")).toBe(originalLock.replace(snapshotLine, ""));
     expect(result.stdout).toContain("changed: none");
     expect(result.stdout).toContain("release checklist: run `cargo audit`");
   });

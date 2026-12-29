@@ -145,6 +145,7 @@ describe("runtime environment", () => {
       RUNFREE_APT_SOURCE_UBUNTU_SUITES: "resolute resolute-updates",
       RUNFREE_APT_SOURCE_UBUNTU_SECURITY_URL: "http://security.ubuntu.com/ubuntu",
       RUNFREE_APT_SOURCE_UBUNTU_SECURITY_SUITES: "resolute-security",
+      RUNFREE_APT_SNAPSHOT: expect.stringMatching(/^\d{8}T\d{6}Z$/),
       RUNFREE_APT_SIGNED_BY: "/usr/share/keyrings/ubuntu-archive-keyring.gpg",
       RUNFREE_GH_VERSION: expect.stringMatching(/^\d+\.\d+\.\d+$/),
     });

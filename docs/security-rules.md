@@ -1648,4 +1648,8 @@ credential is a security decision.
   can mint labels.
 - **A same-host Docker user can mint Runfree labels.** The Docker daemon is
   trusted.
-- **Transitive apt packages can drift.** The apt archives are live.
+- **Base image packages stay at the release's snapshot.** Ubuntu security
+  updates reach them only with a new Runfree release.
+- **The first apt step of an image build skips TLS checks for
+  `snapshot.ubuntu.com`.** The base image has no CA certificates yet. apt
+  still checks the Ubuntu archive signature.
