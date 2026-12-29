@@ -33,7 +33,7 @@ import {
   missingContainerResult,
   missingNetworkResult,
 } from "./ingress-forwarder.test-harness.ts";
-import { parseVncArgs, vncRuntime } from "./vnc.ts";
+import { parseVncArgs, vncOptionsFromArgs, vncRuntime } from "./vnc.ts";
 import { projectHash } from "../project-identity.ts";
 import type { CaptureResult, RuntimeContext, RuntimeIO } from "./types.ts";
 
@@ -167,6 +167,18 @@ describe("parseVncArgs", () => {
     expect(parseVncArgs(["start", "--no-password"]).password).toBe("");
   });
 
+  test("an empty RUNFREE_VNC_PASSWORD generates a password instead of running without one", () => {
+    expect(parseVncArgs([], { RUNFREE_VNC_PASSWORD: "" }).password).toMatch(/^[A-Za-z0-9_-]{8}$/);
+  });
+
+  test("a whitespace RUNFREE_VNC_PASSWORD is used unchanged", () => {
+    expect(parseVncArgs([], { RUNFREE_VNC_PASSWORD: " " }).password).toBe(" ");
+  });
+
+  test("--no-password with an empty env still clears the password", () => {
+    expect(parseVncArgs(["start", "--no-password"], { RUNFREE_VNC_PASSWORD: "" }).password).toBe("");
+  });
+
   test("rejects non-numeric and out-of-range ports", () => {
     expect(() => parseVncArgs(["start", "--host-port", "abc"])).toThrow(/port number/);
     expect(() => parseVncArgs(["start", "--host-port", "0"])).toThrow(/port number/);
@@ -185,6 +197,32 @@ describe("parseVncArgs", () => {
 
   test("no longer accepts --host-network (the facility derives the host bridge)", () => {
     expect(() => parseVncArgs(["start", "--host-network", "custom-net"])).toThrow(/unknown vnc option/);
+  });
+});
+
+describe("vncOptionsFromArgs password", () => {
+  const GENERATED = /^[A-Za-z0-9_-]{8}$/;
+
+  test("an empty RUNFREE_VNC_PASSWORD generates a password instead of running without one", () => {
+    expect(vncOptionsFromArgs({ action: "start" }, { RUNFREE_VNC_PASSWORD: "" }).password).toMatch(GENERATED);
+  });
+
+  test("an unset RUNFREE_VNC_PASSWORD generates a password", () => {
+    expect(vncOptionsFromArgs({ action: "start" }, {}).password).toMatch(GENERATED);
+  });
+
+  test("a non-empty env value is used unchanged, including whitespace", () => {
+    expect(vncOptionsFromArgs({ action: "start" }, { RUNFREE_VNC_PASSWORD: "secret" }).password).toBe("secret");
+    expect(vncOptionsFromArgs({ action: "start" }, { RUNFREE_VNC_PASSWORD: " " }).password).toBe(" ");
+  });
+
+  test("an explicit --password wins over the env", () => {
+    expect(vncOptionsFromArgs({ action: "start", password: "cli" }, { RUNFREE_VNC_PASSWORD: "secret" }).password).toBe("cli");
+  });
+
+  test("--no-password clears the password regardless of the env", () => {
+    expect(vncOptionsFromArgs({ action: "start", "no-password": true }, { RUNFREE_VNC_PASSWORD: "secret" }).password).toBe("");
+    expect(vncOptionsFromArgs({ action: "start", "no-password": true }, { RUNFREE_VNC_PASSWORD: "" }).password).toBe("");
   });
 });
 
