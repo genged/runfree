@@ -30,7 +30,10 @@
 //         first instruction already sees the port file naming this session's
 //         forwarder port, and that forwarder started no later than the stub's
 //         record of it.
-//   core  `runfree shell` and `runfree mcp auth` ride the same lifecycle.
+//   core  `runfree shell` rides the same lifecycle.
+//   core  `runfree mcp auth` prints the login's URL, whose callback port is its
+//         own forwarder's; a host request there ends the login, a later session
+//         sees it, and success and Ctrl-C both leave no residue.
 //   ext   `runfree vnc` end to end: server bootstrap (RFB banner through the
 //         forward), loopback publication, ingress labels, clipboard off by
 //         default, `vnc stop`. Skipped with the probed reason when the agent
@@ -115,6 +118,8 @@ import {
   CALLBACK_FORWARDER_TIMEOUT_MS,
   CALLBACK_PORT_FILE,
   CALLBACK_REQUEST_PATH,
+  LOGIN_MARKER_FILE,
+  LOGIN_SIGN_IN_HOST,
   MCP_FIXTURE_SERVER,
   allCallbackForwarders,
   allSessionContainers,
@@ -210,6 +215,7 @@ describe(`ingress forwarders are loopback-only, one-way, per-session, and torn d
   let mcpEligible = false;
   let runtimeDestroyed = false;
   const launches: CliLaunch[] = [];
+  const logins: SpawnedCli[] = [];
 
   beforeAll(() => {
     // An isolated HOME: a maintainer's user-scope HTTP MCP server needs no
@@ -228,6 +234,7 @@ describe(`ingress forwarders are loopback-only, one-way, per-session, and torn d
 
   afterEach(async () => {
     if (!fixture) return;
+    for (const login of logins.splice(0)) login.killGroup();
     // Sessions first: a forwarder removed under a live session would be
     // re-reported by that session's own teardown as a failure it did not cause.
     const endings = launches.splice(0).filter((launch) => !launch.exited()).map((launch) => launch.end().catch(() => undefined));
@@ -526,11 +533,54 @@ describe(`ingress forwarders are loopback-only, one-way, per-session, and torn d
     await endAndAssertCallbackGone(run, forwarder);
   }, TEST_TIMEOUT_MS);
 
-  coreTest("runfree mcp auth rides the same per-session callback lifecycle", async () => {
+  /** Starts `mcp auth` and waits for the sign-in URL it prints; returns the callback port in it. */
+  async function startLogin(): Promise<Readonly<{ cli: SpawnedCli; port: string }>> {
+    const cli = spawnCli(fixture, ["mcp", "auth", "claude", MCP_FIXTURE_SERVER]);
+    logins.push(cli);
+    const signInUrl = (): string | undefined => /^https:\/\/\S+$/mu.exec(cli.output())?.[0];
+    await pollUntil(() => signInUrl() !== undefined, CALLBACK_FORWARDER_TIMEOUT_MS * 2, "the sign-in URL", { ...cli, label: "mcp auth" });
+    const url = signInUrl() ?? "";
+    expect(cli.output()).toContain(`Sign in to ${MCP_FIXTURE_SERVER} at ${LOGIN_SIGN_IN_HOST}:`);
+    expect(cli.output(), "the session's escape bytes reached the terminal").not.toContain("\x1b[2J");
+    const port = new URL(new URL(url).searchParams.get("redirect_uri") ?? "").port;
+    const [forwarder, ...others] = allCallbackForwarders(projectId);
+    expect(others, "more than one callback forwarder").toEqual([]);
+    expect(forwarder?.port, "the URL names another port than this session's forwarder").toBe(port);
+    return { cli, port };
+  }
+
+  function assertNoLoginResidue(): void {
+    expect(allCallbackForwarders(projectId), "a callback forwarder outlived its login").toEqual([]);
+    expect(allSessionContainers(project), "a login session container is left").toEqual([]);
+    expect(sessionRegistryRecords(fixture, project), "a login session record is left").toEqual([]);
+  }
+
+  coreTest("runfree mcp auth prints the sign-in URL, finishes on the host's callback, and leaves the login for later sessions", async () => {
     ensureMcpOAuthEligible();
-    const run = await launch(["mcp", "auth", "claude", MCP_FIXTURE_SERVER], "mcp auth session");
-    const { forwarder } = await assertCallbackTwoHop(run);
-    await endAndAssertCallbackGone(run, forwarder);
+    const { cli, port } = await startLogin();
+    const answer = await fetch(`http://localhost:${port}/callback?code=live&state=live`);
+    expect(await answer.text()).toBe("signed in");
+    const result = await cli.completion;
+    expect(result.status, describeOutput(result.output, 4000)).toBe(0);
+    expect(result.output).toContain("Login finished.");
+    assertNoLoginResidue();
+
+    const later = await launch(["shell"], "session after the login");
+    expect(sessionFile(later.session.containerId, LOGIN_MARKER_FILE)).toBe("/callback?code=live&state=live");
+    await later.end();
+  }, TEST_TIMEOUT_MS);
+
+  coreTest("Ctrl-C during runfree mcp auth removes the session and its callback, and the login can be retried", async () => {
+    ensureMcpOAuthEligible();
+    const first = await startLogin();
+    first.cli.child.kill("SIGINT");
+    expect((await first.cli.completion).status).toBe(130);
+    assertNoLoginResidue();
+
+    const second = await startLogin();
+    await fetch(`http://localhost:${second.port}/callback?code=retry`);
+    expect((await second.cli.completion).status).toBe(0);
+    assertNoLoginResidue();
   }, TEST_TIMEOUT_MS);
 
   // -------------------------------------------------------------------------

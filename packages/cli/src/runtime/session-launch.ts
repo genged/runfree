@@ -39,6 +39,21 @@ export const SESSION_ENTRY_PATH = "/usr/local/libexec/runfree/session-entry";
 export const SESSION_ENTRY_STDIN_FILE_FLAG = "--stdin-file";
 
 /**
+ * The image's MCP login helper (`packages/agent-runtime/agent/mcp-login.sh`),
+ * the inner launch of `runfree mcp auth`: `mcp-login <agent> <server>`.
+ */
+export const MCP_LOGIN_PATH = "/usr/local/libexec/runfree/mcp-login";
+
+/**
+ * Whether a session entry argv belongs to a headless session: a prompt file on
+ * stdin, or an MCP login. Both run with no stdin and no terminal, so nobody in
+ * the session can answer a held write.
+ */
+export function isHeadlessSessionEntryArgv(args: readonly string[]): boolean {
+  return args[0] === SESSION_ENTRY_STDIN_FILE_FLAG || args[0] === MCP_LOGIN_PATH;
+}
+
+/**
  * The only prompt path a headless target may name: one host-minted run file
  * directly inside the read-only inbox mount (`run-<UTC stamp>-<8 hex>.prompt`).
  * No other directory, no nesting, and no traversal is representable.
@@ -108,7 +123,7 @@ export function createSessionLaunchTarget(input: {
   if (typeof input.interactive !== "boolean" || typeof input.tty !== "boolean") {
     throw new Error("session launch terminal contract is invalid");
   }
-  if (headless && (input.interactive || input.tty)) {
+  if (input.path === SESSION_ENTRY_PATH && isHeadlessSessionEntryArgv(args) && (input.interactive || input.tty)) {
     throw new Error("headless session entry launch requires no stdin and no TTY");
   }
   if (input.tty && !input.interactive) {

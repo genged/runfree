@@ -180,6 +180,8 @@ RUN npm ci --prefix /opt/runfree-agent-tools --omit=dev --ignore-scripts \
 RUN --network=none npm rebuild --prefix /opt/runfree-agent-tools --omit=dev
 COPY claude-runfree.sh /usr/local/libexec/runfree/claude
 COPY codex-runfree.sh /usr/local/libexec/runfree/codex
+# The first process of a `runfree mcp auth` session, behind the entry below.
+COPY mcp-login.sh /usr/local/libexec/runfree/mcp-login
 # The session container's first process: waits for the proxy to report the
 # session active, then execs the typed agent argv. Cooperation, not
 # enforcement; see docs/architecture.md "Readiness Entry". When
@@ -191,6 +193,7 @@ COPY session-ready-probe.cjs /usr/local/libexec/runfree/session-ready-probe
 COPY host-service-relay.cjs /usr/local/libexec/runfree/host-service-relay
 RUN chmod 0755 /usr/local/libexec/runfree/claude \
       /usr/local/libexec/runfree/codex \
+      /usr/local/libexec/runfree/mcp-login \
       /usr/local/libexec/runfree/session-entry \
       /usr/local/libexec/runfree/session-ready-probe \
       /usr/local/libexec/runfree/host-service-relay \

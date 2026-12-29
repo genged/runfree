@@ -57,7 +57,7 @@ export const DOCKER_LITERAL_ALLOWLIST: Readonly<Record<string, DockerLiteralAllo
     reason: "sealed-session: SessionContainerForegroundSpawner type signature and defaultSpawner's typed parameter only; spawn(executable, ...) uses the parameter, not the literal",
     count: 2,
   },
-  "packages/cli/src/runtime/headless-foreground.ts": {
+  "packages/cli/src/runtime/session-output-capture.ts": {
     reason: "sealed-session: HeadlessPipedSpawn type signature and defaultPipedSpawn's typed parameter only; it spawns the executable and args the driver's sealed foreground command passes, not the literal",
     count: 2,
   },

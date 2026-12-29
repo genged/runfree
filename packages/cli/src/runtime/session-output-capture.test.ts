@@ -7,7 +7,7 @@ import {
   createHeadlessForegroundSpawner,
   type HeadlessPipedChild,
   type HeadlessPipedSpawn,
-} from "./headless-foreground.ts";
+} from "./session-output-capture.ts";
 
 // Headless-run spec §3.1 "drain": EOF on both captured streams, the end of
 // the parser, and the end of the record writes, all with a bound. The Docker

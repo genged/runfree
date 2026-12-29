@@ -122,7 +122,7 @@ export type RuntimeBackend = {
   // ingress
   forward(options: ForwardOptions, context: RuntimeContext, io: RuntimeIO): number | Promise<number>;
   vnc(options: VncOptions, context: RuntimeContext, io: RuntimeIO): Promise<number>;
-  /** `runfree mcp auth` and `runfree mcp enable --login`: an agent session whose MCP OAuth callback reaches the host. */
+  /** `runfree mcp auth` and `runfree mcp enable --login`: the agent's own login in a session whose MCP OAuth callback reaches the host. */
   mcpCallback(input: McpAuthInput, context: RuntimeContext, io: RuntimeIO): Promise<number>;
 };
 

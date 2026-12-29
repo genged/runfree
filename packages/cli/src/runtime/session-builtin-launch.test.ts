@@ -4,6 +4,7 @@ import { builtinAgent } from "../agents.ts";
 import { assertSessionLaunchTarget, createSessionLaunchTarget, SESSION_ENTRY_PATH } from "./session-launch.ts";
 import {
   createBuiltinSessionHeadlessLaunchTarget,
+  createMcpLoginSessionLaunchTarget,
   createBuiltinSessionLaunchTarget,
   createBuiltinSessionResumeLaunchTarget,
   createBuiltinSessionShellLaunchTarget,
@@ -362,5 +363,33 @@ describe("built-in session headless launch", () => {
     const target = createBuiltinSessionHeadlessLaunchTarget({ agentId: "claude", configuredCommand: CLAUDE_DEFAULT, promptPath: PROMPT_PATH });
     expect(() => createSessionLaunchTarget({ path: target.path, args: target.args, interactive: true, tty: true }))
       .toThrow("headless session entry launch requires no stdin and no TTY");
+  });
+});
+
+describe("MCP login launch target", () => {
+  test("runs only the login helper, with no stdin and no TTY", () => {
+    expect(createMcpLoginSessionLaunchTarget({ agentId: "claude", server: "my-server" })).toMatchObject({
+      path: "/usr/local/libexec/runfree/session-entry",
+      args: ["/usr/local/libexec/runfree/mcp-login", "claude", "my-server"],
+      interactive: false,
+      tty: false,
+    });
+  });
+
+  test.each(["", "-x", "--no-browser", "a b", "a\nb", "a;b", "x".repeat(129)])("refuses the server name %j", (server) => {
+    expect(() => createMcpLoginSessionLaunchTarget({ agentId: "codex", server })).toThrow("server name is invalid");
+  });
+
+  test("refuses an agent with no login command", () => {
+    expect(() => createMcpLoginSessionLaunchTarget({ agentId: "pi", server: "docs" })).toThrow("not supported");
+  });
+
+  test("a login target can carry neither stdin nor a TTY", () => {
+    expect(() => createSessionLaunchTarget({
+      path: "/usr/local/libexec/runfree/session-entry",
+      args: ["/usr/local/libexec/runfree/mcp-login", "codex", "docs"],
+      interactive: true,
+      tty: true,
+    })).toThrow("requires no stdin and no TTY");
   });
 });
