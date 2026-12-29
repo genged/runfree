@@ -132,6 +132,33 @@ opens an issue when kernel.org has a newer Git than the lock's `default`):
    release's `SHA256SUMS`; commit it to the pull request. Published releases
    are never replaced or deleted: older commits still download from them.
 
+## Ubuntu package pins
+
+The Docker images install exact package versions from a dated snapshot of the
+Ubuntu archive. Both are in `packages/agent-runtime/runtime-inputs.lock.json`
+(`apt.snapshot` and `apt.packages`). The live archive drops a version when an
+update replaces it; a snapshot keeps it, so a released Runfree still builds.
+
+The images get no Ubuntu security updates until the snapshot moves: the build
+also upgrades the base image's own packages to it. The weekly "Update Ubuntu
+packages" workflow does this and keeps one pull request current:
+
+1. It can wait until you prepare a release. Do not push to its branch.
+2. Select "Approve workflows to run" to start CI on it.
+3. The text shows the result of the live gate on Linux arm64. If that did not
+   pass, run `make test-runtime-core` on the branch before you merge.
+
+The workflow needs "Allow GitHub Actions to create and approve pull requests"
+in the repository settings. The job that can write runs no npm package;
+`scripts/accept-apt-pins.sh` checks what the other jobs give it.
+
+To move the pins by hand, run `pnpm run update:apt-pins` (it needs `gpgv`),
+then `pnpm test` and `make test-runtime-core`.
+
+Never change a version or the snapshot by hand. Canonical says it intends to
+keep snapshots for at least 2 years, so a release older than that may stop
+building.
+
 ## Things that will come back in review
 
 **Generated assets are not edited by hand.**
