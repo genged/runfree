@@ -16,7 +16,7 @@
   },
   "apt": {
     "family": "ubuntu",
-    "snapshot": "20261228T200000Z",
+    "snapshot": "20261229T120000Z",
     "sources": {
       "ubuntu": {
         "url": "http://archive.ubuntu.com/ubuntu",
