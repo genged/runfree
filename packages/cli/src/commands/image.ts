@@ -4,6 +4,9 @@
 // `runfree image --help`; the yargs spec validates the subcommand and rejects
 // unknown flags before any filesystem write or build-context approval.
 
+import fs from "node:fs";
+import path from "node:path";
+
 import type { ArgumentsCamelCase } from "yargs";
 
 import {
@@ -33,7 +36,14 @@ function printImageInit(projectRoot: string, result: AgentImageInitResult): void
   console.log(`agent Dockerfile: ${result.dockerfilePath}`);
   console.log(`agent build: ${result.project.config.runtime.agent?.build?.dockerfile ?? ".runfree/image/Dockerfile"}`);
   if (!result.dockerfileCreated) {
-    console.log("agent Dockerfile already exists");
+    // A configured custom Dockerfile is never created here; report whether it
+    // is actually present instead of assuming it exists.
+    if (fs.existsSync(result.dockerfilePath)) {
+      console.log("agent Dockerfile already exists");
+    } else {
+      console.log(`agent Dockerfile not found: ${path.relative(projectRoot, result.dockerfilePath)}`);
+      console.log("create it before running `runfree up`");
+    }
   }
   if (!result.configUpdated) {
     console.log("agent build already configured");
