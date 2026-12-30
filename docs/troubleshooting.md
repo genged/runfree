@@ -136,6 +136,13 @@ Common cases:
   sessions, or pass `--force` once you know what it ends.
 - **Docker is not reachable.** Runfree needs Docker Desktop (macOS) or Docker
   Engine (Linux) running with Docker Compose. Check `docker version` first.
+- **`cannot start an agent for root`.** On Linux the agent runs with
+  your uid and gid, and it must not run as root. Run `runfree` as a normal user
+  that owns the project, without `sudo`. That user needs access to Docker. The
+  message can also name a user whose primary group is root (gid 0).
+- **Permission denied under `/workspace` on Linux.** The agent has your uid, so
+  it can use the files you own. Files that belong to root or to another user
+  stay closed to it. Change their owner on the host to your user.
 - **A warm launch asks for a retry.** `the session state changed during a warm
   launch; retry the command to validate the runtime fully` (or `a lifecycle
   record appeared during a warm launch; ...`) means another session changed

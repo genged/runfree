@@ -19,11 +19,11 @@ import {
   SESSION_CONTAINER_RESTART_POLICY,
   SESSION_CONTAINER_SECURITY_OPTIONS,
   SESSION_CONTAINER_STOP_SIGNAL,
-  SESSION_CONTAINER_USER,
 } from "./session-container-contract.ts";
 import {
   assertSessionContainerCreatePlan,
   sessionContainerTemplateInit,
+  sessionContainerTemplateUser,
   type SessionContainerCreatePlan,
 } from "./session-container-template.ts";
 import {
@@ -519,7 +519,7 @@ function assertConfigContract(
   if (value.Image !== plan.record.selectedAgentImageId) {
     throw new Error("session container configuration names a different selected image");
   }
-  if (value.User !== SESSION_CONTAINER_USER) throw new Error("session container user differs");
+  if (value.User !== sessionContainerTemplateUser(plan.template)) throw new Error("session container user differs");
   if (!exactStringArray(value.Entrypoint, [plan.record.launchPath])) {
     throw new Error("session container entrypoint differs from the exact launch contract");
   }

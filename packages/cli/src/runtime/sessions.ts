@@ -14,7 +14,8 @@ import {
 import { inboxContainerDir } from "../inbox.ts";
 import { formatTerminalTable } from "../terminal-table.ts";
 import { flushWarnings, runfreeLog, warn } from "../warnings.ts";
-import { AGENT_UID_GID, RECENT_SESSION_START_MS } from "./constants.ts";
+import { agentUser } from "../agent-user.ts";
+import { RECENT_SESSION_START_MS } from "./constants.ts";
 import {
   dockerClientEnvOptions,
   envOptions,
@@ -1551,7 +1552,7 @@ export function activeAgentSessions(project: string, context: RuntimeContext, io
     return [{ containerTty: "<unknown>", command: `agent container ${agentId}`, name: "unknown session", processCount: 1 }];
   }
   const result = createDockerClient(io, dockerClientEnvOptions(context))
-    .exec(agentId, ["sh", "-s"], { interactive: true, user: AGENT_UID_GID }, { input: probe.source });
+    .exec(agentId, ["sh", "-s"], { interactive: true, user: agentUser() }, { input: probe.source });
   if (result.status !== 0) {
     const detail = compactDiagnostic(result.stderr);
     warn(`could not inspect active agent sessions; treating agent activity as live until inspection succeeds${

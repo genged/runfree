@@ -43,6 +43,7 @@ function mutateAsset(runtimeAssets: RuntimeAssetContent[], assetPath: string): R
 describe("runtime component digests", () => {
   test.each([
     ["agent/Dockerfile", "agentImageInputDigest"],
+    ["agent-user/Dockerfile", "agentUserImageInputDigest"],
     ["proxy/server.js", "proxyImageInputDigest"],
     ["agent/compose.yaml", "composeTemplateDigest"],
     ["agent/inspect-active-sessions.sh", "hostHelperDigest"],
@@ -51,6 +52,7 @@ describe("runtime component digests", () => {
     const changed = computeRuntimeComponentDigests(mutateAsset(assets(), assetPath), baseBuildArguments);
     for (const key of [
       "agentImageInputDigest",
+      "agentUserImageInputDigest",
       "proxyImageInputDigest",
       "composeTemplateDigest",
       "hostHelperDigest",

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { agentDescriptorRuntimeInputs } from "./agents.ts";
+import { agentUser, DEFAULT_AGENT_USER, type AgentUser } from "./agent-user.ts";
 import type { AgentBuildConfig, RunfreeConfig } from "./config.ts";
 import {
   RUNFREE_RUNTIME_COMPONENTS,
@@ -371,7 +372,7 @@ export function selectedProjectAgentImageInput(
   } = {},
 ): Extract<SelectedAgentImageInput, { kind: "project" }> {
   const embeddedAgentImageInputDigest = inputs.embeddedAgentImageInputDigest
-    ?? RUNFREE_RUNTIME_COMPONENTS.agentImageInputDigest;
+    ?? agentImageInputDigest();
   const tokens = dockerfileIdentifierTokens(dockerfile);
   const referencedLegacyInjectedArguments: LegacyInjectedBuildArgument[] = [];
   if (tokens.has("RUNFREE_RUNTIME_DIGEST")) {
@@ -411,7 +412,7 @@ export function selectedAgentImageInput(
   } = {},
 ): SelectedAgentImageInput {
   const embeddedAgentImageInputDigest = inputs.embeddedAgentImageInputDigest
-    ?? RUNFREE_RUNTIME_COMPONENTS.agentImageInputDigest;
+    ?? agentImageInputDigest();
   const build = agentBuildConfig(config);
   if (!build) return { digest: embeddedAgentImageInputDigest, kind: "embedded" };
 
@@ -448,11 +449,23 @@ export function effectiveRuntimeDigest(projectRoot: string, config: RunfreeConfi
   return `${RUNFREE_IMAGE_DIGEST_PREFIX}${sha256(JSON.stringify(payload))}`;
 }
 
-export function agentBaseImageTag(inputDigest: string = RUNFREE_RUNTIME_COMPONENTS.agentImageInputDigest): string {
+/**
+ * The Runfree agent image's identity. For the default user it is the standard
+ * image. Any other user gets a small layer on top of it
+ * (`agent-user/Dockerfile`), and its own tags, so two host users on one daemon
+ * never replace each other's image.
+ */
+export function agentImageInputDigest(user: AgentUser = agentUser()): string {
+  const { schemaVersion, agentImageInputDigest: standard, agentUserImageInputDigest: layer } = RUNFREE_RUNTIME_COMPONENTS;
+  if (user === DEFAULT_AGENT_USER) return standard;
+  return sha256Label(stableJson({ schemaVersion, standard, layer, user }));
+}
+
+export function agentBaseImageTag(inputDigest: string = agentImageInputDigest()): string {
   return `runfree/agent-base:${digestTag(inputDigest)}`;
 }
 
-export function agentRuntimeImageTag(inputDigest: string = RUNFREE_RUNTIME_COMPONENTS.agentImageInputDigest): string {
+export function agentRuntimeImageTag(inputDigest: string = agentImageInputDigest()): string {
   return `runfree/agent-runtime:${digestTag(inputDigest)}`;
 }
 

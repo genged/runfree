@@ -1,3 +1,4 @@
+import { agentUser } from "../agent-user.ts";
 import { REBIND_ATTEMPT_LABEL, REBIND_TRANSACTION_LABEL } from "./container-inventory.ts";
 
 import { resolveRuntimeNetwork } from "../network.ts";
@@ -733,7 +734,7 @@ function validateTopology(
         purpose: "deny-probe",
         projectId,
         image: options.helperImage ?? input.activeRuntime.agentImage,
-        user: "1000:1000",
+        user: agentUser(),
         networkId: network.Id as string,
         ip: helperIp,
         command: ["bash", "-c", denyProbeBatchScript(probeSpecs)],

@@ -72,6 +72,7 @@ describe("runtime bundle build", () => {
     expect(paths.some((entry) => entry.includes("node_modules"))).toBe(false);
     expect(paths).toContain("agent/compose.yaml");
     expect(paths).toContain("agent/Dockerfile");
+    expect(paths).toContain("agent-user/Dockerfile");
     expect(paths).toContain("agent/claude-runfree.sh");
     expect(paths).toContain("agent/codex-runfree.sh");
     expect(paths).toContain("agent/session-entry.sh");

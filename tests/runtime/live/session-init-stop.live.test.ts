@@ -36,6 +36,7 @@ import path from "node:path";
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 
+import { agentUser } from "../../../packages/cli/src/agent-user.ts";
 import { parseSessionContainerTopHandoff } from "../../../packages/cli/src/runtime/session-container-docker.ts";
 import { SESSION_ENTRY_PATH } from "../../../packages/cli/src/runtime/session-launch.ts";
 import { stageLongLivedAgentBinary } from "./agent-stub.ts";
@@ -129,7 +130,7 @@ function configureInitProject(fixture: LiveFixture): void {
  */
 function initChildArgv(containerId: string): readonly string[] {
   const listed = docker([
-    "exec", "--user", "1000:1000", containerId, "sh", "-c",
+    "exec", "--user", agentUser(), containerId, "sh", "-c",
     'for d in /proc/[0-9]*; do [ "$(awk \'/^PPid:/ { print $2 }\' "$d/status" 2>/dev/null)" = 1 ] && echo "${d#/proc/}"; done; true',
   ]);
   const pids = listed.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
@@ -137,7 +138,7 @@ function initChildArgv(containerId: string): readonly string[] {
     throw new Error(`expected exactly one child of the session init: ${describeOutput(listed.output)}`);
   }
   const cmdline = dockerOrThrow("read the init child's argv", [
-    "exec", "--user", "1000:1000", containerId, "cat", `/proc/${pids[0]}/cmdline`,
+    "exec", "--user", agentUser(), containerId, "cat", `/proc/${pids[0]}/cmdline`,
   ]);
   return cmdline.split("\0").filter(Boolean);
 }

@@ -5,6 +5,7 @@ import { SESSION_FILE_SCHEMA_VERSION } from "@runfree/runtime-contracts/session-
 
 import {
   agentBaseImageTag,
+  agentImageInputDigest,
   agentBuildConfig,
   agentRuntimeImageTag,
   effectiveRuntimeDigest,
@@ -246,7 +247,7 @@ export function createRuntimePlan(
     gitLayout,
     sourceRuntimeRoot,
   });
-  const selectedAgentImageInputDigest = agentImage?.inputDigest ?? RUNFREE_RUNTIME_COMPONENTS.agentImageInputDigest;
+  const selectedAgentImageInputDigest = agentImage?.inputDigest ?? agentImageInputDigest();
   const topologyInterpolationValues: Record<string, string | undefined> = {
     ...preliminaryComposeEnv,
     RUNFREE_AGENT_IMAGE_INPUT_DIGEST: selectedAgentImageInputDigest,
@@ -273,7 +274,7 @@ export function createRuntimePlan(
     },
   });
   const components = createRuntimeComponentState({
-    embeddedAgentImageInputDigest: RUNFREE_RUNTIME_COMPONENTS.agentImageInputDigest,
+    embeddedAgentImageInputDigest: agentImageInputDigest(),
     selectedAgentImageInputDigest,
     selectedAgentImageKind: agentImage ? "project" : "embedded",
     proxyImageInputDigest: RUNFREE_RUNTIME_COMPONENTS.proxyImageInputDigest,

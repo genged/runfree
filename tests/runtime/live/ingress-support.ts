@@ -20,7 +20,8 @@ import net from "node:net";
 import path from "node:path";
 
 import { CONTAINER_ROLE_LABEL, INGRESS_PURPOSE_LABEL } from "../../../packages/cli/src/runtime/container-inventory.ts";
-import { AGENT_UID_GID, PROJECT_ID_LABEL } from "../../../packages/cli/src/runtime/constants.ts";
+import { agentUser } from "../../../packages/cli/src/agent-user.ts";
+import { PROJECT_ID_LABEL } from "../../../packages/cli/src/runtime/constants.ts";
 import {
   listSessionContainerRecordsV2,
   peekSessionContainerRecordsV2,
@@ -549,7 +550,7 @@ const PROCESS_ARGV_SOURCE = [
 ].join("\n");
 
 function sessionNode(containerId: string, source: string, args: readonly string[]): string {
-  return dockerOrThrow("in-session node program", ["exec", "--user", AGENT_UID_GID, containerId, "node", "-e", source, ...args]);
+  return dockerOrThrow("in-session node program", ["exec", "--user", agentUser(), containerId, "node", "-e", source, ...args]);
 }
 
 export type TcpProbeResult = Readonly<{ connected: boolean; data: string; error: string | null }>;
@@ -571,7 +572,7 @@ export function sessionProcessArgv(containerId: string, needle: string): readonl
 
 /** Reads a file inside the session, or undefined when it does not exist. */
 export function sessionFile(containerId: string, file: string): string | undefined {
-  const result = docker(["exec", "--user", AGENT_UID_GID, containerId, "sh", "-c", 'test -e "$1" || exit 3; cat "$1"', "sh", file]);
+  const result = docker(["exec", "--user", agentUser(), containerId, "sh", "-c", 'test -e "$1" || exit 3; cat "$1"', "sh", file]);
   if (result.status === 3) return undefined;
   if (result.status !== 0) throw new Error(`could not read ${file} in the session: ${describeOutput(result.output)}`);
   return result.stdout;
@@ -588,7 +589,7 @@ export async function startSessionListener(containerId: string, host: string, po
   const marker = `runfree-livetest-${tag}-${Math.random().toString(36).slice(2, 10)}`;
   const log = `/tmp/runfree-livetest-${tag}-${port}.log`;
   dockerOrThrow(`start the ${tag} listener`, [
-    "exec", "-d", "--user", AGENT_UID_GID, containerId, "node", "-e", LISTENER_SOURCE, host, port, marker, log,
+    "exec", "-d", "--user", agentUser(), containerId, "node", "-e", LISTENER_SOURCE, host, port, marker, log,
   ]);
   const probeHost = host === "0.0.0.0" ? "127.0.0.1" : host;
   const deadline = Date.now() + LISTENER_READY_TIMEOUT_MS;
@@ -920,7 +921,7 @@ export function startObservation(session: ContainerInspect): StartObservation | 
     const file = `${CALLBACK_AT_START_CONTAINER_DIR}/${name}`;
     const content = sessionFile(session.Id, file);
     if (content === undefined) continue;
-    const mtime = dockerOrThrow("start observation mtime", ["exec", "--user", AGENT_UID_GID, session.Id, "date", "-r", file, "+%s%N"]);
+    const mtime = dockerOrThrow("start observation mtime", ["exec", "--user", agentUser(), session.Id, "date", "-r", file, "+%s%N"]);
     if (!/^\d+$/u.test(mtime)) throw new Error(`could not read the mtime of ${file}: ${mtime}`);
     return Object.freeze({ content: content.trim(), mtimeNs: BigInt(mtime) });
   }

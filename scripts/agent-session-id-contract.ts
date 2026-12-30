@@ -18,6 +18,7 @@
 // no Docker CLI is a hard failure (`spawnDocker`'s ENOENT message), never a
 // silent skip.
 
+import { agentUser } from "../packages/cli/src/agent-user.ts";
 import childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
 
@@ -111,7 +112,7 @@ export function assertAgentSessionIdContract(run: ContractRunner): void {
 
 const CONTAINER_FLAGS = [
   "run", "--rm", "--network", "none", "--cap-drop", "ALL",
-  "--security-opt", "no-new-privileges", "--user", "1000:1000", "--entrypoint", "sh",
+  "--security-opt", "no-new-privileges", "--user", agentUser(), "--entrypoint", "sh",
 ] as const;
 
 // Only these name the Docker connection itself; nothing else from the host

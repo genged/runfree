@@ -1340,6 +1340,20 @@ these mounts and to the per-project agent state, owned by the agent user. A
 tool can still write next to a mount, for example when pnpm installs a pinned
 pnpm version, instead of hitting a directory that Docker created as root.
 
+```text
+ host user                     agent user        agent image
+ macOS, or Linux uid 1000      1000:1000         the default one
+ Linux, any other uid          your uid:gid      a small layer on the default one
+ Linux root                    refused before any Docker call
+```
+
+Docker Engine on Linux does not translate ids. The project is the same files
+on the same disk, so the agent needs your uid to use them. The layer only moves
+the `agent` user to your ids. It is built without network access, on top of
+the finished default image and below the project's own Dockerfile. The ids are
+part of the image identity, so two users on one Docker daemon never replace
+each other's image.
+
 ## Project Image Customization
 
 `runfree image init` creates `.runfree/image/Dockerfile`. Project Dockerfiles extend `RUNFREE_BASE_IMAGE`; full image overrides are not supported. Wide build contexts require explicit host-state approval with `runfree image approve-context`.

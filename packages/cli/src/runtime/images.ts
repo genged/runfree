@@ -32,6 +32,7 @@ import {
 } from "./component-state-v2.ts";
 import {
   agentBaseImageTag,
+  agentImageInputDigest,
   agentBuildConfig,
   agentRuntimeImageTag,
   classifyAgentBuildContext,
@@ -55,6 +56,7 @@ import {
 } from "../control/image-approval.ts";
 import { RUNFREE_RUNTIME_COMPONENTS, RUNFREE_VERSION } from "../embedded-assets.generated.ts";
 import { CliError, die } from "../errors.ts";
+import { agentUser, DEFAULT_AGENT_USER, type AgentUser } from "../agent-user.ts";
 import { runtimeInputBuildArgFlags } from "../runtime-inputs.ts";
 import { flushWarnings, runfreeLog, warn } from "../warnings.ts";
 import {
@@ -187,13 +189,19 @@ function projectImageBuildLabels(context: RuntimeContext, inputDigest: string): 
   });
 }
 
+/**
+ * The Runfree agent image for `user`: the standard image, or for a user other
+ * than the default a small layer on top of it. The standard image is looked at
+ * only when that layer has to be built.
+ */
 function buildRuntimeAgentImage(
   runtimeRoot: string,
-  inputDigest: string,
   docker: RuntimeDocker,
   force: boolean,
   options?: RuntimeImageOptions,
+  user: AgentUser = agentUser(),
 ): number {
+  const inputDigest = agentImageInputDigest(user);
   const runtimeImage = agentRuntimeImageTag(inputDigest);
   const baseImage = agentBaseImageTag(inputDigest);
   const expected = {
@@ -216,6 +224,30 @@ function buildRuntimeAgentImage(
       return status;
     }
   }
+  let source: string[];
+  if (user === DEFAULT_AGENT_USER) {
+    source = [
+      ...runtimeInputBuildArgFlags(runtimeRoot, "agent-image"),
+      "--file",
+      path.join(runtimeRoot, "agent", "Dockerfile"),
+      path.join(runtimeRoot, "agent"),
+    ];
+  } else {
+    const standardStatus = buildRuntimeAgentImage(runtimeRoot, docker, force, options, DEFAULT_AGENT_USER);
+    if (standardStatus !== 0) return standardStatus;
+    const [uid, gid] = user.split(":");
+    source = [
+      "--build-arg",
+      `RUNFREE_AGENT_IMAGE=${agentRuntimeImageTag(agentImageInputDigest(DEFAULT_AGENT_USER))}`,
+      "--build-arg",
+      `UID=${uid}`,
+      "--build-arg",
+      `GID=${gid}`,
+      "--file",
+      path.join(runtimeRoot, "agent-user", "Dockerfile"),
+      path.join(runtimeRoot, "agent-user"),
+    ];
+  }
   verboseRuntimeImage(options, `building runtime agent image: ${runtimeImage}`);
   const status = docker.buildImage([
     "--tag",
@@ -223,10 +255,7 @@ function buildRuntimeAgentImage(
     "--tag",
     baseImage,
     ...runtimeImageBuildLabels(inputDigest),
-    ...runtimeInputBuildArgFlags(runtimeRoot, "agent-image"),
-    "--file",
-    path.join(runtimeRoot, "agent", "Dockerfile"),
-    path.join(runtimeRoot, "agent"),
+    ...source,
   ]);
   if (status !== 0) warn("Docker build failed for the Runfree runtime agent image");
   return status;
@@ -1040,10 +1069,10 @@ function buildPreparedProjectAgentImage(
   const build = agentImage.build;
   const baseImage = agentImage.baseImage;
   const projectImage = agentImage.projectImage;
-  const embeddedAgentInputDigest = RUNFREE_RUNTIME_COMPONENTS.agentImageInputDigest;
+  const embeddedAgentInputDigest = agentImageInputDigest();
   const { projectNeedsBuild, buildPaths } = prepared;
   if (projectNeedsBuild) {
-    const runtimeStatus = buildRuntimeAgentImage(sourceRuntimeRoot, embeddedAgentInputDigest, docker, false, options);
+    const runtimeStatus = buildRuntimeAgentImage(sourceRuntimeRoot, docker, false, options);
     if (runtimeStatus !== 0) {
       throw new RuntimeImageBuildStatus(`runtime base image build failed with status ${runtimeStatus}`, runtimeStatus);
     }
@@ -1104,13 +1133,13 @@ export function ensureRuntimeMaterialized(
 ): ActiveRuntimePlan {
   const context = runtimeContextFromPlan(plan);
   const sourceRuntimeRoot = plan.baseRuntimeRoot;
-  const embeddedAgentInputDigest = RUNFREE_RUNTIME_COMPONENTS.agentImageInputDigest;
+  const embeddedAgentInputDigest = agentImageInputDigest();
   const proxyInputDigest = RUNFREE_RUNTIME_COMPONENTS.proxyImageInputDigest;
   const defaultAgentImage = agentRuntimeImageTag(embeddedAgentInputDigest);
   const proxyImage = proxyRuntimeImageTag(proxyInputDigest);
 
   if (!plan.agentImage) {
-    const runtimeStatus = buildRuntimeAgentImage(sourceRuntimeRoot, embeddedAgentInputDigest, options.docker, false, options);
+    const runtimeStatus = buildRuntimeAgentImage(sourceRuntimeRoot, options.docker, false, options);
     if (runtimeStatus !== 0) {
       throw new RuntimeImageBuildStatus(`runtime agent image build failed with status ${runtimeStatus}`, runtimeStatus);
     }
@@ -1189,14 +1218,14 @@ export function ensureVmSessionAgentImage(
   const context = runtimeContextFromPlan(plan);
   const docker = options.docker ?? createRuntimeDocker(context, options.io);
   const sourceRuntimeRoot = plan.baseRuntimeRoot;
-  const embeddedAgentInputDigest = RUNFREE_RUNTIME_COMPONENTS.agentImageInputDigest;
+  const embeddedAgentInputDigest = agentImageInputDigest();
   let ref: string;
   let expected: Parameters<typeof inspectReusableManagedImage>[2];
   let kind: VmSessionAgentImage["kind"];
   let inputDigest: string;
   if (!plan.agentImage) {
     ref = agentRuntimeImageTag(embeddedAgentInputDigest);
-    const status = buildRuntimeAgentImage(sourceRuntimeRoot, embeddedAgentInputDigest, docker, options.force, options);
+    const status = buildRuntimeAgentImage(sourceRuntimeRoot, docker, options.force, options);
     if (status !== 0) throw new RuntimeImageBuildStatus(`runtime agent image build failed with status ${status}`, status);
     expected = { inputDigest: embeddedAgentInputDigest, roles: [AGENT_RUNTIME_IMAGE_ROLE] };
     kind = "embedded";
