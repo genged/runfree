@@ -261,7 +261,8 @@ the token to an allowed request.
 - Real tokens never go into the agent environment or project files.
 - The proxy CA private key is mounted only into the proxy.
 - A value revoked at its source is dropped at the next read. A short outage,
-  such as a locked vault, keeps the last good value.
+  such as a locked vault, keeps the last good value. A value read from
+  1Password is not read again until its cache time ends (24 hours by default).
 - A headless run reads only sources that cannot ask a person: environment
   variables and 1Password connection sources. Any other source refuses the
   run before its provider starts.
@@ -273,6 +274,8 @@ You decide:
 - Which source each credential comes from. The source config is host-owned.
 - Which vaults a connection's service account can read. A run can read
   every item in them.
+- How long a value read from 1Password is used before the next read. The
+  setting is host-owned.
 - How broad each token is. Runfree checks host, method, and path, not the
   token's scope.
 
@@ -280,8 +283,14 @@ Limits:
 
 - A token can do anything its scope allows on the hosts where the proxy adds
   it.
+- An item changed or removed in 1Password is not noticed until its cache time
+  ends. If 1Password then does not answer, the old value stays for up to 24
+  more hours. Run `runfree credential sync` to
+  read it at once, or revoke the token at its provider.
+- The private key of a `jwt` source stays in the watcher's memory until the
+  watcher stops, whatever the cache time.
 - A Google service-account key removed from 1Password can stay in use for
-  up to 4 hours plus one JWT lifetime. Delete the key in Google Cloud IAM to
+  up to the cache time plus one JWT lifetime. Delete the key in Google Cloud IAM to
   stop it at once.
 - A 1Password connection's Keychain item trusts `/usr/bin/security`, so
   reads never ask. Any process that runs as your macOS user can therefore

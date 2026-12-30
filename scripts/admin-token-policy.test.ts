@@ -877,7 +877,7 @@ exit 0
       },
     });
     writeTokenConfig({
-      github: { source: "1password", ref: "op://Personal/GitHub/token" },
+      github: { source: "1password", ref: "op://Personal/GitHub/token", cacheForSeconds: 0 },
       npm: { source: "env", env: "NPM_TOKEN", refreshEverySeconds: 1 },
     });
     const fakeDocker = installTokenSyncDockerFake();
@@ -940,8 +940,8 @@ exit 0
     writeFixtureRepo(exampleTokenPolicy(["alpha", "bravo", "charlie"]));
     writeTokenConfig({
       alpha: { source: "env", env: "ALPHA_TOKEN", refreshEverySeconds: 1 },
-      bravo: { source: "1password", ref: "op://Personal/bravo/token" },
-      charlie: { source: "1password", ref: "op://Personal/charlie/token" },
+      bravo: { source: "1password", ref: "op://Personal/bravo/token", cacheForSeconds: 0 },
+      charlie: { source: "1password", ref: "op://Personal/charlie/token", cacheForSeconds: 0 },
       delta: { source: "env", env: "DELTA_TOKEN" },
     });
     let atSwap: { receipts: string; status: string } | undefined;
@@ -1028,8 +1028,8 @@ exit 0
     // three keeps the watch running (an all-manual set stops after one
     // iteration); one and two are manual, so iteration 2 skips them.
     writeTokenConfig({
-      one: { source: "1password", ref: "op://Personal/one/token" },
-      two: { source: "1password", ref: "op://Personal/two/token" },
+      one: { source: "1password", ref: "op://Personal/one/token", cacheForSeconds: 0 },
+      two: { source: "1password", ref: "op://Personal/two/token", cacheForSeconds: 0 },
       three: { source: "env", env: "THREE_TOKEN", refreshEverySeconds: 1 },
     });
     const fakeDocker = installTokenSyncDockerFake();
@@ -1079,7 +1079,7 @@ exit 0
       },
     });
     writeTokenConfig({
-      github: { source: "1password", ref: "op://Personal/GitHub/token", refreshEverySeconds: 3 },
+      github: { source: "1password", ref: "op://Personal/GitHub/token", cacheForSeconds: 0, refreshEverySeconds: 3 },
       npm: { source: "env", env: "NPM_TOKEN", refreshEverySeconds: 2 },
     });
     const fakeDocker = installTokenSyncDockerFake();
@@ -2620,6 +2620,8 @@ exit 0
 describe("convergent proxy token store", () => {
   const syncInput = { verbose: false, watch: false, quiet: false, delayFirstSync: false, cacheSourceSecrets: true } as const;
 
+  // Cache time 0: these tests prove when and how a source is read again. The
+  // cache time itself is proved in scripts/onepassword-read-cache.test.ts.
   function writeGithubOnePasswordFixture(): void {
     writeFixtureRepo({
       hosts: ["api.github.com"],
@@ -2632,7 +2634,7 @@ describe("convergent proxy token store", () => {
         },
       },
     });
-    writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/token" } });
+    writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/token", cacheForSeconds: 0 } });
   }
 
   function receiptsFilePath(): string {
@@ -2847,7 +2849,7 @@ describe("convergent proxy token store", () => {
       const opLogPath = path.join(tmpBase, `warm-fp-op-${Math.random().toString(16).slice(2)}.jsonl`);
       installFakeOp(hostOpBin, { logPath: opLogPath, output: "ghp_secret\n" });
       await populate(fakeDocker, hostOpBin);
-      writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/rotated" } });
+      writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/rotated", cacheForSeconds: 0 } });
       const writesBefore = tokenWrites(fakeDocker.dockerLog);
 
       const warm = await runAdmin(async () => {
@@ -2899,7 +2901,7 @@ describe("convergent proxy token store", () => {
         // The source config changes between preparation and the lock. The new
         // fingerprint makes the token due, and the due check runs before the
         // prepared-binding check, so the deferral names the unread source.
-        writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/rotated" } });
+        writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/rotated", cacheForSeconds: 0 } });
         await credentialSyncIntent(warmSync);
       }, opEnv(fakeDocker, hostOpBin));
 
@@ -2928,7 +2930,7 @@ describe("convergent proxy token store", () => {
         prepareRuntimeTokenSources({ mode: "convergence" });
         readsBeforeSync = readJsonLines(opLogPath).length;
         // The resolved entry no longer names the current source.
-        writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/rotated" } });
+        writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/rotated", cacheForSeconds: 0 } });
         await credentialSyncIntent(warmSync);
       }, opEnv(fakeDocker, hostOpBin));
 
@@ -3092,7 +3094,7 @@ describe("convergent proxy token store", () => {
     // token-store lock, and says once when a pass works again.
     async function refusedWatchFixture(options: { due: boolean }) {
       writeGithubOnePasswordFixture();
-      writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/token", refreshEverySeconds: 600 } });
+      writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/token", cacheForSeconds: 0, refreshEverySeconds: 600 } });
       // One answer per watcher pass: `true` omits the validation marker,
       // "stale" serves an outdated one, `false` serves the valid one. A pass
       // proves the proxy exactly twice with both consumer statuses: once for
@@ -3213,7 +3215,7 @@ describe("convergent proxy token store", () => {
 
     test("a refusal cause never carries an unreadable host credential config", async () => {
       writeGithubOnePasswordFixture();
-      writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/token", refreshEverySeconds: 600 } });
+      writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/token", cacheForSeconds: 0, refreshEverySeconds: 600 } });
       let armed = false;
       const fakeDocker = installTokenSyncDockerFake({ markerRefused: () => armed });
       const hostOpBin = makeHostOpBin();
@@ -3678,7 +3680,7 @@ describe("convergent proxy token store", () => {
             credentials: [{ host: `${name}.example.com`, header: "Authorization", scheme: "bearer" }],
           }])),
         });
-        writeTokenConfig(Object.fromEntries(names.map((name) => [name, { source: "1password", ref: `op://Private/${name}/token` }])));
+        writeTokenConfig(Object.fromEntries(names.map((name) => [name, { source: "1password", ref: `op://Private/${name}/token`, cacheForSeconds: 0 }])));
         selectEffectiveControlsFromProjectPolicy();
         const fakeDocker = installTokenSyncDockerFake();
         const hostOpBin = makeHostOpBin();
@@ -3714,7 +3716,7 @@ describe("convergent proxy token store", () => {
         }],
         ["a source changed while waiting for the lock", "prepared credential source changed", (_hostOpBin: string) => {
           prepareRuntimeTokenSources();
-          writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/rotated" } });
+          writeTokenConfig({ github: { source: "1password", ref: "op://Private/GitHub/rotated", cacheForSeconds: 0 } });
         }],
       ] as const)("expired or incomplete prepared set defers before effects: %s", async (_label, reason, arrange) => {
         const { fakeDocker, hostOpBin, opLogPath, ackEnv } = await coldLaunch();
@@ -3959,8 +3961,8 @@ describe("convergent proxy token store", () => {
           },
         });
         writeTokenConfig({
-          github: { source: "1password", ref: "op://Private/GitHub/token" },
-          other: { source: "1password", ref: "op://Private/Other/token" },
+          github: { source: "1password", ref: "op://Private/GitHub/token", cacheForSeconds: 0 },
+          other: { source: "1password", ref: "op://Private/Other/token", cacheForSeconds: 0 },
         });
         selectEffectiveControlsFromProjectPolicy();
         const realNow = Date.now;
@@ -4012,8 +4014,8 @@ describe("convergent proxy token store", () => {
           },
         });
         writeTokenConfig({
-          github: { source: "1password", ref: "op://Private/GitHub/token" },
-          other: { source: "1password", ref: "op://Private/Other/token" },
+          github: { source: "1password", ref: "op://Private/GitHub/token", cacheForSeconds: 0 },
+          other: { source: "1password", ref: "op://Private/Other/token", cacheForSeconds: 0 },
         });
         selectEffectiveControlsFromProjectPolicy();
         const fakeDocker = installTokenSyncDockerFake();
@@ -5485,7 +5487,7 @@ describe("google-service-account sources", () => {
     fs.writeFileSync(sourceRegistryPath(), `${JSON.stringify({ gsc: entry }, null, 2)}\n`, { mode: 0o600 });
   }
 
-  function writeGscFixture(options: { entry?: Record<string, unknown>; refreshEverySeconds?: number } = {}): void {
+  function writeGscFixture(options: { entry?: Record<string, unknown>; refreshEverySeconds?: number; cacheForSeconds?: number } = {}): void {
     writeFixtureRepo({
       hosts: ["searchconsole.googleapis.com"],
       tokens: {
@@ -5500,6 +5502,7 @@ describe("google-service-account sources", () => {
         source: "named",
         name: "gsc",
         ...(options.refreshEverySeconds ? { refreshEverySeconds: options.refreshEverySeconds } : {}),
+        ...(options.cacheForSeconds === undefined ? {} : { cacheForSeconds: options.cacheForSeconds }),
       },
     });
     writeGscRegistry(options.entry);
@@ -5805,8 +5808,8 @@ describe("google-service-account sources", () => {
       expect(verifyRs256Jwt(jwts[1], keyA).payload.scope).toBe(GSC_RW);
     });
 
-    test("an entry older than 4 h is a cache miss, and a re-read with the same key id resets its age", async () => {
-      writeGscFixture();
+    test("an entry older than the binding's cache time is a cache miss, and a re-read with the same key id resets its age", async () => {
+      writeGscFixture({ cacheForSeconds: 4 * 60 * 60 });
       const fakeDocker = installTokenSyncDockerFake();
       const op = installGscOp(() => gscKeyJson());
       // t0, +54m, +108m, +162m, +216m read once; +270m is past 4 h; +324m and
@@ -5820,8 +5823,34 @@ describe("google-service-account sources", () => {
       expect(iats.map((iat) => (iat - iats[0]) / 60)).toEqual([0, 54, 108, 162, 216, 270, 324, 378]);
     });
 
+    test("the default cache time keeps the key past the old 4 h bound; 0 reads it at every signing", async () => {
+      for (const [binding, reads] of [[{}, 1], [{ cacheForSeconds: 0 }, 8]] as const) {
+        if (reads === 1) writeGscFixture(binding);
+        else writeTokenConfig({ [GSC_TOKEN]: { source: "named", name: "gsc", ...binding } });
+        const fakeDocker = installTokenSyncDockerFake();
+        const op = installGscOp(() => gscKeyJson());
+        const result = await runAdmin(() => credentialSyncIntent(watchInput), gscWatchEnv(fakeDocker, op.bin, 8));
+        expect(result.status, result.stderr).toBe(0);
+        expect(op.reads()).toBe(reads);
+      }
+    });
+
+    test("a signed token's receipt gives its key no cache time: a launch past 15 minutes reads the key", async () => {
+      writeGscFixture({ cacheForSeconds: 86_400 });
+      const fakeDocker = installTokenSyncDockerFake();
+      const op = installGscOp(() => gscKeyJson());
+      const env = gscEnv(fakeDocker, op.bin);
+      selectEffectiveControlsFromProjectPolicy();
+      expect((await runAdmin(() => credentialSyncIntent(syncInput), env)).status).toBe(0);
+      const file = JSON.parse(fs.readFileSync(tokenReceiptsFilePath(), "utf8")) as { receipts: Array<Record<string, unknown>> };
+      fs.writeFileSync(tokenReceiptsFilePath(), JSON.stringify({ schemaVersion: 1, receipts: [{ ...file.receipts[0], resolvedAt: Date.now() - 16 * 60 * 1000 }] }));
+      const warm = await runAdmin(() => prepareRuntimeTokenSources({ mode: "convergence" }), env);
+      expect(warm.status, warm.stderr).toBe(0);
+      expect(op.reads()).toBe(2);
+    });
+
     test("a re-read with a new private_key_id replaces the cached key", async () => {
-      writeGscFixture();
+      writeGscFixture({ cacheForSeconds: 4 * 60 * 60 });
       const fakeDocker = installTokenSyncDockerFake();
       const op = installGscOp((call) => call === 1 ? gscKeyJson() : gscKeyJson({}, keyB, GSC_KEY_ID_B));
       const result = await runAdmin(() => credentialSyncIntent(watchInput), gscWatchEnv(fakeDocker, op.bin, 6));
@@ -7275,7 +7304,7 @@ describe("1password connection sources", () => {
       let held: ReturnType<typeof credentialReadPlan> | undefined;
       const result = await runAdmin(async () => {
         googleServiceAccountKeyFromJson(gsa, keyJson, { sourceName: "gsc-sa", sourceSecretCache: cache });
-        const options = { sourceRegistry: registry, sourceSecretCache: cache };
+        const options = { sourceRegistry: registry, sourceSecretCache: cache, signingKeyCacheMs: 60_000 };
         free = credentialReadPlan("gsc", { source: "named", name: "gsc-sa" }, options);
         held = await underRule(async () => credentialReadPlan("gsc", { source: "named", name: "gsc-sa" }, options));
       }, connectionEnv(fake));

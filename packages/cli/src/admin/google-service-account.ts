@@ -19,7 +19,6 @@ export const GOOGLE_SA_SCOPE_ALLOWLIST: readonly string[] = Object.freeze([
 export const GOOGLE_SA_TTL_MIN_SECONDS = 300;
 export const GOOGLE_SA_TTL_MAX_SECONDS = 3600;
 export const GOOGLE_SA_TTL_DEFAULT_SECONDS = 3300;
-export const GOOGLE_SA_KEY_CACHE_MAX_AGE_MS = 4 * 60 * 60 * 1000;
 export const GOOGLE_SA_CLIENT_EMAIL_RE = /^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/;
 export const GOOGLE_SA_KEY_ID_RE = /^[0-9a-f]{40}$/;
 const GOOGLE_SA_MIN_MODULUS_BITS = 2048;

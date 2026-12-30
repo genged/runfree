@@ -33,6 +33,7 @@ export {
   type SourceNameInput,
   type TokenSourceSelection,
   convergeProxyPolicy,
+  parseCacheFor,
   parseServiceRecords,
   reloadProxy,
   runAdminAction,
@@ -44,8 +45,10 @@ export {
   domainList,
 } from "./domain-policy.ts";
 export {
+  assertCacheForApplies,
   bindDesiredCredentialSource,
   credentialClearSourceIntent,
+  credentialDefaultsIntent,
   credentialSetSourceIntent,
   credentialSourceSelectionFromArgs,
   credentialStatus,

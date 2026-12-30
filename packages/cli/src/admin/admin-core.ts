@@ -68,7 +68,6 @@ import { flushWarnings, runfreeError, runfreeLog, warn } from "../warnings.ts";
 import {
   assertGoogleServiceAccountTtl,
   GOOGLE_SA_CLIENT_EMAIL_RE,
-  GOOGLE_SA_KEY_CACHE_MAX_AGE_MS,
   GOOGLE_SA_TTL_MAX_SECONDS,
   GOOGLE_SA_TTL_MIN_SECONDS,
   type GoogleServiceAccountKey,
@@ -78,6 +77,14 @@ import {
   parseGoogleServiceAccountKeyJson,
   signGoogleServiceAccountJwt,
 } from "./google-service-account.ts";
+import {
+  CACHE_FOR_RANGE,
+  type CacheTime,
+  effectiveCacheTime,
+  isCacheForSeconds,
+  isWithinAge,
+  parseCredentialDefaults,
+} from "./credential-cache.ts";
 import {
   mcpApprovalPath,
   mcpInventory,
@@ -233,6 +240,8 @@ export type TokenSource =
 
 type TokenRefreshConfig = {
   refreshEverySeconds?: number;
+  /** How long a value read from 1Password is used before the next read; absent means the host default. */
+  cacheForSeconds?: number;
   runfreeUserServiceOwner?: string;
 };
 
@@ -336,6 +345,8 @@ type TokenResolutionOptions = {
   quiet?: boolean;
   sourceRegistry?: SourceRegistry;
   sourceSecretCache?: SourceSecretCache;
+  /** Bound on a cached Google key's age (the binding's cache time); absent means no cached key is used. */
+  signingKeyCacheMs?: number;
   verbose?: boolean;
 };
 
@@ -443,7 +454,8 @@ export class CredentialSyncNotConvergedError extends AdminExit {
 
 /**
  * How long a receipt-gated warm launch may keep a value it did not re-read
- * from its source (sub-second launch plan Task 5, review H4). The watcher's
+ * from its source (sub-second launch plan Task 5, review H4). A plain
+ * 1Password value uses its cache time instead (`sourceReadAges`). The watcher's
  * first source-truth pass normally re-reads within seconds of the launch; this
  * bound keeps a lost watcher from stretching that to the proxy's lifetime.
  */
@@ -505,6 +517,40 @@ function tokenConfigPath(): string {
 
 export function sourceConfigPath(): string {
   return currentAdminState().sourceConfigPath;
+}
+
+function credentialDefaultsPath(): string {
+  return currentAdminState().credentialDefaultsPath;
+}
+
+/** The host-wide cache time, or undefined when no defaults file exists. An invalid file refuses. */
+export function loadHostCacheDefault(): number | undefined {
+  try {
+    const raw = readJsonFile<unknown>(credentialDefaultsPath(), undefined);
+    return raw === undefined ? undefined : parseCredentialDefaults(raw);
+  } catch (error) {
+    die(`${credentialDefaultsPath()}: ${error instanceof Error ? error.message : String(error)}\nfix: runfree credential defaults --cache-for 24h`);
+  }
+}
+
+/** Never reads the old file, so it also repairs an invalid one. Refuses a symlink, hard link or special file. */
+export function saveHostCacheDefault(seconds: number): void {
+  assertCacheForSeconds(seconds, "--cache-for");
+  const directory = path.dirname(credentialDefaultsPath());
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  safeReplaceProjectFile(directory, credentialDefaultsPath(), `${JSON.stringify({ cacheForSeconds: seconds }, null, 2)}\n`, 0o600);
+}
+
+export function assertCacheForSeconds(seconds: number, label: string): void {
+  if (!isCacheForSeconds(seconds)) die(`${label} must be ${CACHE_FOR_RANGE}`);
+}
+
+/** A `--cache-for` value: a duration of at most 30d, or 0 to turn the cache off. */
+export function parseCacheFor(value: string): number {
+  if (/^0[smhd]?$/.test(value.trim())) return 0;
+  const seconds = parseDurationSeconds(value, "--cache-for");
+  if (!isCacheForSeconds(seconds)) die("--cache-for must be at most 30d (0 turns the cache off)");
+  return seconds;
 }
 
 function agentEnvPath(): string {
@@ -888,6 +934,10 @@ function parseRefreshEverySeconds(owner: string, value: Record<string, unknown>)
       die(`${owner}: refreshEverySeconds must be a positive integer`);
     }
     config.refreshEverySeconds = value.refreshEverySeconds;
+  }
+  if (value.cacheForSeconds !== undefined) {
+    if (!isCacheForSeconds(value.cacheForSeconds)) die(`${owner}: cacheForSeconds must be ${CACHE_FOR_RANGE}`);
+    config.cacheForSeconds = value.cacheForSeconds;
   }
   if (value.runfreeUserServiceOwner !== undefined) {
     if (typeof value.runfreeUserServiceOwner !== "string" || !isUserServiceId(value.runfreeUserServiceOwner)) {
@@ -1735,8 +1785,9 @@ export function jwtSigningKeyFromPem(source: JwtSource, privateKeyPem: string, o
 
 /**
  * §4.4: a cached service-account key for this exact source config, read from
- * 1Password no more than 4 h ago. Past that age the entry is a miss, so the
- * watcher sees a rotated or removed key within 4 h plus one ttl.
+ * 1Password within the binding's cache time. Past that age the entry is a
+ * miss, so the watcher sees a rotated or removed key within the cache time
+ * plus one ttl. A cache time of 0 never uses a cached key.
  */
 function cachedGoogleServiceAccountKey(
   source: GoogleServiceAccountSource,
@@ -1746,7 +1797,7 @@ function cachedGoogleServiceAccountKey(
   if (!cache || !options.sourceName) return undefined;
   const cached = cache.jwtPrivateKeys.get(options.sourceName);
   if (cached?.kind !== "google-service-account" || cached.fingerprint !== googleServiceAccountSourceFingerprint(source)) return undefined;
-  if (tokenSyncWatchNowMs() - cached.readAt > GOOGLE_SA_KEY_CACHE_MAX_AGE_MS) return undefined;
+  if (!isWithinAge(tokenSyncWatchNowMs() - cached.readAt, options.signingKeyCacheMs)) return undefined;
   adminVerbose(options, `using cached service account key for source ${options.sourceName}`);
   return { key: cached.key, keyId: cached.keyId };
 }
@@ -1989,6 +2040,8 @@ function semanticNamedSource(sourceName: string, registry: SourceRegistry | unde
   }
 }
 
+// `cacheForSeconds` is left out on purpose: a new cache time applies to the
+// value already held and must not void its receipt.
 export function tokenSourceFingerprint(source: TokenSource, registry: SourceRegistry | undefined): string {
   const base = {
     refreshEverySeconds: source.refreshEverySeconds,
@@ -2606,6 +2659,8 @@ export function tokenSourcesEqual(left: TokenSource | undefined, right: TokenSou
   if (!left || !right) return left === right;
   if (left.source !== right.source) return false;
   if ((left.refreshEverySeconds ?? 0) !== (right.refreshEverySeconds ?? 0)) return false;
+  // 0 (never cache) differs from absent (the host default).
+  if (left.cacheForSeconds !== right.cacheForSeconds) return false;
   if (left.runfreeUserServiceOwner !== right.runfreeUserServiceOwner) return false;
   if (left.source === "env" && right.source === "env") return left.env === right.env;
   if (left.source === "1password" && right.source === "1password") return left.ref === right.ref && (left.via ?? "") === (right.via ?? "");
@@ -3300,9 +3355,105 @@ export function isTokenResolutionReceipt(value: unknown): value is TokenResoluti
 }
 
 // Keep-last-good is bounded: past this wall-clock age (measured from the
-// receipt's resolvedAt) a transient failure deletes instead of keeping. Fixed
-// by design — deliberately not project-configurable.
+// receipt's resolvedAt, or from the end of a cached value's cache time) a
+// transient failure deletes instead of keeping. Fixed by design —
+// deliberately not project-configurable.
 const TOKEN_STALE_KEEP_BOUND_MS = 24 * 60 * 60 * 1000;
+
+/** The credential's cache time: its own, else the host default, else 24 h. */
+export function tokenCacheTime(source: TokenSource, hostDefault: number | undefined): CacheTime {
+  return effectiveCacheTime(source.cacheForSeconds, hostDefault);
+}
+
+type SourceReadAges = Readonly<{
+  cached: boolean;
+  /** A launch may reuse a held value younger than this. */
+  launchMs: number;
+  /** A held value falls due at this age; absent means never by itself. */
+  dueMs?: number;
+  /** A short source failure keeps a held value up to this age. */
+  keepMs: number;
+}>;
+
+/**
+ * Every age bound on a held value, in one place. Only a plain 1Password value
+ * (a `--from-1password` binding) has a cache time: a signed source's receipt
+ * is stamped at signing, not at an `op` read, so it proves nothing about when
+ * the key was read. A cached value falls due when its cache time ends, with or
+ * without a refresh interval, so a long session notices a removed item too.
+ */
+function sourceReadAges(source: TokenSource, refresh: EffectiveTokenRefresh, hostDefault: number | undefined): SourceReadAges {
+  const refreshMs = refresh.mode === "manual" ? undefined : refresh.seconds * 1000;
+  const cacheMs = source.source === "1password" ? tokenCacheTime(source, hostDefault).seconds * 1000 : 0;
+  if (cacheMs > 0) {
+    return {
+      cached: true,
+      launchMs: cacheMs,
+      dueMs: Math.max(refreshMs ?? 0, cacheMs),
+      keepMs: cacheMs + TOKEN_STALE_KEEP_BOUND_MS,
+    };
+  }
+  return {
+    cached: false,
+    launchMs: Math.min(WARM_TOKEN_SOURCE_READ_MAX_AGE_MS, refreshMs ?? Number.POSITIVE_INFINITY),
+    ...(refreshMs === undefined ? {} : { dueMs: refreshMs }),
+    keepMs: TOKEN_STALE_KEEP_BOUND_MS,
+  };
+}
+
+/** Whether reading this source starts the 1Password app, which can show a prompt. */
+export function readsOnePasswordApp(source: TokenSource, registry: SourceRegistry | undefined): boolean {
+  const verdict = unattendedReadVerdict(source, registry);
+  return verdict.kind === "may-ask" && verdict.reason !== "command";
+}
+
+/**
+ * When a watcher reads a source again after a failed read. A read that can
+ * show a 1Password prompt is never repeated on a timer: while the old value is
+ * kept it is asked for once more, just past the keep bound, so that failure
+ * drops the value; without a kept value it is not asked for again. A launch,
+ * `runfree credential sync`, or a peer session's receipt starts afresh.
+ */
+export function retryReadAt(input: Readonly<{ app: boolean; keptUntil: number | undefined; nowMs: number; retryDelayMs: number }>): number {
+  if (!input.app) return input.nowMs + input.retryDelayMs;
+  return input.keptUntil === undefined ? Number.POSITIVE_INFINITY : input.keptUntil + 1;
+}
+
+/** When a held value's source is next read, or undefined for never by itself. A cached value read "in the future" is due now. */
+export function nextSourceReadAt(input: Readonly<{
+  source: TokenSource;
+  refresh: EffectiveTokenRefresh;
+  hostCacheDefault: number | undefined;
+  resolvedAt: number;
+  nowMs: number;
+}>): number | undefined {
+  const ages = sourceReadAges(input.source, input.refresh, input.hostCacheDefault);
+  if (ages.cached && !(input.nowMs >= input.resolvedAt)) return input.nowMs;
+  return ages.dueMs === undefined ? undefined : input.resolvedAt + ages.dueMs;
+}
+
+/**
+ * Whether a source-truth watcher pass may leave this token alone: a plain
+ * 1Password value whose receipt (already seeded into the ledger, so its
+ * fingerprint and store generation match) is inside its cache time. The
+ * ordinary due decision then still checks that the proxy holds the value.
+ */
+function cachedInLedger(input: Readonly<{
+  tokenName: string;
+  source: TokenSource;
+  sourceRegistry: SourceRegistry | undefined;
+  refresh: EffectiveTokenRefresh;
+  hostCacheDefault: number | undefined;
+  ledger: TokenResolutionLedger;
+  storeGeneration: string | undefined;
+  nowMs: number;
+}>): boolean {
+  const ages = sourceReadAges(input.source, input.refresh, input.hostCacheDefault);
+  if (!ages.cached || !input.storeGeneration) return false;
+  const key = tokenResolutionLedgerKey(input.tokenName, tokenSourceFingerprint(input.source, input.sourceRegistry), input.storeGeneration);
+  const resolvedAt = input.ledger.lastResolvedAt.get(key);
+  return resolvedAt !== undefined && isWithinAge(input.nowMs - resolvedAt, ages.launchMs);
+}
 
 // The keep-last-good decision, pure and in one place: a classified-transient
 // failure carries no revocation information, so the receipt is returned (keep
@@ -3318,6 +3469,7 @@ function keepLastGoodReceipt(input: {
   storeGeneration: string | undefined;
   held: boolean;
   nowMs: number;
+  keepMs: number;
   anyFailure?: boolean;
 }): TokenResolutionReceipt | undefined {
   // A classified definitive failure is how a revocation at the source shows,
@@ -3329,7 +3481,7 @@ function keepLastGoodReceipt(input: {
   if (receipt === undefined) return undefined;
   if (receipt.proxyStoreGeneration !== input.storeGeneration) return undefined;
   if (receipt.sourceFingerprint !== input.sourceFingerprint) return undefined;
-  if (input.nowMs - receipt.resolvedAt > TOKEN_STALE_KEEP_BOUND_MS) return undefined;
+  if (!(input.nowMs - receipt.resolvedAt <= input.keepMs)) return undefined;
   if (!input.held) return undefined;
   return receipt;
 }
@@ -3615,6 +3767,7 @@ function tokenDueDecision(input: {
   // the token's tmpfs file, so a resurrected receipt (concurrent writer) can
   // only cause a redundant re-resolution, never a skip for an absent value.
   heldTokens: Set<string> | undefined;
+  hostCacheDefault: number | undefined;
   ledger: TokenResolutionLedger | undefined;
   nowMs: number;
   proxyStoreGeneration: string | undefined;
@@ -3635,7 +3788,9 @@ function tokenDueDecision(input: {
         due: false,
         key,
         nextDueAt: retryAt,
-        reason: `retry pending (next in ${formatDelayMs(retryAt - input.nowMs)})`,
+        reason: Number.isFinite(retryAt)
+          ? `retry pending (next in ${formatDelayMs(retryAt - input.nowMs)})`
+          : "the last 1Password read failed; read again at the next launch or credential sync",
         sourceFingerprint,
       };
     }
@@ -3651,7 +3806,8 @@ function tokenDueDecision(input: {
     return { due: true, key, reason: "resolved before but proxy does not hold the value", sourceFingerprint };
   }
 
-  if (input.refresh.mode === "manual") {
+  const dueAt = nextSourceReadAt({ ...input, resolvedAt: lastResolvedAt });
+  if (dueAt === undefined) {
     return {
       due: false,
       key,
@@ -3660,7 +3816,6 @@ function tokenDueDecision(input: {
     };
   }
 
-  const dueAt = lastResolvedAt + input.refresh.seconds * 1000;
   if (input.nowMs >= dueAt) return { due: true, key, reason: "due", sourceFingerprint };
   return {
     due: false,
@@ -3770,7 +3925,8 @@ export type WatchCredentialReads = Readonly<{
 
 /**
  * Decides, without the token-store lock, which sources a watcher pass reads
- * before it: every token in a source-truth pass, the tokens named in `only`
+ * before it: every token in a source-truth pass except a plain 1Password
+ * value inside its cache time, the tokens named in `only`
  * for a follow-up pass, and otherwise the tokens the ledger says are due
  * (assuming the proxy holds what it last held; the locked pass sees the live
  * listing and reports anything else as unprepared). No source is read for a
@@ -3808,9 +3964,11 @@ export async function planWatchCredentialReads(input: Readonly<{
   if (runtimeState === "proxy-unreachable") return { observedRuntime, reads: [] };
   let policy: LoadedNetworkPolicy;
   let config: TokenSourceConfig;
+  let hostCacheDefault: number | undefined;
   try {
     policy = loadPolicy();
     config = loadTokenConfig();
+    hostCacheDefault = loadHostCacheDefault();
   } catch {
     // The locked pass reports an unreadable policy or source config.
     return { observedRuntime, reads: [] };
@@ -3837,11 +3995,14 @@ export async function planWatchCredentialReads(input: Readonly<{
     const sourceRegistry = tokenSourceReadsRegistry(source) ? registry : undefined;
     try {
       const fingerprint = tokenSourceFingerprint(source, sourceRegistry);
+      const refresh = effectiveTokenRefresh(source, sourceRegistry);
+      if (!input.only && input.mode === "source-truth"
+        && cachedInLedger({ tokenName, source, sourceRegistry, refresh, hostCacheDefault, ledger: input.ledger, storeGeneration, nowMs })) continue;
       if (!input.only && input.mode !== "source-truth") {
-        const refresh = effectiveTokenRefresh(source, sourceRegistry);
         assertRefreshBeforeJwtExpiry(refresh);
         const due = tokenDueDecision({
           heldTokens: assumedHeld,
+          hostCacheDefault,
           ledger: input.ledger,
           nowMs,
           proxyStoreGeneration: storeGeneration,
@@ -3860,6 +4021,7 @@ export async function planWatchCredentialReads(input: Readonly<{
           verbose: input.verbose,
           sourceRegistry,
           sourceSecretCache: input.sourceSecretCache,
+          signingKeyCacheMs: tokenCacheTime(source, hostCacheDefault).seconds * 1000,
         }),
       });
     } catch {
@@ -3898,9 +4060,11 @@ export function recordWatchCredentialRefusal(cause: string): string[] {
     let policy: LoadedNetworkPolicy;
     let config: TokenSourceConfig;
     let registry: SourceRegistry | undefined;
+    let hostCacheDefault: number | undefined;
     try {
       policy = loadPolicy();
       config = loadTokenConfig();
+      hostCacheDefault = loadHostCacheDefault();
       registry = Object.values(config).some((source) => tokenSourceReadsRegistry(source)) ? loadSourceRegistry() : undefined;
     } catch {
       return [];
@@ -3920,7 +4084,8 @@ export function recordWatchCredentialRefusal(cause: string): string[] {
       } catch {
         continue;
       }
-      if (refresh.mode === "manual" || receipt.resolvedAt + refresh.seconds * 1000 > nowMs) continue;
+      const dueAt = nextSourceReadAt({ source, refresh, hostCacheDefault, resolvedAt: receipt.resolvedAt, nowMs });
+      if (dueAt === undefined || dueAt > nowMs) continue;
       // The held value's expiry, recorded when it was written.
       const expiresAt = status[tokenName]?.expiresAt;
       status[tokenName] = {
@@ -4004,13 +4169,15 @@ export type RuntimeTokenSourcePreparationMode = "source-truth" | "convergence";
 /**
  * The tokens a receipt-gated warm launch may skip re-reading: a current
  * receipt (same source fingerprint, same live store generation), a value the
- * proxy provably holds, a source read younger than the warm bound, and a
- * refresh interval that is not due. Any observation failure skips nothing.
+ * proxy provably holds, and an age within the source's launch bound
+ * (`sourceReadAges`: the cache time for a plain 1Password value, else the warm
+ * bound and the refresh interval). Any observation failure skips nothing.
  */
 function warmSkippableTokens(
   policy: LoadedNetworkPolicy,
   config: TokenSourceConfig,
   registry: SourceRegistry | undefined,
+  hostCacheDefault: number | undefined,
 ): ReadonlySet<string> {
   const skippable = new Set<string>();
   let observed: ProxyRuntimeObservation;
@@ -4042,9 +4209,7 @@ function warmSkippableTokens(
       continue;
     }
     if (receipt.sourceFingerprint !== fingerprint || receipt.proxyStoreGeneration !== runtime.storeGeneration) continue;
-    const age = now - receipt.resolvedAt;
-    if (age < 0 || age >= WARM_TOKEN_SOURCE_READ_MAX_AGE_MS) continue;
-    if (refresh.mode !== "manual" && age >= refresh.seconds * 1000) continue;
+    if (!isWithinAge(now - receipt.resolvedAt, sourceReadAges(source, refresh, hostCacheDefault).launchMs)) continue;
     skippable.add(name);
   }
   return skippable;
@@ -4059,12 +4224,13 @@ export function prepareRuntimeTokenSources(options: Readonly<{ mode?: RuntimeTok
   if (!active) throw new Error("runtime credential preparation requires approved effective policy");
   const policy = validateNetworkPolicy(active.policy, active.networkPolicyPath);
   const config = loadTokenConfig();
+  const hostCacheDefault = loadHostCacheDefault();
   const registry = Object.values(config).some((source) => tokenSourceReadsRegistry(source)) ? loadSourceRegistry() : undefined;
   // The skip set only ever spares a read, so with no configured source to read
   // there is nothing to spare and no reason to ask the proxy.
   const readsSources = Object.keys(policy.tokens).some((name) => config[name] !== undefined);
   const skippable = options.mode === "convergence" && readsSources
-    ? warmSkippableTokens(policy, config, registry)
+    ? warmSkippableTokens(policy, config, registry, hostCacheDefault)
     : new Set<string>();
   const values = new Map<string, PreparedTokenSourceEntry>();
   // Fresh per call, never module-level: several destinations sharing one
@@ -4538,8 +4704,10 @@ function syncTokensUnderLock(
     return finish();
   }
   let config: TokenSourceConfig;
+  let hostCacheDefault: number | undefined;
   try {
     config = loadTokenConfig();
+    hostCacheDefault = loadHostCacheDefault();
   } catch (error) {
     if (deferring) throw new TokenSyncDeferredError("the credential source config is unreadable");
     // Project-reachable parse/validation failure: unconditional fail-closed
@@ -4603,6 +4771,7 @@ function syncTokensUnderLock(
       const registryForSource = tokenSourceReadsRegistry(source) ? sourceRegistry : undefined;
       const due = tokenDueDecision({
         heldTokens,
+        hostCacheDefault,
         ledger,
         nowMs: syncNowMs,
         proxyStoreGeneration: runtime.storeGeneration,
@@ -4686,12 +4855,17 @@ function syncTokensUnderLock(
       assertRefreshBeforeJwtExpiry(refresh);
       // A value the preparation re-read from its source is always written: the
       // warm bound (and a stale receipt) are why it was re-read at all.
-      const forced = (options.mode === "source-truth" && options.resolutionLedger !== undefined)
+      const forced = (options.mode === "source-truth" && options.resolutionLedger !== undefined
+        && !cachedInLedger({
+          tokenName, source, sourceRegistry: registryForSource, refresh, hostCacheDefault,
+          ledger: options.resolutionLedger, storeGeneration: runtime.storeGeneration, nowMs: syncNowMs,
+        }))
         || (options.preparedOnly === true && preparedTokenEntryKind(tokenName) === "resolved");
       const due: TokenDueDecision = forced
         // An explicit source-truth pass with a long-lived ledger (the watcher's
-        // first pass after a receipt-gated launch): every token is due, and the
-        // ledger still records what was resolved for the passes after it.
+        // first pass after a receipt-gated launch): every token is due except
+        // a 1Password value inside its cache time, and the ledger still
+        // records what was resolved for the passes after it.
         ? {
             due: true,
             reason: options.preparedOnly ? "re-read before the lock" : "source-truth pass",
@@ -4707,6 +4881,7 @@ function syncTokensUnderLock(
           }
         : tokenDueDecision({
             heldTokens,
+            hostCacheDefault,
             ledger,
             nowMs: syncNowMs,
             proxyStoreGeneration: runtime.storeGeneration,
@@ -4828,19 +5003,18 @@ function syncTokensUnderLock(
       }
       clearCachedSourceSecret(source, options.sourceSecretCache);
       let failureFingerprint: string | undefined;
+      let failureRefresh: EffectiveTokenRefresh = { mode: "manual" };
       try {
         const registryForSource = tokenSourceReadsRegistry(source) && sourceRegistryError === undefined ? sourceRegistry : undefined;
         failureFingerprint = tokenSourceFingerprint(source, registryForSource);
+        failureRefresh = effectiveTokenRefresh(source, registryForSource);
       } catch {
         // The source-resolution failure remains the user-facing diagnostic.
-      }
-      if (ledger && runtime.storeGeneration && failureFingerprint) {
-        const key = tokenResolutionLedgerKey(tokenName, failureFingerprint, runtime.storeGeneration);
-        ledger.retryAfterFailureAt.set(key, syncNowMs + retryDelayMs);
       }
       const message = error instanceof Error ? error.message : String(error);
       // Keep-last-good: scoped strictly to this source-resolution catch block
       // (see keepLastGoodReceipt for the full decision).
+      const ages = sourceReadAges(source, failureRefresh, hostCacheDefault);
       const keptReceipt = keepLastGoodReceipt({
         error,
         receipt: persistedReceipts.get(tokenName),
@@ -4848,9 +5022,19 @@ function syncTokensUnderLock(
         storeGeneration: runtime.storeGeneration,
         held: heldTokens?.has(tokenName) === true,
         nowMs: syncNowMs,
+        keepMs: ages.keepMs,
         anyFailure: options.keepLastGoodOnAnyResolutionFailure === true,
       });
-      if (keptReceipt && options.keepLastGoodOnAnyResolutionFailure && ledger && runtime.storeGeneration && failureFingerprint) {
+      const app = readsOnePasswordApp(source, sourceRegistry);
+      if (ledger && runtime.storeGeneration && failureFingerprint) {
+        ledger.retryAfterFailureAt.set(tokenResolutionLedgerKey(tokenName, failureFingerprint, runtime.storeGeneration), retryReadAt({
+          app, keptUntil: keptReceipt && keptReceipt.resolvedAt + ages.keepMs, nowMs: syncNowMs, retryDelayMs,
+        }));
+      }
+      // An app read that would fall due keeps its single later attempt instead:
+      // its due time has passed, so without one it would be asked for at once.
+      if (keptReceipt && options.keepLastGoodOnAnyResolutionFailure && !(app && ages.dueMs !== undefined)
+        && ledger && runtime.storeGeneration && failureFingerprint) {
         // A value kept because this detached pass could not read its source is
         // not retried by the same detached watcher, whose retry would read it
         // just as non-interactively and then delete it. It is read again at the
@@ -4944,13 +5128,14 @@ export type CredentialAddInput = {
   reloadProxy: boolean;
   tokenSource?: TokenSourceSelection;
   refreshEvery?: string;
+  cacheForSeconds?: number;
   replaceSource?: boolean;
   sync?: boolean;
 };
 export type CredentialLinkInput = { name: string; credential: CredentialFieldsInput; reloadProxy: boolean };
 export type CredentialUnlinkInput = { name: string; host: string; header?: string; reloadProxy: boolean };
 export type CredentialRemoveInput = { name: string; reloadProxy: boolean };
-export type CredentialSetSourceInput = { name: string; tokenSource: TokenSourceSelection; refreshEvery?: string; replaceSource: boolean; sync: boolean };
+export type CredentialSetSourceInput = { name: string; tokenSource: TokenSourceSelection; refreshEvery?: string; cacheForSeconds?: number; replaceSource: boolean; sync: boolean };
 export type CredentialClearSourceInput = { name: string };
 export type CredentialStatusInput = { name?: string; showRefs?: boolean };
 export type CredentialSyncInput = {
@@ -4959,7 +5144,7 @@ export type CredentialSyncInput = {
   quiet: boolean;
   delayFirstSync: boolean;
   cacheSourceSecrets: boolean;
-  /** Watch only: re-read every source once before the first wait (launch plan D4). */
+  /** Watch only: re-read every source once before the first wait, except a 1Password value inside its cache time (launch plan D4). */
   initialSourceTruth?: boolean;
   /**
    * Watch only: the watcher of a `runfree run` holds the never-ask rule for

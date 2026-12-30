@@ -13,6 +13,7 @@ export type TokenSource =
 
 export type TokenRefreshConfig = {
   refreshEverySeconds?: number;
+  cacheForSeconds?: number;
   runfreeUserServiceOwner?: string;
 };
 
@@ -31,6 +32,7 @@ export type AdminState = {
   oauthPolicyPath?: string;
   tokenConfigPath: string;
   sourceConfigPath: string;
+  credentialDefaultsPath: string;
   agentEnvPath: string;
   stateDir: string;
   syncStatusPath: string;
