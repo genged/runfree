@@ -104,16 +104,18 @@ async function waitUntil<T>(probe: () => T | undefined, timeoutMs: number, label
   throw new Error(`timed out waiting for ${label}`);
 }
 
-// Waits for a launch's session container, failing at once with the launch's
-// output if it exits first, and with its output so far on the timeout.
+// Waits for a launch's session container to run, failing at once with the
+// launch's output if it exits first, and with its output so far on the timeout.
+// Running, not only created: the credential watcher starts before the
+// container, so a watcher's read does not show that the container runs.
 async function waitForLaunchContainer(run: ReturnType<typeof startRunfree>, probe: () => string | undefined, label: string): Promise<string> {
   let ended: Readonly<{ status: number | null; output: string }> | undefined;
   void run.completion.then((result) => { ended = result; }, () => undefined);
   try {
     return await waitUntil(() => {
       const found = probe();
-      if (found !== undefined) return found;
-      if (ended) throw new Error(`${label} exited ${ended.status} before its container appeared: ${describeOutput(ended.output, 4000)}`);
+      if (found !== undefined && docker(["inspect", "-f", "{{.State.Running}}", found]).stdout.trim() === "true") return found;
+      if (ended) throw new Error(`${label} exited ${ended.status} before its container ran: ${describeOutput(ended.output, 4000)}`);
       return undefined;
     }, PEER_PROBE_WAIT_MS, label);
   } catch (error) {
@@ -488,6 +490,11 @@ describe("launch latency beside live peers: sub-second launch plan Phase B", () 
         .catch((error: unknown) => {
           throw new Error(`${error instanceof Error ? error.message : String(error)}: ${watcherEvidence(fixture, providerDir, peerWatcher)}`);
         });
+      // The launch starts its watcher before its container, so the read can hang
+      // while the container is only created, and Docker refuses to kill that.
+      // A container that never runs is reported by the kill below.
+      await waitUntil(() => docker(["inspect", "-f", "{{.State.Running}}", exitingContainer]).stdout.trim() === "true" ? true : undefined,
+        PEER_PROBE_WAIT_MS, "the exiting session's container to run").catch(() => undefined);
       const peerReadsBefore = peerProbeReads(providerDir).filter((read) => read.event === "watch-done" && read.watcher === peerWatcher).length;
       const killed = docker(["kill", exitingContainer]);
       if (killed.status !== 0) {

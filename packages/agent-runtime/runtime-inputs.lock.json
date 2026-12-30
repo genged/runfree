@@ -16,6 +16,7 @@
   },
   "apt": {
     "family": "ubuntu",
+    "snapshot": "20261229T120000Z",
     "sources": {
       "ubuntu": {
         "url": "http://archive.ubuntu.com/ubuntu",
@@ -45,7 +46,7 @@
       "bash": "5.3-2ubuntu1",
       "bind9-dnsutils": "1:9.20.24-1ubuntu0.5",
       "ca-certificates": "20261130ubuntu0.26.04.1",
-      "curl": "8.18.0-1ubuntu2.8",
+      "curl": "8.18.0-1ubuntu2.9",
       "dumb-init": "1.2.5-3build1",
       "git": "1:2.53.0-1ubuntu1.2",
       "iproute2": "6.19.0-1ubuntu1.1",
@@ -55,7 +56,7 @@
       "nodejs": "22.22.1+dfsg+~cs22.19.15-1ubuntu1",
       "npm": "9.2.0~ds3-1",
       "ripgrep": "15.1.0-1ubuntu1",
-      "sudo": "1.9.17p2-1ubuntu3.2",
+      "sudo": "1.9.17p2-1ubuntu3.4",
       "util-linux": "2.41.3-3ubuntu2.4",
       "zsh": "5.9-8ubuntu3"
     }
@@ -102,7 +103,7 @@
       }
     },
     "ubuntuArchive": {
-      "url": "https://archive.ubuntu.com/ubuntu",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261217T120000Z",
       "suites": [
         "noble",
         "noble-updates",
@@ -195,7 +196,7 @@
     },
     "darwinArm64": {
       "ubuntuArchive": {
-        "url": "https://ports.ubuntu.com/ubuntu-ports",
+        "url": "https://snapshot.ubuntu.com/ubuntu/20261217T120000Z",
         "suites": [
           "noble",
           "noble-updates",

@@ -8,14 +8,17 @@ import type { ArgumentsCamelCase, Argv } from "yargs";
 
 import { createAdminState } from "../../admin/context.ts";
 import {
+  assertCacheForApplies,
   bindDesiredCredentialSource,
   type ConnectionTokenInput,
   type CredentialFieldsInput,
   credentialClearSourceIntent,
+  credentialDefaultsIntent,
   credentialSetSourceIntent,
   credentialSourceSelectionFromArgs,
   credentialStatus,
   credentialSyncIntent,
+  parseCacheFor,
   runAdminAction,
   revokeDesiredCredentialState,
   sourceAddCommandIntent,
@@ -63,6 +66,7 @@ type SourceArgs = {
   "from-stdin"?: boolean;
   via?: string;
   "refresh-every"?: string;
+  "cache-for"?: string;
   "replace-source"?: boolean;
   "no-sync"?: boolean;
 };
@@ -127,6 +131,7 @@ const sourceBindingOptions = (cmd: Argv): Argv =>
     .option("from-stdin", { type: "boolean", group: SOURCE_GROUP, describe: "Read from stdin (plaintext storage remains disabled)" })
     .option("via", { type: "string", requiresArg: true, group: SOURCE_GROUP, describe: "Read the op:// reference (or the source's 1Password key) through this 1password connection source" })
     .option("refresh-every", { type: "string", requiresArg: true, describe: "Re-resolve on this interval (e.g. 15m)" })
+    .option("cache-for", { type: "string", requiresArg: true, describe: "Use a value read from 1Password this long before the next read (e.g. 8h; 0 turns it off)" })
     .option("replace-source", { type: "boolean", describe: "Replace an existing source binding" });
 
 const sourceOptions = (cmd: Argv): Argv =>
@@ -143,6 +148,7 @@ function sourceIntent(argv: SourceArgs) {
       via: argv.via,
     }),
     refreshEvery: argv["refresh-every"],
+    cacheForSeconds: argv["cache-for"] === undefined ? undefined : parseCacheFor(argv["cache-for"]),
     replaceSource: Boolean(argv["replace-source"]),
     sync: !argv["no-sync"],
   };
@@ -259,6 +265,7 @@ export const credentialCommand: CommandModule = {
                 ...sourceIntent(argv),
               };
               return run(async () => {
+                assertCacheForApplies(intent.tokenSource, intent.cacheForSeconds);
                 const runtime = context.runtimeContext();
                 await mutateDesired(runtime, {
                   kind: "add",
@@ -336,6 +343,15 @@ export const credentialCommand: CommandModule = {
             handler((argv: ArgumentsCamelCase<NameArgs>) => run(() => credentialClearSourceIntent({ name: argv.name }))),
           )
           .command(
+            "defaults",
+            "Show or set the host-wide time a value read from 1Password is used before the next read",
+            (cmd) => cmd.option("cache-for", { type: "string", requiresArg: true, describe: "Save this default (e.g. 24h, at most 30d; 0 turns it off)" }),
+            handler((argv: ArgumentsCamelCase<{ "cache-for"?: string }>) => {
+              const cacheForSeconds = argv["cache-for"] === undefined ? undefined : parseCacheFor(argv["cache-for"]);
+              return runSource(() => credentialDefaultsIntent({ cacheForSeconds }));
+            }),
+          )
+          .command(
             "status [name]",
             "Show credential destinations, ownership, sources, and sync status",
             (cmd) => cmd
@@ -354,7 +370,7 @@ export const credentialCommand: CommandModule = {
               .option("initial-source-truth", {
                 type: "boolean",
                 hidden: true,
-                describe: "Re-read every source once before the first wait (internal: launch token auto-refresh)",
+                describe: "Re-read every source once before the first wait, except 1Password values inside their cache time (internal: launch token auto-refresh)",
               })
               .option("unattended", {
                 type: "boolean",

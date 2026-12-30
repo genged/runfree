@@ -4,7 +4,6 @@ import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { TokenResolutionError } from "../token-resolution.ts";
 import {
   assertGoogleServiceAccountTtl,
-  GOOGLE_SA_KEY_CACHE_MAX_AGE_MS,
   GOOGLE_SA_TTL_DEFAULT_SECONDS,
   GoogleServiceAccountKeyError,
   googleServiceAccountFailure,
@@ -78,12 +77,6 @@ beforeAll(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
-});
-
-describe("google-service-account constants (spec §4.1-§4.4)", () => {
-  test("pin the key cache age", () => {
-    expect(GOOGLE_SA_KEY_CACHE_MAX_AGE_MS).toBe(14_400_000);
-  });
 });
 
 describe("google-service-account flag checks (spec §4.2)", () => {

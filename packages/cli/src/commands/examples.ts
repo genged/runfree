@@ -148,6 +148,7 @@ export const COMMAND_EXAMPLES = {
     { cmd: "runfree credential link github --host uploads.github.com", blurb: "Add another already-allowlisted destination" },
     { cmd: "runfree credential unlink github --host uploads.github.com", blurb: "Remove one destination" },
     { cmd: "runfree credential set-source github --from-source github-cli", blurb: "Change the host-owned source binding" },
+    { cmd: "runfree credential defaults --cache-for 8h", blurb: "Read 1Password again after 8 hours instead of 24" },
     { cmd: "runfree credential status", blurb: "Show credential ownership, destinations, source, and sync state" },
     { cmd: "runfree credential sync --watch", blurb: "Keep proxy-only values reconciled" },
   ],

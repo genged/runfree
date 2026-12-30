@@ -175,4 +175,33 @@ describe("pinned Git", () => {
       expect(workflow).toContain("--state all");
     });
   });
+
+  describe("the Ubuntu package update", () => {
+    const workflow = readRepoFile(".github/workflows/update-apt-pins.yml");
+    const writer = workflow.slice(workflow.indexOf("\n  open-pr:"));
+    const readers = workflow.slice(0, workflow.indexOf("\n  open-pr:"));
+
+    test("runs weekly, only on main in this repository, without stored secrets", () => {
+      expect(workflow).toMatch(/schedule:\n\s+- cron: /);
+      expect(workflow).toContain("if: github.repository == 'genged/runfree' && github.ref == 'refs/heads/main'");
+      expect(workflow).not.toContain("secrets.");
+    });
+
+    test("the jobs that run npm packages cannot write and keep no token", () => {
+      expect(readers).toMatch(/^permissions:\n {2}contents: read\n/m);
+      expect(readers).not.toMatch(/: write$/m);
+      expect(readers.match(/actions\/checkout@/g)).toHaveLength(2);
+      expect(readers.match(/persist-credentials: false/g)).toHaveLength(2);
+    });
+
+    test("the job that can write runs no npm package, and checks the files before it commits", () => {
+      expect(writer).toContain("contents: write");
+      expect([...writer.matchAll(/uses: (\S+)@/g)].map((match) => match[1])).toEqual(["actions/checkout", "actions/download-artifact"]);
+      // The pull request text names one command for the reader.
+      expect(writer.replace("`make test-runtime-core`", "")).not.toMatch(/\b(pnpm|npm|npx|node|tsx|bun|make)\b/);
+      const check = writer.indexOf("scripts/accept-apt-pins.sh");
+      expect(check).toBeGreaterThan(0);
+      expect(writer.indexOf("git commit")).toBeGreaterThan(check);
+    });
+  });
 });

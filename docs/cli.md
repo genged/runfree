@@ -825,7 +825,7 @@ source registry records its `op://` reference, never the key.
 A `google-service-account` source signs a Google self-signed RS256 JWT on the
 host. The key JSON stays in 1Password: a one-shot sync reads it for its
 signature, and `credential sync --watch` keeps the parsed key in memory for at
-most 4 hours and signs each refresh with it (see below). The CLI never stores
+most its [cache time](#1password-cache-time) and signs each refresh with it (see below). The CLI never stores
 the key JSON, the private key, or the key id on disk; the proxy gets only the
 signed JWT. A service that uses one lists its setup in
 `runfree service explain <id>`.
@@ -843,10 +843,10 @@ signed JWT. A service that uses one lists its setup in
 - The source pins the key's `client_email`. A key JSON for another service
   account fails every later sync until you rerun the same `add` command with
   `--replace-source`, which pins the new account.
-- `credential sync --watch` keeps the parsed key in memory for at most 4
-  hours, then reads 1Password again. It stops using a key removed from
-  1Password within 4 hours plus one TTL (5 hours at the defaults). To stop a
-  key at once, delete it in Google Cloud IAM.
+- `credential sync --watch` keeps the parsed key in memory for at most the
+  binding's cache time (24 hours by default), then reads 1Password again. It
+  stops using a key removed from 1Password within that time plus one TTL. To
+  stop a key at once, delete it in Google Cloud IAM.
 - The service account needs no Google Cloud IAM roles. Its access comes from
   the account being a user in the Google product the service calls.
 
@@ -970,6 +970,7 @@ runfree credential set-source github --from-env GITHUB_TOKEN
 runfree credential set-source github --from-1password op://vault/item/token
 runfree credential clear-source github
 runfree credential remove github
+runfree credential defaults --cache-for 8h
 runfree credential status
 runfree credential status --show-refs
 runfree credential sync
@@ -984,6 +985,7 @@ Useful options:
 | `--scheme bearer|raw` | `credential add`, `credential link` | Prefix with `Bearer ` or inject raw value. `--scheme basic` is refused before any policy write: the `basic` scheme needs a username and is available only through [service definitions](#user-defined-services). |
 | `--path-prefix /path/` | credential destination | Inject only for matching request paths. |
 | `--refresh-every 15m` | `credential set-source`, `credential add` | Re-resolve source on an interval. |
+| `--cache-for 8h` | `credential set-source`, `credential add`, `credential defaults` | How long a value read from 1Password is used before the next read. See [1Password cache time](#1password-cache-time). |
 | `--from-env`, `--from-1password`, `--from-source`, `--from-stdin` | credential source binding | Choose one credential source. |
 | `--show-refs` | `credential status`, `credential source show` | Also print each `op://` reference. Without it, a 1Password binding or key prints only `1password`. Control characters in a reference print as `?`. |
 | `--via <connection>` | `credential add`, `credential set-source` | Read the `--from-1password` reference, or the `--from-source` signing key, through a [1Password connection source](#1password-connection-sources). |
@@ -994,7 +996,7 @@ Useful options:
 | --- | --- |
 | `ok (...) at <time>` | The last read succeeded and the proxy got the value. |
 | `failed (...) at <time>` | The last read failed. |
-| `stale (<reason>) — proxy holds the value resolved at <time>` | A short source failure. The proxy keeps the last good value and reads again at the next launch or when the refresh interval falls due. |
+| `stale (<reason>) — proxy holds the value resolved at <time>` | A short source failure. The proxy keeps the last good value and reads again at the next launch or when the refresh interval falls due. Inside a 1Password cache time, the line gives the time it ends instead. |
 | `stale (refresh refused: <cause>) — last value resolved at <time>; the proxy may no longer hold it` | A refresh was due, but the host refused to write to the proxy, for example because the running runtime cannot be checked. Run the command that `<cause>` names, or `runfree up`. |
 | `never` | No sync has run. |
 
@@ -1021,6 +1023,50 @@ destinations and writes no policy. To change one of several destinations,
 edit `.runfree/network-policy.json`, then approve it with `runfree policy approve --project`.
 
 Credential commands never widen network policy. Use `service enable` or `mcp enable` when you want a reviewed composite workflow that manages hosts and credentials together.
+
+#### 1Password cache time
+
+A value read from 1Password is not read again until its cache time ends, so
+1Password does not ask again at each launch or refresh. The default is 24
+hours.
+
+```bash
+runfree credential defaults
+runfree credential defaults --cache-for 8h
+runfree credential set-source github --from-1password op://vault/item/token --cache-for 1h --replace-source
+runfree credential sync
+```
+
+- `credential defaults` prints the default for every project on this host.
+  With `--cache-for`, it saves a new one in
+  `~/.config/runfree/credential-defaults.json`.
+  An invalid file refuses every launch and credential sync, and a sync then
+  also removes the values the proxy holds, as with an invalid source config.
+  Save the default again to repair it, then run `runfree credential sync`.
+- `--cache-for` on `credential add` or `credential set-source` sets the time
+  for one credential and wins over the default. It is refused for a source
+  that it cannot affect: environment variables, commands, and `jwt` sources.
+- The value is a duration of at most `30d`. `0` turns the cache off: a launch
+  then reads a value older than 15 minutes, and the session's watcher reads
+  every value once when it starts.
+- After you change an item in 1Password, run `runfree credential sync`. It
+  reads every source at once, whatever the cache time.
+- When the cache time ends, the next launch reads the value again, and so does
+  a running session. A `--refresh-every` shorter than the cache time has no
+  effect before that; a longer one delays the session's read.
+- If a session's read through the 1Password app fails, for example because
+  nobody answers the prompt, the session does not ask again each minute. The
+  proxy keeps the old value for up to 24 more hours. The session then asks
+  once more, and removes the value if that read fails too. After that, only a
+  new launch or `runfree credential sync` asks. Each open session asks for
+  itself. Reads through a `--via` connection never prompt, so they are retried
+  each minute.
+- The cache needs a running proxy that still holds the value. `runfree up`, a
+  cold start, and a replaced proxy read 1Password again.
+- For a `google-service-account` source, the time limits how long a running
+  watcher keeps the signing key. A new session reads the key once.
+- `credential status` prints the time and where it comes from, for example
+  `1Password cache: 1d (built-in default)`.
 
 ## Services
 

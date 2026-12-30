@@ -2,6 +2,7 @@ import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+import { refreshAptPins } from "./apt-pins.ts";
 import { checkCargoLock, refreshDarwinArm64Inputs, refreshVmDebs } from "./vm-input-refresh.ts";
 
 const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
@@ -11,7 +12,7 @@ const runtimeRoot = path.join(repoRoot, "packages", "agent-runtime");
 type RuntimeInputLock = {
   schemaVersion: 1;
   images: Record<string, { ref: string }>;
-  apt: {
+  apt: Parameters<typeof refreshAptPins>[0]["apt"] & {
     sources: {
       ubuntu: { url: string };
       ubuntuSecurity: { url: string };
@@ -27,6 +28,7 @@ type RuntimeInputLock = {
   npm: Record<string, string>;
   vm: {
     images: Record<string, { ref: string }>;
+    ubuntuArchive: Parameters<typeof refreshVmDebs>[0]["vm"]["ubuntuArchive"];
     debs: Parameters<typeof refreshVmDebs>[0]["vm"]["debs"];
     darwinArm64?: Parameters<typeof refreshDarwinArm64Inputs>[0]["vm"]["darwinArm64"];
   };
@@ -236,6 +238,8 @@ async function main(): Promise<void> {
   const bunTagChanges = syncBunImageTag(lock);
   const imageChanges = [...bunTagChanges, ...await resolveImageRefs(lock)];
   const aptSourceChanges = updateAptSources(lock);
+  // After the image refresh: a base image must not be newer than the snapshot.
+  const aptPinChanges = await refreshAptPins(lock, fetch);
   const checksumChanges = await updateGitHubCliChecksums(lock);
   const npmLocks = verifyNpmLockfiles(lock);
   const vmDebs = await refreshVmDebs(lock, fetch);
@@ -248,14 +252,14 @@ async function main(): Promise<void> {
   generateEmbeddedAssets();
   console.log(`runtime input lock updated: ${path.relative(repoRoot, lockPath)}`);
   console.log(`images checked: ${Object.keys(lock.images).sort().join(", ")}`);
-  console.log("apt sources checked against regular Ubuntu archives");
+  console.log(`apt packages pinned from Ubuntu snapshot ${lock.apt.snapshot}`);
   console.log(`GitHub CLI checksums checked for v${lock.releaseArtifacts.githubCli.version}`);
   console.log(`npm lockfiles checked: ${npmLocks.join(", ")}`);
-  console.log(`VM debs checked against the Ubuntu noble archive indexes (amd64; arm64 from the ports archive)`);
+  console.log(`VM debs checked against the Ubuntu noble snapshot indexes (amd64 and arm64)`);
   for (const note of vmDebs.notes) console.log(`note: ${note}`);
   console.log(`VM crate lock checked: ${path.relative(repoRoot, vmCratesLock)} (${vmCrates} crates.io packages, all with checksums)`);
   console.log("release checklist: run `cargo audit` (RustSec) on that Cargo.lock before tagging; the lock refresh does not");
-  const changes = [...imageChanges, ...aptSourceChanges, ...checksumChanges, ...vmDebs.changed, ...darwinArm64.changed];
+  const changes = [...imageChanges, ...aptSourceChanges, ...aptPinChanges, ...checksumChanges, ...vmDebs.changed, ...darwinArm64.changed];
   if (changes.length > 0) {
     console.log(`changed: ${changes.join(", ")}`);
   } else {

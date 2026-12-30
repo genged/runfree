@@ -1102,6 +1102,7 @@ function writeRuntimeInputLock(runtimeRoot: string): void {
     },
     apt: {
       family: "ubuntu",
+      snapshot: "20261228T130000Z",
       sources: {
         ubuntu: {
           url: "http://archive.ubuntu.com/ubuntu",
@@ -9384,12 +9385,26 @@ describe("runtime command flow", () => {
 
   test.each([
     {
-      name: "snapshot apt source",
+      name: "snapshot host as the apt source, which the finished image would keep",
       mutate: (lock: Record<string, any>) => {
         lock.apt.sources.ubuntu.url = "http://snapshot.ubuntu.com/ubuntu/20260531T000000Z";
       },
       expected: "runtime input apt.sources.ubuntu.url must point at http://archive.ubuntu.com/ubuntu",
     },
+    {
+      name: "no apt snapshot",
+      mutate: (lock: Record<string, any>) => {
+        delete lock.apt.snapshot;
+      },
+      expected: "runtime input lock missing apt.snapshot",
+    },
+    ...["20261341T000000Z", "20261228", "20261228T130000Z -o Foo=1"].map((snapshot) => ({
+      name: `apt snapshot '${snapshot}'`,
+      mutate: (lock: Record<string, any>) => {
+        lock.apt.snapshot = snapshot;
+      },
+      expected: "runtime input apt.snapshot must be a snapshot time such as 20261228T130000Z",
+    })),
     {
       name: "https apt bootstrap source",
       mutate: (lock: Record<string, any>) => {

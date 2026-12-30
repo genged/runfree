@@ -982,8 +982,11 @@ agent trusts the proxy CA through a bundle the host renders into a read-only
 mount, so the agent never needs root to install trust.
 
 **Runtime inputs lock.** The runtime inputs lock pins base images by digest,
-exact apt package versions, and release artifact checksums. A missing or
-malformed lock fails before any build.
+exact apt package versions, and release artifact checksums. It also pins the
+dated snapshot of the Ubuntu archive that holds those versions, because the
+live archive drops a version once an update replaces it. A missing or
+malformed lock fails before any build. The finished images keep the live
+archives, so project images and later installs get current packages.
 
 ### Host Services
 
@@ -1228,8 +1231,12 @@ Sources are read on the host, never while the lifecycle lock is held.
 `runfree up`, a cold start, and a replaced proxy read every source first. A
 warm session launch may reuse a value the proxy already holds when a host
 receipt shows it is current; right after the launch, a background watcher
-re-reads every source, so a value rotated or revoked at its source reaches the
-proxy seconds later. The reuse and failure rules are in
+re-reads the sources, so a value rotated or revoked at its source reaches the
+proxy seconds later. The exception is a value read from 1Password: neither the
+launch nor the watcher reads it again until its
+[cache time](cli.md#1password-cache-time) ends. The cache is the proxy's own
+copy plus the time in the host receipt, never a second copy of the secret. The
+reuse and failure rules are in
 [security-rules.md](security-rules.md#credentials).
 
 One selector decides which runtime is live: the effective runtime that
