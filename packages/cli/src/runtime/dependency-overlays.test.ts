@@ -1,7 +1,18 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+
+const sessionPeek = vi.hoisted(() => ({ fn: vi.fn(), actual: undefined as unknown as (...args: never[]) => unknown }));
+
+// Only the read-only registry peek is replaceable; every other export (and the
+// peek itself, by default) stays the real implementation.
+vi.mock("./session-containers.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./session-containers.ts")>();
+  sessionPeek.actual = actual.peekSessionContainerRecordsV2 as never;
+  sessionPeek.fn.mockImplementation(actual.peekSessionContainerRecordsV2);
+  return { ...actual, peekSessionContainerRecordsV2: sessionPeek.fn };
+});
 
 import {
   createDependencyOverlayPlan,
@@ -13,14 +24,18 @@ import {
   dependencyPrepFixScript,
   dependencyPrepMountpoint,
   dependencyPrepProbeScript,
+  dependencyOverlayMissingEmptySignatureRuntimeDrift,
   depsRuntime,
   ensureComposeManagedSessionVolumes,
   ensureDependencyVolumeOwnership,
   parseDependencyPrepFixRecords,
   parseDependencyPrepProbeRecords,
   prepareDependencyOverlayPlanResult,
+  type PreparedDependencyOverlayPlan,
 } from "./dependency-overlays.ts";
+import { dependencyStoreEnvironmentNames } from "./dependency-stores.ts";
 import { composeProjectName } from "./env.ts";
+import { projectHash } from "../project-identity.ts";
 import type { EphemeralHelperFence } from "./ephemeral-helper.ts";
 import type { RuntimeContext, RuntimeIO } from "./types.ts";
 import { flushWarnings, pendingWarningsForTest } from "../warnings.ts";
@@ -971,5 +986,267 @@ describe("dependency overlay planning without a prepared Git layout", () => {
     expect(() => prepareDependencyOverlayPlanResult(fatalLayoutContext(), hostGitIO(true))).toThrow(
       /Repair it on the host with:\n {2}git -C .* worktree repair --relative-paths/,
     );
+  });
+});
+
+describe("dependency overlay live drift with missing persisted state", () => {
+  const LIVE_A = "a".repeat(64);
+  const LIVE_B = "b".repeat(64);
+  const STOPPED = "c".repeat(64);
+  const PROVISIONING = "d".repeat(64);
+  const RUNNING_IDS = new Set([LIVE_A, LIVE_B, PROVISIONING]);
+  const NEEDS_INSPECTION = { needsLiveRuntimeInspection: true } as PreparedDependencyOverlayPlan;
+  const OVERLAY_ENV_NAME = dependencyStoreEnvironmentNames()[0];
+  const FAILED_WARNING = "dependency overlay runtime inspection failed while persisted plan/signature state is missing";
+  const PRESENT_WARNING = "dependency overlay state exists in the running runtime but no persisted plan/signature was found";
+
+  type InspectAnswer = { status: number; stdout: string; stderr: string };
+
+  function record(containerId: string | undefined, state = "attached") {
+    return { state, containerId, sessionId: `rf-20261221-${(containerId ?? "none").slice(0, 6)}` };
+  }
+
+  function peekReturns(records: readonly unknown[], unreadable = 0): void {
+    sessionPeek.fn.mockReturnValue({ records, unreadable });
+  }
+
+  function cleanContainer() {
+    return {
+      Config: { Env: ["PATH=/usr/bin", "HOME=/home/agent"] },
+      Mounts: [{ Type: "volume", Name: "runfree-p_runfree-agent-home", Source: "/var/lib/docker/volumes/runfree-p_runfree-agent-home/_data" }],
+    };
+  }
+
+  function prefix(): string {
+    return `runfree-deps-${projectHash(tmp)}-`;
+  }
+
+  function liveFixture(inspect: (ids: string[]) => InspectAnswer = () => ({ status: 0, stdout: "[]", stderr: "" })) {
+    const inspectCalls: string[][] = [];
+    const io = {
+      capture: (command: string, args: string[]) => {
+        if (command === "docker" && args.includes("inspect")) {
+          const ids = args.filter((arg) => /^[0-9a-f]{64}$/.test(arg));
+          inspectCalls.push(ids);
+          return inspect(ids);
+        }
+        if (args[0] === "--version") return { status: 0, stdout: "git version 2.53.0\n", stderr: "" };
+        if (args[0] === "worktree") return { status: 129, stdout: "--relative-paths", stderr: "" };
+        return { status: 1, stdout: "", stderr: "" };
+      },
+      run: () => 0,
+      commandExists: () => true,
+      confirm: () => true,
+      admin: async () => 0,
+    } as unknown as RuntimeIO;
+    const running: string[] = [];
+    const docker = {
+      containerRunning: vi.fn((id: string) => {
+        running.push(id);
+        return RUNNING_IDS.has(id);
+      }),
+      runningServiceContainerId: () => undefined,
+      serviceContainerId: () => undefined,
+    } as unknown as import("./docker.ts").RuntimeDocker;
+    const stateRoot = path.join(tmp, ".xdg");
+    const context = {
+      projectRoot: tmp,
+      env: { XDG_CONFIG_HOME: stateRoot, XDG_DATA_HOME: stateRoot, XDG_STATE_HOME: stateRoot },
+      project: { config: { runtime: {}, agents: { default: "claude" } }, paths: { stateDir: path.join(tmp, ".runfree-test-state") } },
+    } as unknown as RuntimeContext;
+    return { inspectCalls, running, io, docker, context };
+  }
+
+  function answer(containers: unknown[]): () => InspectAnswer {
+    return () => ({ status: 0, stdout: JSON.stringify(containers), stderr: "" });
+  }
+
+  function warnings(): string[] {
+    return pendingWarningsForTest().map((event) => event.message);
+  }
+
+  afterEach(() => {
+    sessionPeek.fn.mockReset();
+    sessionPeek.fn.mockImplementation(sessionPeek.actual);
+    vi.restoreAllMocks();
+  });
+
+  test("peeks this project's registry and never inspects when persisted state exists", () => {
+    const { io, docker, context, inspectCalls } = liveFixture(answer([cleanContainer()]));
+    peekReturns([record(LIVE_A)]);
+
+    expect(dependencyOverlayMissingEmptySignatureRuntimeDrift(
+      { needsLiveRuntimeInspection: false } as PreparedDependencyOverlayPlan, context, io, docker,
+    )).toBe(false);
+    expect(sessionPeek.fn).not.toHaveBeenCalled();
+    expect(inspectCalls).toEqual([]);
+
+    expect(dependencyOverlayMissingEmptySignatureRuntimeDrift(NEEDS_INSPECTION, context, io, docker)).toBe(false);
+    expect(sessionPeek.fn).toHaveBeenCalledWith(context.project.paths.stateDir, {
+      projectId: projectHash(tmp),
+      composeProject: composeProjectName(tmp),
+    });
+  });
+
+  test("AC1: no running attached session reports no drift without docker inspect", () => {
+    const { io, docker, context, inspectCalls, running } = liveFixture();
+    for (const records of [
+      [],
+      [record(STOPPED)],
+      [record(PROVISIONING, "provisioning-running"), record(LIVE_B, "revoking"), record(undefined, "allocated")],
+      [record(undefined), record(STOPPED)],
+    ]) {
+      peekReturns(records);
+      expect(dependencyOverlayMissingEmptySignatureRuntimeDrift(NEEDS_INSPECTION, context, io, docker)).toBe(false);
+    }
+    expect(inspectCalls).toEqual([]);
+    // Non-attached records are filtered before Docker is even asked.
+    expect(running).toEqual([STOPPED, STOPPED]);
+    expect(warnings()).toEqual([]);
+  });
+
+  test("AC2: a live session holding a dependency volume (by Name or Source basename) is drift", () => {
+    for (const mount of [
+      { Type: "volume", Name: `${prefix()}node_modules` },
+      { Type: "volume", Name: `runfree-p_other`, Source: `/var/lib/docker/volumes/${prefix()}node_modules` },
+    ]) {
+      flushWarnings();
+      const container = { ...cleanContainer(), Mounts: [...cleanContainer().Mounts, mount] };
+      const { io, docker, context, inspectCalls } = liveFixture(answer([container]));
+      peekReturns([record(LIVE_A)]);
+
+      expect(dependencyOverlayMissingEmptySignatureRuntimeDrift(NEEDS_INSPECTION, context, io, docker)).toBe(true);
+      expect(inspectCalls).toEqual([[LIVE_A]]);
+      expect(warnings()).toEqual([PRESENT_WARNING]);
+    }
+  });
+
+  test("a matching name on a non-volume mount is not drift", () => {
+    const container = { ...cleanContainer(), Mounts: [{ Type: "bind", Name: `${prefix()}x`, Source: `/tmp/${prefix()}x` }] };
+    const { io, docker, context } = liveFixture(answer([container]));
+    peekReturns([record(LIVE_A)]);
+
+    expect(dependencyOverlayMissingEmptySignatureRuntimeDrift(NEEDS_INSPECTION, context, io, docker)).toBe(false);
+  });
+
+  test("AC3: a live session carrying a dependency overlay env var is drift", () => {
+    expect(OVERLAY_ENV_NAME).toBeDefined();
+    const container = { ...cleanContainer(), Config: { Env: ["PATH=/usr/bin", `${OVERLAY_ENV_NAME}=/home/agent/store`] } };
+    const { io, docker, context } = liveFixture(answer([container]));
+    peekReturns([record(LIVE_A)]);
+
+    expect(dependencyOverlayMissingEmptySignatureRuntimeDrift(NEEDS_INSPECTION, context, io, docker)).toBe(true);
+    expect(warnings()).toEqual([PRESENT_WARNING]);
+  });
+
+  test("AC4: clean live sessions report no drift", () => {
+    const { io, docker, context, inspectCalls } = liveFixture(answer([cleanContainer(), {}]));
+    peekReturns([record(LIVE_A), record(STOPPED), record(LIVE_B)]);
+
+    expect(dependencyOverlayMissingEmptySignatureRuntimeDrift(NEEDS_INSPECTION, context, io, docker)).toBe(false);
+    expect(inspectCalls).toEqual([[LIVE_A, LIVE_B]]);
+    expect(warnings()).toEqual([]);
+  });
+
+  test("AC5: with two live sessions, the second one being dirty is still drift", () => {
+    const dirtyMount = { ...cleanContainer(), Mounts: [{ Type: "volume", Name: `${prefix()}node_modules` }] };
+    const dirtyEnv = { ...cleanContainer(), Config: { Env: [`${OVERLAY_ENV_NAME}=x`] } };
+    for (const dirty of [dirtyMount, dirtyEnv]) {
+      const { io, docker, context, inspectCalls } = liveFixture(answer([cleanContainer(), dirty]));
+      peekReturns([record(LIVE_A), record(LIVE_B)]);
+
+      expect(dependencyOverlayMissingEmptySignatureRuntimeDrift(NEEDS_INSPECTION, context, io, docker)).toBe(true);
+      expect(inspectCalls).toEqual([[LIVE_A, LIVE_B]]);
+    }
+  });
+
+  test("AC6: an unreadable or oversized registry fails closed before docker is asked", () => {
+    const { io, docker, context, inspectCalls, running } = liveFixture();
+    peekReturns([], 1);
+    expect(dependencyOverlayMissingEmptySignatureRuntimeDrift(NEEDS_INSPECTION, context, io, docker)).toBe(true);
+    expect(warnings()).toEqual([FAILED_WARNING]);
+
+    flushWarnings();
+    sessionPeek.fn.mockImplementation(() => {
+      throw new Error("session-container record count exceeds 256");
+    });
+    expect(dependencyOverlayMissingEmptySignatureRuntimeDrift(NEEDS_INSPECTION, context, io, docker)).toBe(true);
+    expect(warnings()).toEqual([FAILED_WARNING]);
+    expect(running).toEqual([]);
+    expect(inspectCalls).toEqual([]);
+  });
+
+  test("AC6: a failed, malformed, short, or holed docker inspect fails closed", () => {
+    const dirty = { ...cleanContainer(), Mounts: [{ Type: "volume", Name: `${prefix()}node_modules` }] };
+    const failures: Array<[string, () => InspectAnswer]> = [
+      ["dirty then null entry", answer([dirty, null])],
+      ["null then dirty entry", answer([null, dirty])],
+      ["nonzero exit", () => ({ status: 1, stdout: "", stderr: "Error: No such container" })],
+      ["invalid JSON", () => ({ status: 0, stdout: "not json", stderr: "" })],
+      ["not an array", () => ({ status: 0, stdout: "{}", stderr: "" })],
+      ["short response", answer([cleanContainer()])],
+      ["null entry", answer([cleanContainer(), null])],
+    ];
+    for (const [label, inspect] of failures) {
+      flushWarnings();
+      const { io, docker, context } = liveFixture(inspect);
+      peekReturns([record(LIVE_A), record(LIVE_B)]);
+
+      expect(dependencyOverlayMissingEmptySignatureRuntimeDrift(NEEDS_INSPECTION, context, io, docker), label).toBe(true);
+      expect(warnings().at(-1), label).toBe(FAILED_WARNING);
+    }
+  });
+
+  test("inspect entries beyond the live session count are validated and scanned, not dropped", () => {
+    const dirty = { ...cleanContainer(), Mounts: [{ Type: "volume", Name: `${prefix()}node_modules` }] };
+    const cases: Array<[string, unknown[], string]> = [
+      ["trailing null entry", [cleanContainer(), null], FAILED_WARNING],
+      ["trailing dirty entry", [cleanContainer(), dirty], PRESENT_WARNING],
+    ];
+    for (const [label, response, warning] of cases) {
+      flushWarnings();
+      const { io, docker, context, inspectCalls } = liveFixture(answer(response));
+      peekReturns([record(LIVE_A)]);
+
+      expect(dependencyOverlayMissingEmptySignatureRuntimeDrift(NEEDS_INSPECTION, context, io, docker), label).toBe(true);
+      expect(inspectCalls, label).toEqual([[LIVE_A]]);
+      expect(warnings(), label).toEqual([warning]);
+    }
+  });
+
+  test("AC7: deps doctor exits 1 on live mount drift when persisted plan and signature are missing", async () => {
+    const dirty = { ...cleanContainer(), Mounts: [{ Type: "volume", Name: `${prefix()}node_modules` }] };
+    const { io, docker, context, inspectCalls } = liveFixture(answer([dirty]));
+    peekReturns([record(LIVE_A)]);
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      logs.push(args.join(" "));
+    });
+
+    const prepared = prepareDependencyOverlayPlanResult(context, io);
+    expect(prepared.needsLiveRuntimeInspection).toBe(true);
+    expect(prepared.changed).toBe(false);
+
+    const status = await depsRuntime({ kind: "doctor" }, context, io, { docker }, (async () => ({ status: 0 })) as never);
+
+    expect(status).toBe(1);
+    expect(inspectCalls).toEqual([[LIVE_A]]);
+    expect(logs).toContain("runtime recreate required: yes");
+    expect(logs.some((line) => line.startsWith("dependency overlay mount drift detected; recreate the runtime"))).toBe(true);
+    expect(logs).not.toContain("dependency overlays: no drift detected");
+  });
+
+  test("deps doctor with only a clean live session reports no drift", async () => {
+    const { io, docker, context } = liveFixture(answer([cleanContainer()]));
+    peekReturns([record(LIVE_A)]);
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      logs.push(args.join(" "));
+    });
+
+    const status = await depsRuntime({ kind: "doctor" }, context, io, { docker }, (async () => ({ status: 0 })) as never);
+
+    expect(status).toBe(0);
+    expect(logs).toContain("dependency overlays: no drift detected");
   });
 });
