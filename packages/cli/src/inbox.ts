@@ -26,8 +26,7 @@ export type ImportImageOptions = {
   now?: Date;
 };
 
-function assertSafeInboxDir(hostInbox: string): void {
-  const stat = fs.lstatSync(hostInbox);
+function assertSafeInboxDir(hostInbox: string, stat: fs.Stats = fs.lstatSync(hostInbox)): void {
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     die(`Runfree inbox must be a normal directory: ${hostInbox}`);
   }
@@ -45,6 +44,9 @@ function lstatIfPresent(targetPath: string): fs.Stats | undefined {
 export function ensureInbox(hostInbox: string, onWarning: (message: string) => void = warn): void {
   const legacyInbox = path.join(path.dirname(hostInbox), "images");
   const inboxStat = lstatIfPresent(hostInbox);
+  // Refuse an unsafe existing inbox before touching legacy state or calling
+  // mkdirSync, which would otherwise fail with a raw EEXIST.
+  if (inboxStat) assertSafeInboxDir(hostInbox, inboxStat);
   const legacyStat = lstatIfPresent(legacyInbox);
   if (legacyStat && !inboxStat) {
     if (legacyStat.isDirectory() && !legacyStat.isSymbolicLink()) {
@@ -222,13 +224,12 @@ export function cleanupInbox(
   now = new Date(),
   options: { all?: boolean } = {},
 ): string[] {
-  let entries: string[];
-  try {
-    entries = fs.readdirSync(hostInbox);
-  } catch (error) {
-    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return [];
-    throw error;
-  }
+  const inboxStat = lstatIfPresent(hostInbox);
+  if (!inboxStat) return [];
+  // Never follow a symlinked inbox: readdirSync would list, and the loop below
+  // would delete, files in the link target.
+  assertSafeInboxDir(hostInbox, inboxStat);
+  const entries = fs.readdirSync(hostInbox);
 
   const removed: string[] = [];
   for (const entry of entries) {
