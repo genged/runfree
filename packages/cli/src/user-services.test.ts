@@ -10,7 +10,9 @@ import {
 } from "@runfree/runtime-contracts/desired-network-policy";
 
 import { desiredServiceEntry } from "./admin/service-policy.ts";
+import { runtimeOwnedAgentEnvNames } from "./runtime/agent-env.ts";
 import {
+  loadUserServiceCatalog,
   readAndValidateUserServiceFile,
   userServiceDigest,
   validateUserServiceDefinitionObject,
@@ -169,5 +171,91 @@ describe("user service definitions: basic scheme, username, and git-http/git-lfs
   test("a 64-byte username is accepted", () => {
     const loaded = validateUserServiceDefinitionObject(definition([{ ...basicGit, username: "a".repeat(64) }]));
     expect(loaded.svc.credential?.credentials[0]?.username).toBe("a".repeat(64));
+  });
+});
+
+describe("user service definitions: credential.agentEnv refuses runtime-owned names", () => {
+  function definition(agentEnv: unknown[]): Record<string, unknown> {
+    return {
+      schemaVersion: 1,
+      id: "user-acme",
+      label: "Acme",
+      revision: 1,
+      hosts: [{ host: "api.acme.test" }],
+      explanations: ["user-defined test service"],
+      credential: {
+        tokenDescription: "Acme API token",
+        agentEnv,
+        credentials: [{ host: "api.acme.test", header: "Authorization", scheme: "bearer" }],
+      },
+    };
+  }
+
+  test("the names used below are runtime-owned (guards against the fixture drifting)", () => {
+    const owned = runtimeOwnedAgentEnvNames();
+    for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS"]) expect(owned).toContain(name);
+    expect(owned).not.toContain("ACME_API_TOKEN");
+  });
+
+  test.each(["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS"])(
+    "validateUserServiceDefinitionObject refuses %s at index 0",
+    (name) => {
+      expect(() => validateUserServiceDefinitionObject(definition([name])))
+        .toThrow(`credential.agentEnv[0] ${name} is runtime-owned`);
+    },
+  );
+
+  test("refuses a runtime-owned name at a non-zero index", () => {
+    expect(() => validateUserServiceDefinitionObject(definition(["ACME_API_TOKEN", "HTTP_PROXY"])))
+      .toThrow("credential.agentEnv[1] HTTP_PROXY is runtime-owned");
+  });
+
+  test("keeps the existing identifier and duplicate checks", () => {
+    expect(() => validateUserServiceDefinitionObject(definition(["1BAD"])))
+      .toThrow("credential.agentEnv[0] is not a valid env name");
+    expect(() => validateUserServiceDefinitionObject(definition(["ACME_API_TOKEN", "ACME_API_TOKEN"])))
+      .toThrow("credential.agentEnv contains duplicate names");
+    expect(() => validateUserServiceDefinitionObject(definition([])))
+      .toThrow("credential.agentEnv must be a non-empty array");
+  });
+
+  test("accepts a non-runtime-owned name", () => {
+    const loaded = validateUserServiceDefinitionObject(definition(["ACME_API_TOKEN"]));
+    expect(loaded.svc.credential?.agentEnv).toEqual(["ACME_API_TOKEN"]);
+  });
+
+  test("readAndValidateUserServiceFile refuses a runtime-owned name from disk", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-user-service-agentenv-"));
+    try {
+      const filePath = writeDefinition(dir, "user-acme", definition(["NODE_EXTRA_CA_CERTS"]));
+      expect(() => readAndValidateUserServiceFile(filePath))
+        .toThrow("credential.agentEnv[0] NODE_EXTRA_CA_CERTS is runtime-owned");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("loadUserServiceCatalog lists the definition as invalid, not as a service", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-user-service-catalog-"));
+    try {
+      const projectRoot = path.join(root, "project");
+      const servicesDir = path.join(root, "services");
+      fs.mkdirSync(projectRoot);
+      fs.mkdirSync(servicesDir);
+      writeDefinition(servicesDir, "user-acme", definition(["HTTP_PROXY"]));
+      writeDefinition(servicesDir, "user-good", { ...definition(["GOOD_API_TOKEN"]), id: "user-good" });
+      const env = { RUNFREE_USER_SERVICES_DIR: servicesDir, RUNFREE_TEST_FAKE_DOCKER: "1" };
+
+      const catalog = loadUserServiceCatalog(projectRoot, env);
+
+      expect(Object.keys(catalog.services)).toEqual(["user-good"]);
+      expect(catalog.invalid).toEqual([{
+        id: "user-acme",
+        path: path.join(servicesDir, "user-acme.json"),
+        reason: "credential.agentEnv[0] HTTP_PROXY is runtime-owned",
+      }]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
