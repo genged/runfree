@@ -304,6 +304,9 @@ type StaticCredentialPlan = {
   apply: () => void;
 };
 
+const setSourceCommand = (tokenName: string): string =>
+  `runfree credential set-source ${tokenName} --from-env ${tokenName.toUpperCase().replace(/[^A-Z0-9_]+/g, "_")}_TOKEN`;
+
 // Validate the credential source for a project entry before any write. Every
 // refusal happens here; `apply` only writes.
 function planProjectCredentialSource(
@@ -318,10 +321,10 @@ function planProjectCredentialSource(
   const bindings = entry.tokenBindings ?? [];
   const configured = loadTokenConfig();
   const missingBindings = bindings.filter((binding) => !configured[binding.tokenName]);
-  if (bindings.length > 1 && hasSource) {
+  if (bindings.length > 1 && (hasSource || missingBindings.length > 0)) {
     die([
       "static project MCP server has multiple credential bindings; configure each credential source explicitly:",
-      ...bindings.map((binding) => `runfree credential set-source ${binding.tokenName} --from-env ${binding.tokenName.toUpperCase().replace(/[^A-Z0-9_]+/g, "_")}_TOKEN`),
+      ...(hasSource ? bindings : missingBindings).map((binding) => setSourceCommand(binding.tokenName)),
     ].join("\n"));
   }
   if (!hasSource) {
@@ -895,8 +898,9 @@ export function mcpExplainIntent(input: McpExplainInput, deps: McpLoopbackOption
     console.log(JSON.stringify(entry.descriptor, null, 2));
   }
   if (entry.source === "project" && (entry.decision.status === "unapproved" || entry.decision.status === "changed")) {
-    const staticHint = entry.auth === "static" ? " --from-env <ENV>" : "";
-    console.log(`enable: ${remedy.mcpEnableProject(entry.agent, entry.name)}${staticHint}`);
+    const bindings = entry.auth === "static" ? entry.tokenBindings ?? [] : [];
+    for (const binding of bindings.length > 1 ? bindings : []) console.log(`configure credential: ${setSourceCommand(binding.tokenName)}`);
+    console.log(`enable: ${remedy.mcpEnableProject(entry.agent, entry.name)}${bindings.length === 1 ? " --from-env <ENV>" : ""}`);
   }
   if (entry.source === "project" && entry.decision.status === "approved") {
     console.log(`revoke: runfree mcp revoke ${entry.agent} ${entry.name}`);
