@@ -13,8 +13,8 @@
 // package code executes). Every `npm rebuild` and every `claude`/`pi`
 // invocation this module causes runs inside a throwaway container with
 // `--network none --cap-drop ALL --security-opt no-new-privileges --user
-// 1000:1000`, no environment inherited from the host, and no mount beyond the
-// one caller-named directory. There is no host-side runner function here;
+// <the agent's uid:gid>`, no environment inherited from the host, and no mount
+// beyond the one caller-named directory. There is no host-side runner function here;
 // no Docker CLI is a hard failure (`spawnDocker`'s ENOENT message), never a
 // silent skip.
 
@@ -110,10 +110,13 @@ export function assertAgentSessionIdContract(run: ContractRunner): void {
   throw new Error(`--session-id contract failed (${reason}):\n${output.slice(0, MAX_REPORTED_OUTPUT)}`);
 }
 
-const CONTAINER_FLAGS = [
-  "run", "--rm", "--network", "none", "--cap-drop", "ALL",
-  "--security-opt", "no-new-privileges", "--user", agentUser(), "--entrypoint", "sh",
-] as const;
+// Read on each run, not when the module loads: the user depends on the host.
+function containerFlags(): string[] {
+  return [
+    "run", "--rm", "--network", "none", "--cap-drop", "ALL",
+    "--security-opt", "no-new-privileges", "--user", agentUser(), "--entrypoint", "sh",
+  ];
+}
 
 // Only these name the Docker connection itself; nothing else from the host
 // environment (credentials, proxy variables, tokens) reaches the `docker` CLI
@@ -154,7 +157,7 @@ function spawnDocker(args: readonly string[]): ContractSpawnResult {
 
 /** Live gate: the real agent image, whose tools were rebuilt with --network=none at build time. */
 export function imageContractRunner(image: string): ContractRunner {
-  return (script, uuid) => spawnDocker([...CONTAINER_FLAGS, image, "-c", script, "sh", uuid]);
+  return (script, uuid) => spawnDocker([...containerFlags(), image, "-c", script, "sh", uuid]);
 }
 
 /**
@@ -167,7 +170,7 @@ export function imageContractRunner(image: string): ContractRunner {
  */
 export function lockedToolsContractRunner(toolsDir: string): ContractRunner {
   return (script, uuid) => spawnDocker([
-    ...CONTAINER_FLAGS,
+    ...containerFlags(),
     "-e", "HOME=/tmp",
     "-v", `${toolsDir}:/opt/t`,
     CONTRACT_NODE_IMAGE,
