@@ -25,6 +25,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { agentUser } from "../agent-user.ts";
 import { warn } from "../warnings.ts";
 import { EPHEMERAL_HELPER_FENCE_REQUIRED, runEphemeralHelper, type EphemeralHelperFence } from "./ephemeral-helper.ts";
 import type { RuntimeContext, RuntimeIO } from "./types.ts";
@@ -142,7 +143,7 @@ export function ensureAgentCaBundle(
     purpose: "trust-bundle",
     projectId: input.projectId,
     image: input.helperImage ?? input.agentImage,
-    user: "1000:1000",
+    user: agentUser(),
     command: ["cat", "/etc/ssl/certs/ca-certificates.crt"],
   }, input.helperFence);
   if (extracted.status !== 0) {

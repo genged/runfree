@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 
+import { setAgentUserHostForTest } from "../agent-user.ts";
 import {
   AGENT_PROJECT_IMAGE_ROLE,
   AGENT_RUNTIME_IMAGE_ROLE,
@@ -16,7 +17,6 @@ import {
   SESSION_CONTAINER_RESTART_POLICY,
   SESSION_CONTAINER_SECURITY_OPTIONS,
   SESSION_CONTAINER_STOP_SIGNAL,
-  SESSION_CONTAINER_USER,
 } from "./session-container-contract.ts";
 import {
   assertSessionContainerProof,
@@ -91,7 +91,7 @@ function inspect(value: SessionContainerCreatePlan, options: { running?: boolean
     Args: [...value.record.launchArgs],
     Config: {
       Image: value.record.selectedAgentImageId,
-      User: SESSION_CONTAINER_USER,
+      User: "1000:1000",
       Entrypoint: [value.record.launchPath],
       Cmd: [...value.record.launchArgs],
       StopSignal: SESSION_CONTAINER_STOP_SIGNAL,
@@ -204,6 +204,21 @@ function expectNonTransientRunningFailure(
 }
 
 describe("session container live inspection proof", () => {
+  test("a session is proven against the user its template names, whatever this host's user is", () => {
+    const standard = plan();
+    setAgentUserHostForTest({ platform: "linux", uid: 1500, gid: 1501, vmBackend: false });
+    const mapped = plan();
+    const prove = (value: SessionContainerCreatePlan, user: string) => {
+      const observed = inspect(value, { running: true });
+      observed[0].Config.User = user;
+      return () => validateSessionContainerInspect(JSON.stringify(observed), value, { kind: "provisioning-running" });
+    };
+    expect(prove(mapped, "1500:1501")).not.toThrow();
+    expect(prove(standard, "1000:1000")).not.toThrow();
+    for (const user of ["1000:1000", "1500:1500", "1500", "0:0", ""]) expect(prove(mapped, user), user).toThrow("user differs");
+    expect(prove(standard, "1500:1501")).toThrow("user differs");
+  });
+
   test("accepts the exact selected-image running contract and seals the proof", () => {
     const value = plan();
     const proof = validateSessionContainerInspect(

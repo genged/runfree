@@ -48,6 +48,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
+import { agentUser } from "../../../packages/cli/src/agent-user.ts";
 import { PROJECT_ID_LABEL } from "../../../packages/cli/src/runtime/constants.ts";
 import {
   CONTAINER_LABEL_SCHEMA_LABEL,
@@ -659,7 +660,7 @@ describe("ephemeral helpers are bounded, swept by label under the lock, and pinn
       purpose: "deny-probe",
       projectId: identity.projectId,
       image,
-      user: "1000:1000",
+      user: agentUser(),
       networkId: identity.networkId,
       ip,
       command: ["true"],
@@ -784,7 +785,7 @@ describe("ephemeral helpers are bounded, swept by label under the lock, and pinn
       purpose: "dependency-prep",
       projectId: identity.projectId,
       image,
-      user: "1000:1000",
+      user: agentUser(),
       command: ["true"],
     });
     const created = liveCapture("docker", ["create", ...argv.slice(1)], { env: fixture.env, timeout: 60_000 });

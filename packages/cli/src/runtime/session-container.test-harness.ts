@@ -37,7 +37,6 @@ import {
   SESSION_CONTAINER_RESTART_POLICY,
   SESSION_CONTAINER_SECURITY_OPTIONS,
   SESSION_CONTAINER_STOP_SIGNAL,
-  SESSION_CONTAINER_USER,
 } from "./session-container-contract.ts";
 import { createSessionLaunchTarget } from "./session-launch.ts";
 import {
@@ -51,6 +50,7 @@ import {
   createSessionContainerTemplate,
   createSessionContainerTemplateFromArtifact,
   sessionContainerTemplateInit,
+  sessionContainerTemplateUser,
   type SessionContainerCreatePlan,
   type SessionContainerTemplate,
 } from "./session-container-template.ts";
@@ -129,7 +129,7 @@ export function sessionContainerInspectJsonFixture(
     Args: [...plan.record.launchArgs],
     Config: {
       Image: plan.record.selectedAgentImageId,
-      User: SESSION_CONTAINER_USER,
+      User: sessionContainerTemplateUser(plan.template),
       Entrypoint: [plan.record.launchPath],
       Cmd: [...plan.record.launchArgs],
       StopSignal: SESSION_CONTAINER_STOP_SIGNAL,

@@ -47,6 +47,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
+import { agentUser } from "../../../packages/cli/src/agent-user.ts";
 import { spawnSyncLinked } from "../../../packages/cli/src/runtime/docker-link.ts";
 import { servedSetReadScript } from "../../../packages/cli/src/runtime/session-file-publisher.ts";
 import { validateProxyNftablesTableJson } from "../../../packages/cli/src/proxy-nftables-proof.ts";
@@ -145,7 +146,7 @@ function sessionAgentPid(containerId: string): string {
     "sh",
     "-c",
     'for d in /proc/[0-9]*; do [ "$(awk \'/^PPid:/ { print $2 }\' "$d/status" 2>/dev/null)" = 1 ] && echo "${d#/proc/}"; done; true',
-  ], "1000:1000");
+  ], agentUser());
   const pids = listed.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
   if (listed.status !== 0 || pids.length !== 1) {
     throw new Error(`expected exactly one child of the session init: ${describeOutput(listed.output)}`);
@@ -352,7 +353,7 @@ test("a linked Docker call answers exactly what a one-shot client answers", () =
 describe("runtime topology and capability floor on real Docker", () => {
   test("worktrees created by sandbox Git remain usable on the host and vice versa", () => {
     const sandboxGit = (cwd: string, args: string[]) => {
-      const result = containerExec(sessionId, ["git", "-C", cwd, ...args], "1000:1000");
+      const result = containerExec(sessionId, ["git", "-C", cwd, ...args], agentUser());
       expect(result.status, describeOutput(result.output)).toBe(0);
       return result.stdout;
     };
@@ -470,8 +471,8 @@ describe("runtime topology and capability floor on real Docker", () => {
     }
   }, TEST_TIMEOUT_MS);
 
-  test("the session agent has no NET_ADMIN or NET_RAW, is uid 1000, and setuid stays 1000", () => {
-    expect(inspectField(sessionId, "{{.Config.User}}"), "session numeric user").toContain("1000:1000");
+  test("the session agent has no NET_ADMIN or NET_RAW, runs as the agent user, and setuid does not change that", () => {
+    expect(inspectField(sessionId, "{{.Config.User}}"), "session numeric user").toContain(agentUser());
     expect(inspectField(sessionId, "{{json .HostConfig.SecurityOpt}}"), "session no-new-privileges")
       .toContain("no-new-privileges:true");
     const capDrop = inspectField(sessionId, "{{json .HostConfig.CapDrop}}");
@@ -485,27 +486,28 @@ describe("runtime topology and capability floor on real Docker", () => {
     // init is the process a stop signal reaches first, the agent is the one
     // that does the work.
     const agentPid = sessionAgentPid(sessionId);
+    const [uid, gid] = agentUser().split(":") as [string, string];
     for (const [label, pid] of [["session PID 1 (init)", "1"], ["session agent (init's child)", agentPid]] as const) {
-      const status = containerExec(sessionId, ["awk", "/^(Uid|Gid|NoNewPrivs|CapBnd):/ { print }", `/proc/${pid}/status`], "1000:1000");
+      const status = containerExec(sessionId, ["awk", "/^(Uid|Gid|NoNewPrivs|CapBnd):/ { print }", `/proc/${pid}/status`], agentUser());
       expect(status.status, `could not read ${label} status: ${describeOutput(status.output)}`).toBe(0);
-      expect(procStatusField(status.stdout, "Uid").split(/\s+/)[0], `${label} UID is fixed`).toBe("1000");
-      expect(procStatusField(status.stdout, "Gid").split(/\s+/)[0], `${label} GID is fixed`).toBe("1000");
+      expect(procStatusField(status.stdout, "Uid").split(/\s+/)[0], `${label} UID is fixed`).toBe(uid);
+      expect(procStatusField(status.stdout, "Gid").split(/\s+/)[0], `${label} GID is fixed`).toBe(gid);
       expect(procStatusField(status.stdout, "NoNewPrivs"), `${label} no-new-privileges`).toBe("1");
       const capBnd = procStatusField(status.stdout, "CapBnd");
       expect(capBitSet(capBnd, CAP_NET_ADMIN), `NET_ADMIN remains in ${label} CapBnd`).toBe(false);
       expect(capBitSet(capBnd, CAP_NET_RAW), `NET_RAW remains in ${label} CapBnd`).toBe(false);
     }
 
-    const idProbe = containerExec(sessionId, ["sh", "-lc", 'printf "uid=%s gid=%s\\n" "$(id -u)" "$(id -g)"'], "1000:1000");
-    expect(idProbe.stdout.trim(), "session exec uid/gid fixed").toBe("uid=1000 gid=1000");
+    const idProbe = containerExec(sessionId, ["sh", "-lc", 'printf "uid=%s gid=%s\\n" "$(id -u)" "$(id -g)"'], agentUser());
+    expect(idProbe.stdout.trim(), "session exec uid/gid fixed").toBe(`uid=${agentUser().replace(":", " gid=")}`);
 
-    const setuid = containerExec(sessionId, ["/usr/local/bin/runfree-setuid-id", "-u"], "1000:1000");
+    const setuid = containerExec(sessionId, ["/usr/local/bin/runfree-setuid-id", "-u"], agentUser());
     expect(setuid.status, `setuid probe failed: ${describeOutput(setuid.output)}`).toBe(0);
-    expect(setuid.stdout.trim(), "a setuid helper still runs as uid 1000").toBe("1000");
+    expect(setuid.stdout.trim(), "a setuid helper still runs as the agent uid").toBe(uid);
   }, TEST_TIMEOUT_MS);
 
   test("every agent-home mount parent is an agent-owned directory and the mounts still land", () => {
-    const user = "1000:1000";
+    const user = agentUser();
     for (const dir of agentHomeMountParents()) {
       const stat = containerExec(sessionId, ["stat", "-c", "%F %U:%G %a", dir], user);
       expect(stat.status, `stat ${dir}: ${describeOutput(stat.output)}`).toBe(0);
@@ -530,7 +532,7 @@ describe("runtime topology and capability floor on real Docker", () => {
 
   test("the session runs under Docker's init: Init is true and PID 1 is the daemon's init, not the entry", () => {
     expect(inspectField(sessionId, "{{json .HostConfig.Init}}"), "session HostConfig.Init").toBe("true");
-    const cmdline = containerExec(sessionId, ["cat", "/proc/1/cmdline"], "1000:1000");
+    const cmdline = containerExec(sessionId, ["cat", "/proc/1/cmdline"], agentUser());
     expect(cmdline.status, `could not read session PID 1 cmdline: ${describeOutput(cmdline.output)}`).toBe(0);
     const argv = cmdline.stdout.split("\0");
     expect(argv[0], "session PID 1 is Docker's init").toBe("/sbin/docker-init");
@@ -543,7 +545,7 @@ describe("runtime topology and capability floor on real Docker", () => {
     const top = dockerOrThrow("list the session processes", ["container", "top", sessionId, "-o", "pid,ppid,args"]);
     expect(parseSessionContainerTopHandoff(top, { anchorPid, init: true }), "the entry handed off under the init")
       .toBe("handed-off");
-    const agentCmdline = containerExec(sessionId, ["cat", `/proc/${sessionAgentPid(sessionId)}/cmdline`], "1000:1000");
+    const agentCmdline = containerExec(sessionId, ["cat", `/proc/${sessionAgentPid(sessionId)}/cmdline`], agentUser());
     expect(agentCmdline.stdout.split("\0").slice(0, 2), "the init's child is no longer the entry").not.toContain(SESSION_ENTRY_PATH);
   }, TEST_TIMEOUT_MS);
 

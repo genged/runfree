@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
+import { setAgentUserHostForTest } from "../agent-user.ts";
 import { projectInfo as realProjectInfo, type ProjectInfo } from "../config.ts";
 import { approveNetworkCandidate, approveRuntimeIsolationControl } from "../control/approvals.ts";
 import { captureDesiredPolicyCandidate } from "../control/candidates.ts";
@@ -40,6 +41,7 @@ import {
   createSessionContainerTemplateFromArtifact,
   sessionContainerTemplateForRuntimePlan,
   sessionContainerTemplateInit,
+  sessionContainerTemplateUser,
   sessionContainerTopologyProjectionV2,
   type SessionContainerCreatePlan,
   type SessionContainerCreatePlanInput,
@@ -334,6 +336,26 @@ describe("canonical session-container template", () => {
   test("omits RUNFREE_HOST_SERVICES entirely (not an empty value) when no host services are approved", () => {
     const template = createSessionContainerTemplate(input());
     expect(Object.hasOwn(template.environment, "RUNFREE_HOST_SERVICES")).toBe(false);
+  });
+
+  test("a host user other than uid 1000 is part of the template, survives the artifact, and changes the projection", () => {
+    const identity = { projectId: "0123456789ab", composeProject: COMPOSE_PROJECT };
+    const standard = createSessionContainerTemplate(input());
+    expect(Object.hasOwn(standard, "user")).toBe(false);
+    expect(sessionContainerTemplateUser(standard)).toBe("1000:1000");
+
+    setAgentUserHostForTest({ platform: "linux", uid: 1500, gid: 1501, vmBackend: false });
+    const mapped = createSessionContainerTemplate(input());
+    expect(sessionContainerTemplateUser(mapped)).toBe("1500:1501");
+    expect(sessionContainerTopologyProjectionV2(mapped)).toMatchObject({ createContract: { user: "1500:1501" } });
+    // An older session keeps the user it was created with.
+    expect(sessionContainerTemplateUser(standard)).toBe("1000:1000");
+
+    const stored = JSON.parse(JSON.stringify(mapped)) as Record<string, unknown>;
+    expect(sessionContainerTemplateUser(createSessionContainerTemplateFromArtifact(stored, identity))).toBe("1500:1501");
+    for (const user of ["0:0", "0:1500", "1500:0", "1000:1000", "agent", "", null, 1500]) {
+      expect(() => createSessionContainerTemplateFromArtifact({ ...stored, user }, identity), String(user)).toThrow("invalid contract");
+    }
   });
 
   test("projects the fixed stopped-create and admitted-network contracts", () => {

@@ -117,16 +117,10 @@ jobs:
       - name: Build runtime packages
         run: pnpm run build:runtime
 
-      # The agent container always runs as uid 1000 and bind-mounts the project.
-      # The runner's user is uid 1001, so the agent could not read the test
-      # projects. Same groups as the runner, for the Docker socket.
-      - name: Run the live gate as uid 1000
-        run: |
-          getent passwd 1000 >/dev/null || sudo useradd --uid 1000 --create-home live-gate
-          sudo chown -R 1000 "${GITHUB_WORKSPACE}"
-          sudo setpriv --reuid=1000 --regid=1000 --groups="$(id -G | tr ' ' ',')" \
-            env HOME="$(getent passwd 1000 | cut -d: -f6)" PATH="${PATH}" CI=true \
-            make test-runtime-core TEST_RUNTIME_WORKERS=1
+      # The runner's user is uid 1001, so this also proves the live gate for a
+      # host user other than uid 1000.
+      - name: Run the live gate
+        run: make test-runtime-core TEST_RUNTIME_WORKERS=1
 
   open-pr:
     name: Update the pull request

@@ -489,12 +489,14 @@ The rules are in [MCP rules](security-rules.md#mcp) (`MCP-1` to `MCP-11`).
 
 This protects the host from the agent process. The container is the
 sandbox. The agent runs as an ordinary user, with no way to gain privileges.
+On Linux that is your own uid, so inside its mounts the agent has your access
+to the files. It never runs as root: Runfree refuses to start for uid 0.
 
 ```text
- agent CLI (uid 1000, own sandbox off)
+ agent CLI (ordinary user, own sandbox off)
    |  setuid binary          -> no-new-privileges: no gain
    |  raw socket, change net -> NET_ADMIN, NET_RAW dropped
-   |  reach PID 1            -> same uid 1000: no gain
+   |  reach PID 1            -> same user: no gain
    |  trust the proxy CA     -> read-only bundle; no root needed
    v
  nothing inside the container is a boundary; the mounts and proxy are
@@ -504,7 +506,7 @@ sandbox. The agent runs as an ordinary user, with no way to gain privileges.
 | --- | --- |
 | Gain root through a setuid binary | Fails: `no-new-privileges` |
 | Open a raw socket or change the network | Fails: `NET_ADMIN` and `NET_RAW` dropped |
-| Take over PID 1 | Gains nothing: it runs as the same uid 1000 |
+| Take over PID 1 | Gains nothing: it runs as the same user |
 | Connect to a helper on 127.0.0.1 | Open. The helper must authenticate its callers |
 
 You decide:

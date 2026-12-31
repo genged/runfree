@@ -1,6 +1,7 @@
 import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { assertAgentUserSupported } from "./agent-user.ts";
 import { currentRunfreeSelfInvocation, resolveRunfreeSelfInvocation, type RunfreeSelfInvocation } from "./self-invocation.ts";
 import { assertSessionDisruptionAuthorized } from "./runtime/session-disruption.ts";
 import { captureAsync } from "./runtime/async-capture.ts";
@@ -666,6 +667,7 @@ async function runConfiguredAgent(
   // this only stops the CLI from building a whole runtime to reach a verdict
   // that depends on nothing the runtime produces.
   assertBuiltinLaunchAgent(agentName);
+  assertAgentUserSupported();
   // The reviews below read approved authority, so the gate runs before them:
   // a binding mismatch has to render a review here, not throw out of the
   // provider or service review with an unreadable-approval error.
@@ -785,6 +787,7 @@ export async function reviewHeadlessAgentLaunch(
   options: Readonly<{ verbose?: boolean }>,
 ): Promise<number | undefined> {
   assertBuiltinLaunchAgent(agentName);
+  assertAgentUserSupported();
   await requireUsableApprovalSelection(context, io);
   const providerReview = agentName === "pi"
     ? await reviewPiProvider(context, io, false)

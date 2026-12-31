@@ -12,7 +12,6 @@ export const TOPOLOGY_DIGEST_LABEL = "io.runfree.topology-digest";
 /** @deprecated Legacy containers only. */
 export const RUNTIME_DIGEST_LABEL = "io.runfree.runtime-digest";
 export const RUNFREE_VERSION_LABEL = "io.runfree.version";
-export const AGENT_UID_GID = "1000:1000";
 export const ROOT_UID_GID = "0:0";
 export const PROXY_SERVER_UID_GID = `${PROXY_SERVER_UID}:${PROXY_SERVER_GID}`;
 /**
