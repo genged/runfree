@@ -10,6 +10,7 @@ let tmp: string;
 let installedAdapterPath: string;
 let argvPath: string;
 let countPath: string;
+let browserPath: string;
 let portFilePath: string;
 
 beforeEach(() => {
@@ -26,10 +27,12 @@ beforeEach(() => {
   argvPath = path.join(tmp, "argv.json");
   countPath = path.join(tmp, "count.txt");
   portFilePath = path.join(tmp, "callback-port");
+  browserPath = path.join(tmp, "browser.json");
   fs.writeFileSync(path.join(libexecDir, "codex-real"), [
     "#!/usr/bin/env node",
     'const fs = require("node:fs");',
     "fs.writeFileSync(process.env.RUNFREE_TEST_ARGV_PATH, JSON.stringify(process.argv.slice(2)));",
+    "fs.writeFileSync(process.env.RUNFREE_TEST_BROWSER_PATH, JSON.stringify(process.env.BROWSER ?? null));",
     'fs.appendFileSync(process.env.RUNFREE_TEST_COUNT_PATH, "1\\n");',
     "process.exit(Number(process.env.RUNFREE_TEST_EXIT_STATUS || 0));",
     "",
@@ -40,14 +43,17 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-function runAdapter(args: string[], exitStatus = 0): childProcess.SpawnSyncReturns<string> {
+function runAdapter(args: string[], exitStatus = 0, browser?: string): childProcess.SpawnSyncReturns<string> {
+  const { BROWSER: _hostBrowser, ...hostEnv } = process.env;
   return childProcess.spawnSync(installedAdapterPath, args, {
     encoding: "utf8",
     env: {
-      ...process.env,
+      ...hostEnv,
+      ...(browser === undefined ? {} : { BROWSER: browser }),
       RUNFREE_MCP_OAUTH_CALLBACK_PORT_FILE: portFilePath,
       RUNFREE_TEST_ARGV_PATH: argvPath,
       RUNFREE_TEST_COUNT_PATH: countPath,
+      RUNFREE_TEST_BROWSER_PATH: browserPath,
       RUNFREE_TEST_EXIT_STATUS: String(exitStatus),
     },
   });
@@ -55,6 +61,11 @@ function runAdapter(args: string[], exitStatus = 0): childProcess.SpawnSyncRetur
 
 function capturedArgv(): string[] {
   return JSON.parse(fs.readFileSync(argvPath, "utf8")) as string[];
+}
+
+/** The BROWSER value Codex itself started with; null when unset. */
+function capturedBrowser(): string | null {
+  return JSON.parse(fs.readFileSync(browserPath, "utf8")) as string | null;
 }
 
 describe("Runfree Codex launch adapter", () => {
@@ -94,6 +105,44 @@ describe("Runfree Codex launch adapter", () => {
     const result = runAdapter(["mcp", "list"]);
 
     expect(result.status, result.stderr).toBe(0);
+    expect(capturedArgv()).toEqual(["mcp", "list"]);
+  });
+
+  test.each([
+    ["a path", "/home/agent/.local/bin/chromium"],
+    ["a command line with spaces and TOML escapes", String.raw`chromium --name="a\b" %s`],
+  ])("hides BROWSER (%s) from Codex and restores it for the commands Codex runs", (_label, browser) => {
+    fs.writeFileSync(portFilePath, "47612\n");
+    const result = runAdapter(["prompt with spaces"], 0, browser);
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(capturedBrowser()).toBeNull();
+    expect(capturedArgv()).toEqual([
+      "-c", `shell_environment_policy.set.BROWSER='${browser}'`,
+      "-c", "mcp_oauth_callback_port=47612",
+      "prompt with spaces",
+    ]);
+  });
+
+  test.each([
+    ["a single quote", "chromium' -c model='x"],
+    ["a newline", "chromium\nmodel = 1"],
+    ["a trailing newline", "chromium\n"],
+    ["nothing", ""],
+  ])("leaves BROWSER alone when it holds %s", (_label, browser) => {
+    fs.writeFileSync(portFilePath, "47612\n");
+    const result = runAdapter(["mcp", "list"], 0, browser);
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(capturedBrowser()).toBe(browser);
+    expect(capturedArgv()).toEqual(["-c", "mcp_oauth_callback_port=47612", "mcp", "list"]);
+  });
+
+  test("leaves BROWSER alone without a session callback port", () => {
+    const result = runAdapter(["mcp", "list"], 0, "/usr/bin/chromium");
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(capturedBrowser()).toBe("/usr/bin/chromium");
     expect(capturedArgv()).toEqual(["mcp", "list"]);
   });
 
