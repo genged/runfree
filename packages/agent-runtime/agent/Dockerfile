@@ -205,6 +205,17 @@ RUN chmod 0755 /usr/local/libexec/runfree/claude \
  && ln -s /opt/runfree-agent-tools/node_modules/.bin/pnpm /usr/local/bin/pnpm \
  && ln -s /opt/runfree-agent-tools/node_modules/.bin/tsx /usr/local/bin/tsx
 
+# The `runfree` skill tells the agent how network access works. It is one
+# root-owned file with a link where each agent CLI looks. The per-project agent
+# state mounts hide ~/.claude, ~/.codex, ~/.pi/agent, and ~/.gemini, so the
+# links are in places that they do not cover: Claude Code's managed folder
+# here, and ~/.agents/skills (Codex, Pi, Antigravity) below. Information only.
+COPY skills/runfree/SKILL.md /usr/local/share/runfree/skills/runfree/SKILL.md
+RUN chmod 0755 /usr/local/share/runfree /usr/local/share/runfree/skills /usr/local/share/runfree/skills/runfree \
+ && chmod 0444 /usr/local/share/runfree/skills/runfree/SKILL.md \
+ && install -d -m 0755 /etc/claude-code /etc/claude-code/.claude /etc/claude-code/.claude/skills \
+ && ln -s /usr/local/share/runfree/skills/runfree /etc/claude-code/.claude/skills/runfree
+
 ARG USERNAME=agent
 ARG UID=1000
 ARG GID=1000
@@ -233,6 +244,11 @@ RUN set -eu \
       "/home/${USERNAME}/.local/share/pnpm" \
       "/home/${USERNAME}/.pi"
 # runfree:agent-home-dirs:end
+
+# The agent can add its own skills beside the link, or replace the link in its
+# own home. That changes only what this one container tells itself.
+RUN install -d -m 0755 -o "${USERNAME}" -g "${USERNAME}" "/home/${USERNAME}/.agents" "/home/${USERNAME}/.agents/skills" \
+ && ln -s /usr/local/share/runfree/skills/runfree "/home/${USERNAME}/.agents/skills/runfree"
 
 RUN printf 'export PATH=$PATH:/home/%s/.local/bin\nautoload -Uz compinit && compinit\n' "${USERNAME}" \
       > "/home/${USERNAME}/.zshrc" \

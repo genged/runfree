@@ -65,6 +65,7 @@ export const RUNTIME_ASSET_DESCRIPTORS: readonly RuntimeAssetDescriptor[] = [
   agentImage("agent/mcp-login.sh"),
   agentImage("agent/session-entry.sh"),
   agentImage("agent/session-ready-probe.cjs"),
+  agentImage("agent/skills/runfree/SKILL.md"),
   agentImage("agent/agent-tools/package-lock.json"),
   agentImage("agent/agent-tools/package.json"),
   { path: "agent-user/Dockerfile", roles: ["agent-user-image"] as const },

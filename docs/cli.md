@@ -125,6 +125,29 @@ arguments. An unknown flag, such as `runfree claude --resume`, is refused with
 `Unknown argument` before any project or Docker work; use `runfree resume` to
 resume a conversation.
 
+### What the agent knows about the sandbox
+
+The agent image holds a `runfree` skill that Claude Code, Codex, Pi, and
+Antigravity find on their own. It tells the agent how network access works
+here: what a proxy refusal looks like (most tools show it as a certificate
+error for `blocked.invalid`), that a retry does not get past it, that tokens in its environment are placeholders, and how to ask you for access.
+
+So when a host is refused, expect the agent to name the exact host, say what it
+needs it for, and wait. Allow the host, then tell the agent:
+
+```bash
+runfree service enable node --read-only
+runfree host add <host>
+```
+
+Use `service enable` when a [service](#services) covers the host, and
+`host add` for a single host. Both apply to a running session, so the agent
+continues in the same conversation.
+
+The skill is information only. It grants nothing, holds no project policy,
+credentials, or host paths, and an agent can ignore it. The file is root-owned
+and read-only in the image.
+
 ### Find and stop sessions
 
 ```bash
