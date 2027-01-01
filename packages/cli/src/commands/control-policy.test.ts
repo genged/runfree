@@ -75,8 +75,8 @@ describe("policy and control command parsing", () => {
   });
 
   test("subcommands reject unrelated flags and valid inspection reaches runtime context", async () => {
-    await expect(runCommandApp(strictContext(), ["policy", "status", "--json"], async () => 0))
-      .rejects.toMatchObject({ message: expect.stringContaining("Unknown argument: json") });
+    await expect(runCommandApp(strictContext(), ["policy", "status", "--local"], async () => 0))
+      .rejects.toMatchObject({ message: expect.stringContaining("Unknown argument: local") });
     await expect(runCommandApp(strictContext(), ["policy", "use-approved", "--project"], async () => 0))
       .rejects.toMatchObject({ message: expect.stringContaining("Unknown argument: project") });
     await expect(runCommandApp(strictContext(), ["policy", "diff", "--project"], async () => 0))

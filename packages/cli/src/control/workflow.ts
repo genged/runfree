@@ -48,6 +48,7 @@ import {
 } from "./host-service-approval-admission.ts";
 import {
   captureDesiredPolicyCandidate,
+  readDesiredPolicyLayer,
   verifyDesiredPolicyCandidate,
   type DesiredPolicyCandidate,
 } from "./candidates.ts";
@@ -77,6 +78,7 @@ import {
   compiledPolicyBase,
 } from "./effective.ts";
 import { projectHasLiveSessions } from "../runtime/live-sessions.ts";
+import { tryAcquireProjectLifecycleLockWithRetry } from "../runtime/sessions.ts";
 import { remedy } from "../remedies.ts";
 
 type QuiescedCandidate<T> = {
@@ -252,38 +254,57 @@ export async function captureQuiescedImageBuildCandidate(
   return captured.value;
 }
 
-export async function captureQuiescedProjectControlCandidates(
+export type DesiredControlInspection = { digest?: string; error?: string };
+export type DesiredControlInspections = {
+  image: DesiredControlInspection;
+  local: DesiredControlInspection;
+  project: DesiredControlInspection;
+  runtime: DesiredControlInspection;
+};
+
+/**
+ * The digest of each desired control as its file reads now, for status only.
+ * It runs beside live sessions and holds the lifecycle lock so that it never
+ * sees a typed change halfway (file written, approval not yet). Each control
+ * is judged alone: one broken file says nothing about the others.
+ *
+ * `read` runs under the same lock. When another command keeps the lock, no
+ * control is judged and `read` runs without it. Nothing here may approve, select or
+ * migrate, and no caller may use these digests as a reviewed candidate.
+ */
+export async function inspectDesiredControls<T>(
   context: RuntimeContext,
-  io: RuntimeIO,
-): Promise<{
-  image?: NarrowImageBuildCandidate;
-  network: DesiredPolicyCandidate;
-  project: ReturnType<typeof projectInfo>;
-  runtimeSubject: ControlSubject;
-}> {
-  const captured = await withQuiescedProject(context, io, (): QuiescedCandidate<{
-    image?: NarrowImageBuildCandidate;
-    network: DesiredPolicyCandidate;
-    project: ReturnType<typeof projectInfo>;
-    runtimeSubject: ControlSubject;
-  }> => {
-    const project = projectInfo(context.projectRoot, context.env);
-    const build = agentBuildConfig(project.config);
-    const image = build && classifyAgentBuildContext(context.projectRoot, build) === "narrow"
-      ? captureNarrowImageBuildCandidate(context.projectRoot, build, project.paths.controlCandidatesDir)
-      : undefined;
+  read: () => T,
+  lockRetry?: { attempts?: number; delayMs?: number },
+): Promise<{ controls?: DesiredControlInspections; value: T }> {
+  const lock = await tryAcquireProjectLifecycleLockWithRetry(context, lockRetry);
+  if (!lock) return { value: read() };
+  const inspect = (digest: () => string | undefined): DesiredControlInspection => {
+    try {
+      const value = digest();
+      return value === undefined ? {} : { digest: value };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  };
+  try {
     return {
-      checkoutFingerprint: checkoutFingerprint(context.projectRoot),
-      value: {
-        project,
-        network: captureDesiredPolicyCandidate(context.projectRoot, project.paths.controlCandidatesDir),
-        runtimeSubject: runtimeIsolationControlSubject(project.config),
-        ...(image ? { image } : {}),
+      value: read(),
+      controls: {
+        project: inspect(() => readDesiredPolicyLayer(context.projectRoot, "project").subject.digest),
+        local: inspect(() => readDesiredPolicyLayer(context.projectRoot, "local").subject.digest),
+        runtime: inspect(() => runtimeIsolationControlSubject(projectInfo(context.projectRoot, context.env).config).digest),
+        image: inspect(() => {
+          const project = projectInfo(context.projectRoot, context.env);
+          const build = agentBuildConfig(project.config);
+          if (!build || classifyAgentBuildContext(context.projectRoot, build) !== "narrow") return undefined;
+          return captureNarrowImageBuildCandidate(context.projectRoot, build, project.paths.controlCandidatesDir).subject.digest;
+        }),
       },
     };
-  });
-  assertCheckoutUnchanged(context.projectRoot, captured.checkoutFingerprint);
-  return captured.value;
+  } finally {
+    lock.release();
+  }
 }
 
 export async function approveImageBuild(

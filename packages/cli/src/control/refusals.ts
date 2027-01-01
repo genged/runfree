@@ -53,3 +53,22 @@ export function isControlApprovalUnusableError(error: unknown): error is Control
   return error instanceof ControlApprovalUnusableError
     || (error instanceof Error && (error as { code?: unknown }).code === "control-approval-unusable");
 }
+
+/**
+ * Why a typed policy change refused the desired files. `policy-drift`: a file
+ * differs from its approval, or changed during the change. `policy-unreadable`:
+ * a file is missing or is not a valid policy file. `approval-missing`: the
+ * layer was never approved.
+ */
+export type DesiredPolicyRefusalCode = "approval-missing" | "policy-drift" | "policy-unreadable";
+
+export class DesiredPolicyRefusal extends CliError {
+  readonly code: DesiredPolicyRefusalCode;
+
+  constructor(code: DesiredPolicyRefusalCode, message: string, options?: ErrorOptions) {
+    super(message, 1);
+    this.name = "DesiredPolicyRefusal";
+    this.code = code;
+    if (options?.cause !== undefined) this.cause = options.cause;
+  }
+}

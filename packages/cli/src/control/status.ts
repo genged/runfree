@@ -15,7 +15,7 @@ import {
 } from "./approvals.ts";
 import { approvalReadRefusal } from "./approval-read.ts";
 import { isControlApprovalUnusableError } from "./refusals.ts";
-import { discoverLiveProxyId } from "./activation.ts";
+import { discoverLiveProxyId, readLiveProxyReceipts } from "./activation.ts";
 import { compareCompiledAuthority } from "./comparator.ts";
 import { compileDesiredPolicies, type CompiledDesiredPolicy } from "./compiler.ts";
 // The review body and its change description live beside the review surface
@@ -33,14 +33,31 @@ import {
 } from "./effective.ts";
 import {
   captureQuiescedDesiredPolicyCandidate,
-  captureQuiescedProjectControlCandidates,
+  inspectDesiredControls,
+  type DesiredControlInspection,
 } from "./workflow.ts";
 import type { DesiredNetworkPolicyJson } from "@runfree/runtime-contracts/desired-network-policy";
 
 export type NetworkLayerControlStatus = {
   approvedDigest?: string;
   desiredDigest?: string;
-  drift: "absent" | "approved" | "invalid" | "pending";
+  /**
+   * `unknown`: the file could not be judged now, because another Runfree
+   * command holds the project lock. It says nothing about the file.
+   */
+  drift: "absent" | "approved" | "invalid" | "pending" | "unknown";
+  /** Why the file is `invalid`. */
+  error?: string;
+};
+
+/** What the running proxy itself reports, read now; never the saved receipt. */
+export type ProxyControlStatus = {
+  /** The request proxy and the verified firewall both run the selected generation. */
+  live: boolean;
+  requestProxyGeneration?: string;
+  firewallGeneration?: string;
+  /** `undefined` when Docker could not say. */
+  running: boolean | undefined;
 };
 
 export type ControlStatus = {
@@ -57,6 +74,7 @@ export type ControlStatus = {
   converged?: ConvergedPolicyReceipt;
   /** Whether a proxy container is running right now. Qualifies `converged`. */
   proxyLive: boolean;
+  proxy: ProxyControlStatus;
   convergenceError?: string;
   desiredError?: string;
   layers: {
@@ -182,28 +200,83 @@ function inspectApprovalRecord(context: RuntimeContext): {
   };
 }
 
-export async function inspectControlStatus(context: RuntimeContext, io: RuntimeIO): Promise<ControlStatus> {
-  const { approvalError, read, selection } = inspectApprovalRecord(context);
-  let active: ReturnType<typeof readActiveControlSelection>;
-  let generation: ReturnType<typeof verifyEffectivePolicyGeneration> | undefined;
-  let activeError: string | undefined;
-  try {
-    active = readActiveControlSelection(context.project);
-    generation = active ? verifyEffectivePolicyGeneration(context.project, active.controlGeneration) : undefined;
-  } catch (error) {
-    activeError = errorMessage(error);
+function layerStatus(
+  desired: DesiredControlInspection | undefined,
+  approvedDigest: string | undefined,
+  absentIsValid = false,
+): NetworkLayerControlStatus {
+  const approved = approvedDigest ? { approvedDigest } : {};
+  if (!desired) return { ...approved, drift: "unknown" };
+  if (desired.digest !== undefined) {
+    return { desiredDigest: desired.digest, ...approved, drift: desired.digest === approvedDigest ? "approved" : "pending" };
   }
+  if (desired.error === undefined && absentIsValid && approvedDigest === undefined) return { drift: "absent" };
+  return { ...approved, drift: "invalid", ...(desired.error === undefined ? {} : { error: desired.error }) };
+}
+
+function inspectProxyControl(
+  context: RuntimeContext,
+  io: RuntimeIO,
+  selected: { controlGeneration: string; policyGeneration: string } | undefined,
+): ProxyControlStatus {
+  let proxyId: string | undefined;
+  try {
+    proxyId = discoverLiveProxyId(context, io);
+  } catch {
+    return { live: false, running: undefined };
+  }
+  if (proxyId === undefined) return { live: false, running: false };
+  let receipts: ReturnType<typeof readLiveProxyReceipts>;
+  try {
+    receipts = readLiveProxyReceipts(context, io, proxyId);
+  } catch {
+    // No answer is not an acknowledgement.
+  }
+  const runs = (receipt: { controlGeneration?: string; policyGeneration?: string } | undefined): boolean =>
+    selected !== undefined
+    && receipt?.controlGeneration === selected.controlGeneration
+    && receipt.policyGeneration === selected.policyGeneration;
+  return {
+    live: runs(receipts?.requestProxy) && runs(receipts?.firewall) && receipts?.firewall?.rulesetVerified === true,
+    ...(receipts?.requestProxy?.controlGeneration ? { requestProxyGeneration: receipts.requestProxy.controlGeneration } : {}),
+    ...(receipts?.firewall?.controlGeneration ? { firewallGeneration: receipts.firewall.controlGeneration } : {}),
+    running: true,
+  };
+}
+
+/** Read-only: it approves, selects and migrates nothing, and runs beside live sessions. */
+export async function inspectControlStatus(
+  context: RuntimeContext,
+  io: RuntimeIO,
+  options: { lockRetry?: { attempts?: number; delayMs?: number } } = {},
+): Promise<ControlStatus> {
+  const readHostState = () => {
+    let active: ReturnType<typeof readActiveControlSelection>;
+    let generation: ReturnType<typeof verifyEffectivePolicyGeneration> | undefined;
+    let activeError: string | undefined;
+    try {
+      active = readActiveControlSelection(context.project);
+      generation = active ? verifyEffectivePolicyGeneration(context.project, active.controlGeneration) : undefined;
+    } catch (error) {
+      activeError = errorMessage(error);
+    }
+    return { ...inspectApprovalRecord(context), active, activeError, generation };
+  };
+  const { controls, value: hostState } = await inspectDesiredControls(context, readHostState, options.lockRetry);
+  const desiredError = controls
+    ? [controls.project.error, controls.local.error, controls.runtime.error, controls.image.error]
+        .filter((error) => error !== undefined).join("\n") || undefined
+    : "another Runfree runtime lifecycle or control change is in progress; run the command again";
+  const { active, activeError, approvalError, generation, read, selection } = hostState;
+  const proxy = inspectProxyControl(context, io, active && generation
+    ? { controlGeneration: active.controlGeneration, policyGeneration: generation.policyGeneration }
+    : undefined);
   // The receipt is cleared only when the generation changes, and the generation
   // no longer moves on a reboot. Reporting it without checking live state would
   // print "(ruleset verified)" with no proxy running. This is display only —
   // enforcement re-reads live proxy state on its own paths — but the display
   // must not outlive the thing it describes.
-  let proxyLive: boolean;
-  try {
-    proxyLive = discoverLiveProxyId(context, io) !== undefined;
-  } catch {
-    proxyLive = false;
-  }
+  const proxyLive = proxy.running === true;
   let converged: ConvergedPolicyReceipt | undefined;
   let convergenceError: string | undefined;
   try {
@@ -211,32 +284,14 @@ export async function inspectControlStatus(context: RuntimeContext, io: RuntimeI
   } catch (error) {
     convergenceError = errorMessage(error);
   }
-  const layer = (
-    desiredDigest: string | undefined,
-    approvedDigest: string | undefined,
-    absentIsValid = false,
-  ): NetworkLayerControlStatus => ({
-    ...(desiredDigest ? { desiredDigest } : {}),
-    ...(approvedDigest ? { approvedDigest } : {}),
-    drift: desiredDigest === undefined
-      ? absentIsValid && approvedDigest === undefined ? "absent" : "invalid"
-      : desiredDigest === approvedDigest ? "approved" : "pending",
-  });
-  let candidates: Awaited<ReturnType<typeof captureQuiescedProjectControlCandidates>> | undefined;
-  let desiredError: string | undefined;
-  try {
-    candidates = await captureQuiescedProjectControlCandidates(context, io);
-  } catch (error) {
-    desiredError = errorMessage(error);
-  }
   return {
     layers: {
-      project: layer(candidates?.network.projectSubject.digest, selection?.subjects["network-project"]?.digest),
-      local: layer(candidates?.network.localSubject.digest, selection?.subjects["network-local"]?.digest),
+      project: layerStatus(controls?.project, selection?.subjects["network-project"]?.digest),
+      local: layerStatus(controls?.local, selection?.subjects["network-local"]?.digest),
     },
     subjects: {
-      runtimeIsolation: layer(candidates?.runtimeSubject.digest, selection?.subjects["runtime-isolation"]?.digest),
-      imageBuild: layer(candidates?.image?.subject.digest, selection?.subjects["image-build"]?.digest, true),
+      runtimeIsolation: layerStatus(controls?.runtime, selection?.subjects["runtime-isolation"]?.digest),
+      imageBuild: layerStatus(controls?.image, selection?.subjects["image-build"]?.digest, true),
     },
     approvalRead: read.kind,
     ...(selection ? { approvalSetDigest: approvalSetDigest(selection) } : {}),
@@ -244,6 +299,7 @@ export async function inspectControlStatus(context: RuntimeContext, io: RuntimeI
     ...(desiredError ? { desiredError } : {}),
     ...(activeError ? { activeError } : {}),
     proxyLive,
+    proxy,
     ...(converged && proxyLive ? { converged } : {}),
     ...(convergenceError ? { convergenceError } : {}),
     ...(active && generation

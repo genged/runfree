@@ -109,7 +109,7 @@ Discover needed hosts without editing policy:
   runfree audit off
 
 Diagnose blocked requests:
-  runfree doctor [--post-failure] [--tail <lines>]`;
+  runfree doctor [--post-failure | --json] [--tail <lines>]`;
 }
 
 function helpCredentials(): string {
@@ -399,7 +399,7 @@ Runfree inbox:
   runfree inbox clean [--all]     Remove old or all Runfree-minted inbox files
 
 Network policy:
-  runfree policy status
+  runfree policy status [--json]
       Show desired, approved, and selected effective control identities
   runfree policy diff [--project | --local] [--json]
       Classify desired drift against exact host-owned approval
@@ -409,6 +409,8 @@ Network policy:
       Show desired, approved, and effective host semantics, provenance, approvals, and pending changes
   runfree policy approve [--project | --local] [--subject-digest sha256:...]
       Approve exactly one desired policy subject; full digest is required non-interactively
+  runfree policy apply --from-file <file> [--json]
+      Replace the whole project layer with a host file, in one change; what the file leaves out is removed
   runfree policy use-approved
       Compile and select an effective policy generation only from approved controls
   runfree control approve <network-project|network-local|runtime-isolation|image-build> --subject-digest sha256:...
@@ -513,7 +515,7 @@ MCP servers:
 
 Proxy and diagnostics:
   runfree runtime reload-policy [--force]  Reload runtime policy and sync credentials; a proxy restart refuses live sessions unless --force
-  runfree doctor [--post-failure] [--tail <lines>]
+  runfree doctor [--post-failure | --json] [--tail <lines>]
       Diagnose blocked proxy hosts from structured proxy denial events (with
       request counts, most recent first) and suggest exact host add/rules
       commands, including method widening for request-rule denials;

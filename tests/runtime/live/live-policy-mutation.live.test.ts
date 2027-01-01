@@ -13,6 +13,7 @@
 // a leak and fails; an in-tunnel 403 passes; a connection-level failure passes
 // only when the proxy independently recorded denying that host in the window.
 
+import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
@@ -223,5 +224,74 @@ describe("typed desired-policy mutations converge live sessions without restart 
       const probe = sessionCurl(session.containerId, MUTATION_HOST);
       assertDeniedWithEvidence(probe, proxyId, denialWindowStart, `session ${index + 1} after host remove`);
     }
+  }, TEST_TIMEOUT_MS);
+
+  test("policy apply is taken up by the running proxy with the sessions still running", async () => {
+    type HostRule = Record<string, unknown>;
+    type Selection = { hostRules?: Record<string, HostRule>; skippedHosts?: string[]; writeMode?: string };
+    const policy = JSON.parse(fs.readFileSync(path.join(fixture.projectRoot, ".runfree", "network-policy.json"), "utf8")) as {
+      hosts: string[];
+      requests?: Record<string, HostRule>;
+      services?: Record<string, { selection?: Selection }>;
+    };
+    // The file states the whole layer: what the project has now, plus one host.
+    const services = Object.fromEntries(Object.entries(policy.services ?? {}).map(([id, entry]) => [id, entry.selection ?? {}]));
+    const hosts = Object.fromEntries(policy.hosts.map((host) => {
+      const { gitPush, methods, pathPrefixes, writeAction } = policy.requests?.[host] ?? {};
+      const rules = Object.fromEntries(Object.entries({ gitPush: gitPush === "deny" ? gitPush : undefined, methods, pathPrefixes, writeAction })
+        .filter(([, value]) => value !== undefined));
+      return [host, Object.keys(rules).length > 0 ? { rules } : {}];
+    }));
+    const inputPath = path.join(fixture.ownerRoot, "policy-apply.json");
+    const apply = (input: object) => {
+      fs.writeFileSync(inputPath, JSON.stringify({ version: 1, services, ...input }), { mode: 0o600 });
+      const result = fixture.runfree(["policy", "apply", "--from-file", inputPath, "--json"]);
+      expect(result.status, `policy apply failed: ${describeOutput(result.output)}`).toBe(0);
+      return JSON.parse(result.stdout) as Record<string, unknown>;
+    };
+    const proxyBefore = containerIdentity(proxyId);
+    const sessionsBefore = handles.map((handle) => containerIdentity(handle.session.containerId));
+    const session = handles[0].session;
+
+    const added = apply({ hosts: { ...hosts, [MUTATION_HOST]: {} } });
+    expect(added).toMatchObject({ ok: true, outcome: "live", hosts: { added: [MUTATION_HOST], removed: [] }, services: { removed: [] } });
+    const reachable = docker([
+      "exec", session.containerId, "zsh", "-lc",
+      curlProbeCommand(`https://${MUTATION_HOST}/`, { maxTimeSeconds: 20, retries: 2, insecure: true }),
+    ]);
+    expect(
+      answeredByUpstream(parseProbeAnswer(reachable.stdout)),
+      `the applied host was not reachable from the live session: ${describeOutput(reachable.output)}`,
+    ).toBe(true);
+
+    const readStatus = () => JSON.parse(fixture.runfree(["policy", "status", "--json"]).stdout) as Record<string, unknown>;
+    expect(readStatus()).toMatchObject({
+      layers: { project: { state: "approved", selected: true } },
+      proxy: { running: true, live: true },
+      selectedGeneration: added.generation,
+    });
+
+    const denialWindowStart = new Date().toISOString();
+    expect(apply({ hosts })).toMatchObject({ outcome: "live", hosts: { added: [], removed: [MUTATION_HOST] } });
+    assertDeniedWithEvidence(sessionCurl(session.containerId, MUTATION_HOST), proxyId, denialWindowStart, "after policy apply removed it");
+    expect(apply({ hosts })).toMatchObject({ outcome: "live", changed: false });
+    const doctor = JSON.parse(fixture.runfree(["doctor", "--json"]).stdout) as { refusals: unknown[] };
+    expect(doctor.refusals).toContainEqual(expect.objectContaining({ host: MUTATION_HOST, status: "missing" }));
+
+    // An agent edit shows up beside the live session, and is refused.
+    const policyPath = path.join(fixture.projectRoot, ".runfree", "network-policy.json");
+    const clean = fs.readFileSync(policyPath, "utf8");
+    fs.writeFileSync(policyPath, JSON.stringify({ ...JSON.parse(clean), hosts: [...policy.hosts, MUTATION_HOST].sort() }));
+    try {
+      expect(readStatus()).toMatchObject({ layers: { project: { state: "pending" } }, proxy: { live: true } });
+      const refused = fixture.runfree(["policy", "apply", "--from-file", inputPath, "--json"]);
+      expect(refused.status).toBe(1);
+      expect(JSON.parse(refused.stdout)).toMatchObject({ ok: false, outcome: "refused", error: { code: "policy-drift" } });
+    } finally {
+      fs.writeFileSync(policyPath, clean);
+    }
+
+    assertIdentityUnchanged(proxyBefore, "proxy after policy apply");
+    for (const [index, before] of sessionsBefore.entries()) assertIdentityUnchanged(before, `live session ${index + 1} after policy apply`);
   }, TEST_TIMEOUT_MS);
 });

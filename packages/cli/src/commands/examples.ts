@@ -176,9 +176,14 @@ export const COMMAND_EXAMPLES = {
     { cmd: "runfree mcp rules claude my-server --tool create_issue --write ask", blurb: "Hold one side-effecting tool for approval" },
     { cmd: "runfree mcp revoke claude my-server", blurb: "Remove the approval and the OAuth hosts mcp enable added" },
   ],
+  policy: [
+    { cmd: "runfree policy apply --from-file ~/policies/app.json", blurb: "Replace the project policy with the file, in one change" },
+    { cmd: "runfree policy apply --from-file ~/policies/app.json --json", blurb: "Do the same and print the result as JSON" },
+  ],
   doctor: [
     { cmd: "runfree doctor", blurb: "Diagnose blocked proxy hosts from recent proxy logs" },
     { cmd: "runfree doctor --tail 500", blurb: "Scan more proxy log lines" },
+    { cmd: "runfree doctor --json", blurb: "List every refusal in the scanned lines as JSON" },
     { cmd: "runfree doctor --post-failure", blurb: "Quiet mode for end-of-session hooks" },
   ],
 } satisfies Record<string, readonly CommandExample[]>;

@@ -149,7 +149,7 @@ function hasPermissionField(rule: RequestPolicyJson): boolean {
  * rule (compiler.ts applies direct rules last). Pure: callers decide what to
  * do with each.
  */
-function directRulesOverService(
+export function directRulesOverService(
   policy: DesiredNetworkPolicyJson,
   entry: DesiredServiceEntry,
 ): Array<{ direct: RequestPolicyJson; host: string; serviceRule: RequestPolicyJson }> {
@@ -272,6 +272,73 @@ export function directTokenConflictMessage(input: {
   ].join("\n");
 }
 
+/**
+ * Gives `policy`'s direct tokens that the service `id` also declares to the
+ * service. Edits `policy`; returns the notices. Refuses a token whose
+ * destinations differ.
+ */
+export function transferDirectTokens(
+  policy: DesiredNetworkPolicyJson,
+  service: { entry: DesiredServiceEntry; id: string; layer: DesiredPolicyLayer; sourceArgs?: string },
+): string[] {
+  const { entry, id, layer, sourceArgs } = service;
+  const notices: string[] = [];
+  // A token has exactly one owner in the compiled policy. A direct token of
+  // the same name is the pre-service form of the same credential
+  // destination: legacy migration keeps every legacy token direct precisely
+  // because it cannot prove which enable created it. Enabling the service is
+  // that proof, so transfer an identical destination to the service instead
+  // of writing a policy that cannot compile. A destination that differs is
+  // not this service's to take, and silently dropping it would move where a
+  // credential is injected.
+  const directTokens = policy.tokens;
+  if (directTokens) {
+    for (const [tokenName, token] of Object.entries(entry.resolved.tokens ?? {})) {
+      const direct = directTokens[tokenName];
+      if (direct === undefined) continue;
+      if (!sameTokenDestination(direct, token)) {
+        throw new CliError(directTokenConflictMessage({
+          direct,
+          entry,
+          id,
+          layer,
+          service: token,
+          sourceArgs,
+          tokenName,
+        }));
+      }
+      if (direct.description !== token.description) {
+        notices.push(`token ${tokenName}: the direct token had the same destinations as service ${id} and now belongs to the service; its description changes to ${
+          JSON.stringify(token.description)}; service disable removes it`);
+      }
+      delete directTokens[tokenName];
+    }
+    if (Object.keys(directTokens).length === 0) delete policy.tokens;
+  }
+  return notices;
+}
+
+/** Refuses a service whose token the other layer already defines directly. */
+export function assertNoOtherLayerTokenConflict(
+  service: { entry: DesiredServiceEntry; id: string; sourceArgs?: string },
+  others: readonly DesiredNetworkPolicyJson[],
+  otherLayerName: DesiredPolicyLayer,
+): void {
+  for (const [tokenName, token] of Object.entries(service.entry.resolved.tokens ?? {})) {
+    const direct = others.map((other) => other.tokens?.[tokenName]).find((candidate) => candidate !== undefined);
+    if (direct === undefined) continue;
+    throw new CliError(directTokenConflictMessage({
+      direct,
+      entry: service.entry,
+      id: service.id,
+      layer: otherLayerName,
+      service: token,
+      sourceArgs: service.sourceArgs,
+      tokenName,
+    }));
+  }
+}
+
 export function reconcileDesiredService(
   current: DesiredNetworkPolicyJson,
   mutation: DesiredServiceMutation,
@@ -326,38 +393,7 @@ export function reconcileDesiredService(
       }
     }
     if (policy.requests && Object.keys(policy.requests).length === 0) delete policy.requests;
-    // A token has exactly one owner in the compiled policy. A direct token of
-    // the same name is the pre-service form of the same credential
-    // destination: legacy migration keeps every legacy token direct precisely
-    // because it cannot prove which enable created it. Enabling the service is
-    // that proof, so transfer an identical destination to the service instead
-    // of writing a policy that cannot compile. A destination that differs is
-    // not this service's to take, and silently dropping it would move where a
-    // credential is injected.
-    const directTokens = policy.tokens;
-    if (directTokens) {
-      for (const [tokenName, token] of Object.entries(entry.resolved.tokens ?? {})) {
-        const direct = directTokens[tokenName];
-        if (direct === undefined) continue;
-        if (!sameTokenDestination(direct, token)) {
-          throw new CliError(directTokenConflictMessage({
-            direct,
-            entry,
-            id,
-            layer,
-            service: token,
-            sourceArgs: mutation.sourceArgs,
-            tokenName,
-          }));
-        }
-        if (direct.description !== token.description) {
-          notices.push(`token ${tokenName}: the direct token had the same destinations as service ${id} and now belongs to the service; its description changes to ${
-            JSON.stringify(token.description)}; service disable removes it`);
-        }
-        delete directTokens[tokenName];
-      }
-      if (Object.keys(directTokens).length === 0) delete policy.tokens;
-    }
+    notices.push(...transferDirectTokens(policy, { entry, id, layer, sourceArgs: mutation.sourceArgs }));
   } else {
     if (!policy.services?.[id]) throw new CliError(`${id} service is not enabled in the selected desired policy layer`);
     delete policy.services[id];
@@ -455,19 +491,11 @@ export async function mutateDesiredService(
       // with the same explanation the same-layer conflict gives, instead of
       // the compiler's one line. Either copy of the other layer counts.
       if (mutation.kind === "enable") {
-        for (const [tokenName, service] of Object.entries(mutation.entry.resolved.tokens ?? {})) {
-          const direct = approvedOther.tokens?.[tokenName] ?? desiredLayerPolicy(before, other).tokens?.[tokenName];
-          if (direct === undefined) continue;
-          throw new CliError(directTokenConflictMessage({
-            direct,
-            entry: mutation.entry,
-            id: planned.id,
-            layer: other,
-            service,
-            sourceArgs: mutation.sourceArgs,
-            tokenName,
-          }));
-        }
+        assertNoOtherLayerTokenConflict(
+          { entry: mutation.entry, id: planned.id, sourceArgs: mutation.sourceArgs },
+          [approvedOther, desiredLayerPolicy(before, other)],
+          other,
+        );
       }
       // Schema validation alone cannot see cross-layer ownership: only the
       // compiler resolves project and local together. Compile the planned pair

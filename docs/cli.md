@@ -43,6 +43,14 @@ and torn down first, and a second signal shortens the stop grace to none.
 `runfree run` stops its session first and exits 67 (see
 [Headless runs](#headless-runs)).
 
+`runfree doctor --json`, `runfree policy status --json`, and
+`runfree policy apply --from-file <file> --json` print one JSON object on stdout, also when they
+fail. It holds `version` (now `1`) and `ok`. When `ok` is `false`,
+`error.code` is a fixed code and `error.message` is the text for people. The
+`runfree error:` line and the exit status stay the same as without `--json`.
+A wrong flag or a missing argument is refused before the command starts and
+prints no JSON.
+
 `RUNFREE_TIMINGS=1` adds `timing:` lines on stderr: one per lifecycle phase,
 and one `startup-ops` line per subprocess category with its count and total
 time. A category is the command name plus, for Docker, its subcommand; never
@@ -483,6 +491,7 @@ approval for the same content.
 
 ```bash
 runfree policy status
+runfree policy status --json
 runfree policy diff --project
 runfree policy diff --local --json
 runfree policy review --project
@@ -497,6 +506,105 @@ Interactive approval shows the canonical subject before confirmation.
 Non-interactive approval requires the full exact subject digest. `--yes`, short
 digests, approval-set digests, control-generation digests, and policy-generation
 digests are not approval substitutes.
+
+`policy status` only reads. It approves and selects nothing, and it also works
+beside live sessions. `--json` prints these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `layers.project`, `layers.local`, `layers.runtime`, `layers.image` | One object per layer, with the fields below. |
+| `state` | `approved`; `pending` (the file differs from what was approved, or was never approved); `invalid` (the file cannot be read as a policy); `absent` (the project has no such layer); or `unknown` (another Runfree command holds the project lock; try again). |
+| `desiredDigest`, `approvedDigest` | The file's digest and the approved digest, or `null`. |
+| `selected` | `true` when the approved content is in the selected effective policy generation. |
+| `error` | Why the layer is `invalid`. |
+| `approvalRecord` | The state of the saved approvals: `valid`, `missing`, or why they cannot be used. |
+| `selectedGeneration` | The selected effective policy generation, or `null`. |
+| `proxy.running` | Whether the proxy runs; `null` when Docker could not say. |
+| `proxy.live` | `true` when the running proxy and its firewall both report the selected effective policy generation. |
+| `proxy.requestProxyGeneration`, `proxy.firewallGeneration` | The effective policy generation each one reports, or `null`. |
+| `problems` | Errors that kept a part from being read: `desired`, `approvals`, `effective`. |
+
+`policy diff`, `policy review`, and `policy approve` still refuse while a
+session runs. So `policy status` shows an agent's edit at once, but you can
+approve it only after the session ends.
+
+### Apply a whole project policy from a file
+
+```bash
+runfree policy apply --from-file <file>
+runfree policy apply --from-file <file> --json
+```
+
+`policy apply` replaces the whole project layer with what the file says, in
+one change: one write, one approval, one activation. If any entry is refused,
+nothing changes. **What the file leaves out is removed**, including services
+such as `agent-claude` or `github`, so list every service and host you want to
+keep. The result names everything that was removed.
+
+```json
+{
+  "version": 1,
+  "services": {
+    "github": { "hostRules": { "github.com": { "gitPush": "deny" } } },
+    "node": { "writeMode": "read-only", "skippedHosts": [] }
+  },
+  "hosts": {
+    "pypi.org": {},
+    "api.example.com": { "rules": { "methods": ["GET"], "pathPrefixes": ["/v1"] } }
+  }
+}
+```
+
+- `services` and `hosts` are both required. `{}` removes every entry.
+- A service takes `writeMode` (`read-only` or `allow-write`), `skippedHosts`,
+  and `hostRules`. Each is optional, and leaving one out resets it.
+- A rule takes `methods`, `pathPrefixes`, `writeAction` (`allow`, `ask`, or
+  `deny`), and `gitPush` (only `"deny"`). Set the rule for a service's host
+  under that service, not under `hosts`.
+- A listed service moves to this CLI's current definition, as
+  `service enable` does.
+- The file cannot name credentials, host services, or the project's default
+  write action. They stay as they are, and `kept` lists them. So do the
+  fields of an older direct rule that only classify requests, such as
+  `graphql`.
+- A service keeps its credential source. An OAuth service that has none is
+  refused: run `runfree service enable <id>` for it once.
+- The command never edits the checkout-local layer. It warns when that layer
+  still allows something you removed.
+
+The file must be outside the project directory, outside Runfree's state
+directory, and outside the shared Git directory of a linked worktree, because
+the agent can write those. It must be a regular file with one link, at most
+1 MiB.
+
+The command is safe to run again with the same file. It activates again each
+time, so a second run also completes a change that the proxy did not take up.
+
+| `outcome` | Exit status | Meaning |
+| --- | --- | --- |
+| `live` | 0 | The running proxy uses the policy. |
+| `saved` | 0 | Approved, and used from the next start: no proxy runs, or the startup approvals are not complete (`reason` says so). |
+| `not-applied` | 2 | Approved, but the running proxy does not use it. `error.message` says why. Run the command again. |
+| `refused` | 1 | Nothing changed. `error.code` says why. |
+| `failed` | 1 | The change failed and undoing it failed too. Check `runfree policy status`. |
+
+Except for `refused` and `failed`, the JSON also holds `changed`,
+`projectDigest`, `services` and `hosts` (each with `added`, `updated`, and
+`removed`), `kept`, `notices`, and `warnings`. `live` and `saved` add
+`generation`, the effective policy generation, or `null`.
+
+| `error.code` | Cause |
+| --- | --- |
+| `input-location` | The file is in a place that the agent can write. |
+| `invalid-input` | The file is missing, malformed, or does not give a usable policy. |
+| `unknown-service` | No service has that id. |
+| `credential-required` | An OAuth service has no credential source. |
+| `policy-drift` | The project policy file was changed outside Runfree, before or during the command. Review it with `runfree policy status` and `runfree policy diff --project`. |
+| `policy-unreadable` | A desired policy file is not a valid policy. |
+| `approval-missing`, `approval-unusable` | The project layer has no approval, or the saved approvals cannot be used. |
+| `busy` | Another Runfree command is changing this project. Try again. |
+| `not-applied`, `rollback-failed` | See `not-applied` and `failed` above. |
+| `refused`, `failed` | Any other refusal or error; read the message. |
 
 ### Manage hosts
 
@@ -617,9 +725,30 @@ Audit mode is for trusted onboarding. It permits and logs non-allowlisted HTTPS 
 runfree doctor
 runfree doctor --tail 500
 runfree doctor --post-failure
+runfree doctor --json
 ```
 
 `doctor` summarizes structured proxy denial events and suggests exact host add or rule-widening commands.
+
+The text form names the five latest hosts. `--json` lists every distinct
+refusal in the log lines it reads, most recent first:
+
+| Field | Meaning |
+| --- | --- |
+| `log.tail`, `log.lines` | The line limit (`--tail`) and the lines read. |
+| `log.truncated` | `true` when the limit was reached, so older lines may exist. Use a larger `--tail`. |
+| `suppressed` | How many denials the proxy counted in summary lines and did not log one by one. |
+| `unreadableHosts` | Denied requests whose hostname is not a valid hostname. They are counted and never printed. |
+| `refusals[].host` | The hostname. |
+| `refusals[].status` | `missing` (not allowed), `allowlisted` (allowed now), `request-shape` (a host rule refused the request), `request-body`, `oauth-endpoint`, or `host-service`. |
+| `refusals[].reason` | The proxy's reason code. |
+| `refusals[].method`, `refusals[].port` | The method for `request-shape`, and the port for `host-service`, where known. |
+| `refusals[].count`, `refusals[].suppressed` | How many requests, and how many of them come from summary lines. |
+| `refusals[].lastSeen` | The time of the last one, or `null`. |
+| `protocolDenials[]` | `reason` and `count` for refusals with no host. |
+
+Counts are minimums: the proxy drops a pending summary when its policy
+changes. Logs that cannot be read give the code `logs-unavailable`.
 
 ## Host Services
 
