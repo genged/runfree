@@ -27,7 +27,7 @@ import type { HeadlessRuntimeHooks, HeadlessRuntimeResult } from "../runtime.ts"
 import type { SessionStartRequest } from "../runtime/backend.ts";
 import { countHeadlessDenialEvents, type HeadlessRunOverrides } from "../runtime/headless-run.ts";
 import { acquireHeadlessRunLock } from "../runtime/headless-run-lock.ts";
-import type { HeadlessForegroundCapture, HeadlessForegroundSinks } from "../runtime/headless-foreground.ts";
+import type { HeadlessForegroundCapture, HeadlessForegroundSinks } from "../runtime/session-output-capture.ts";
 import type { McpAuthInput } from "../runtime/mcp-auth.ts";
 import type { ActiveAgentSession, RuntimeContext, RuntimeIO } from "../runtime/types.ts";
 import { flushWarnings } from "../warnings.ts";
@@ -399,12 +399,35 @@ export async function vmResume(request: Extract<SessionStartRequest, { mode: "re
 
 // ── mcp auth ────────────────────────────────────────────────────────────────
 
-/** `runfree mcp auth` / `mcp enable --login`: the instructions, then an agent session with its own callback (MCP-6). */
+/** `runfree mcp auth` / `mcp enable --login`: the agent's own login in a session with its own callback (MCP-6). */
 export async function vmMcpCallback(input: McpAuthInput, context: RuntimeContext, io: RuntimeIO, deps: VmSessionBackendDeps): Promise<number> {
-  const { resolveMcpAuthEntry, mcpAuthInstructionLines } = await import("../runtime/mcp-auth.ts");
+  const { resolveMcpAuthEntry } = await import("../runtime/mcp-auth.ts");
+  const { runMcpLogin } = await import("../runtime/mcp-login.ts");
   const entry = resolveMcpAuthEntry(input, context);
-  for (const line of mcpAuthInstructionLines(entry.agent, entry.name)) console.log(line);
-  return interactiveSession(context, io, { kind: "agent", agent: entry.agent }, { ...(input.verbose === undefined ? {} : { verbose: input.verbose }), summary: false }, deps);
+  const runtime = await deps.runtime();
+  const prepared = await deps.prepare(context, io, { ...(input.verbose === undefined ? {} : { verbose: input.verbose }) });
+  flushWarnings();
+  return runMcpLogin(entry, async ({ onOutput, deadline }) => {
+    const sink = { write: (chunk: Buffer) => { onOutput(chunk); return true; } };
+    let interrupted = false;
+    const status = await runtime.withTokenAutoRefresh(prepared.context, io, {}, async () => {
+      const { result } = await launchVmSession({
+        prepared,
+        io,
+        target: { kind: "mcp-login", agent: entry.agent, server: entry.name },
+        launchMode: "headless",
+        credentials: "all",
+        stdio: { kind: "pipes", stdout: sink, stderr: sink },
+        signals: deps.signals,
+        cancellation: { signal: deadline, escalate: new AbortController().signal },
+        ...(input.verbose === undefined ? {} : { verbose: input.verbose }),
+        report: deps.report,
+      }, deps.launch);
+      interrupted = result.outcome.kind === "signal";
+      return result.exitCode;
+    });
+    return { status, interrupted };
+  });
 }
 
 export async function vmStartSession(request: SessionStartRequest, deps: VmSessionBackendDeps): Promise<number> {

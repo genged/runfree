@@ -14,7 +14,7 @@ import { heldCredentialSelection } from "../admin/credential-selection.ts";
 import { headlessTerminalModeActive, hostTerminalInteractive } from "../terminal-mode.ts";
 import { pendingWarningsForTest } from "../warnings.ts";
 import type { HeadlessRuntimeHooks, HeadlessRuntimeResult } from "../runtime.ts";
-import type { HeadlessForegroundCapture, HeadlessForegroundSinks } from "./headless-foreground.ts";
+import type { HeadlessForegroundCapture, HeadlessForegroundSinks } from "./session-output-capture.ts";
 import { acquireHeadlessRunLock, headlessRunLockPath, type HeadlessRunLock } from "./headless-run-lock.ts";
 import type { HeadlessRunJson } from "./headless-run-record.ts";
 import {

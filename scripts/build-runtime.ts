@@ -62,6 +62,7 @@ export const RUNTIME_ASSET_DESCRIPTORS: readonly RuntimeAssetDescriptor[] = [
   agentImage("agent/claude-runfree.sh"),
   agentImage("agent/codex-runfree.sh"),
   agentImage("agent/host-service-relay.cjs"),
+  agentImage("agent/mcp-login.sh"),
   agentImage("agent/session-entry.sh"),
   agentImage("agent/session-ready-probe.cjs"),
   agentImage("agent/agent-tools/package-lock.json"),

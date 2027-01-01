@@ -372,16 +372,6 @@ async function waitForConnect(port: number, timeoutMs: number): Promise<boolean>
   }
 }
 
-/** Polls `127.0.0.1:port` until every connection is refused or the bound elapses. */
-async function waitForRefusal(port: number, timeoutMs: number): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    if (!(await isListening(port))) return true;
-    if (Date.now() >= deadline) return false;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-}
-
 /**
  * The one `ps` line for a process whose argv names this test's own copy of
  * the relay binary (`relayPath`, inside this test's own tmp dir), if any is
@@ -393,6 +383,20 @@ async function waitForRefusal(port: number, timeoutMs: number): Promise<boolean>
 function relayProcessLine(): string | undefined {
   const ps = childProcess.spawnSync("ps", ["-eo", "pid,ppid,args"], { encoding: "utf8" });
   return ps.stdout.split("\n").find((line) => line.includes(relayPath));
+}
+
+/**
+ * Polls until this test's relay process is gone or the bound elapses. It reads
+ * the process, not the port: once the relay frees its port, a test in another
+ * worker can take it and listen there.
+ */
+async function waitForRelayExit(timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (relayProcessLine() === undefined) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
 }
 
 /**
@@ -1201,6 +1205,7 @@ describe("session entry: host-service relay (T6)", () => {
     const relayPort = await unusedPort();
     const proxy = await fakeProxy([REFUSED_RESPONSE]);
     let signalledAt = 0;
+    let relayBeforeSignal: string | undefined;
     const result = await runEntry([fakeAgentPath], entryEnv(proxy.port, { RUNFREE_HOST_SERVICES: `svc:${relayPort}` }), {
       onSpawn: (child) => {
         const started = Date.now();
@@ -1210,6 +1215,7 @@ describe("session entry: host-service relay (T6)", () => {
             setTimeout(tick, 25);
             return;
           }
+          relayBeforeSignal = relayProcessLine();
           signalledAt = Date.now();
           child.kill(signal);
         };
@@ -1219,8 +1225,9 @@ describe("session entry: host-service relay (T6)", () => {
 
     expect({ status: result.status, signal: result.signal }).toEqual({ status: code, signal: null });
     expect(signalledAt).toBeGreaterThan(0);
-    const goneWithinBound = await waitForRefusal(relayPort, Math.max(0, signalledAt + 15_000 - Date.now()));
-    expect(goneWithinBound, "the relay was still listening 15 s after the signal").toBe(true);
+    expect(relayBeforeSignal, "the relay was not running before the signal").toBeDefined();
+    const gone = await waitForRelayExit(Math.max(0, signalledAt + 15_000 - Date.now()));
+    expect(gone, "the relay was still running 15 s after the signal").toBe(true);
   });
 
   test("starts no relay process when RUNFREE_HOST_SERVICES is unset", async () => {
@@ -1269,7 +1276,7 @@ describe("session entry: host-service relay (T6)", () => {
       ...SHORT_PROBE_RUN,
     }));
     expect(result.status, result.stderr).toBe(111);
-    expect(await waitForRefusal(relayPort, 1_500)).toBe(true);
+    expect(await waitForRelayExit(1_500)).toBe(true);
   }, 10_000);
 });
 

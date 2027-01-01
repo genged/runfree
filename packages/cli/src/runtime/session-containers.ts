@@ -8,6 +8,7 @@ import {
   isSessionLaunchMode,
   SESSION_ADMISSION_LEASE_MAX_DURATION_MS,
   SESSION_DISPLAY_COMMAND_MAX_CHARACTERS,
+  type SessionCredentials,
   type SessionLaunchMode,
 } from "@runfree/runtime-contracts/session-registry";
 
@@ -74,7 +75,7 @@ export type SessionContainerRecordV2 = {
   // A headless session's credential selection, projected into the session
   // file. Absent on an interactive record, and on a headless record written
   // before selections existed (readable, so its session can be cleaned up).
-  credentials?: readonly string[];
+  credentials?: SessionCredentials;
   state: SessionContainerStateV2;
   containerName: string;
   containerId?: string;
@@ -511,7 +512,7 @@ export function createAllocatedSessionContainerRecordV2(
     interactive: input.launch.interactive,
     tty: input.launch.tty,
     launchMode: input.launchMode,
-    ...(input.credentials !== undefined ? { credentials: Object.freeze([...input.credentials]) } : {}),
+    ...(input.credentials !== undefined ? { credentials: input.credentials === "all" ? input.credentials : Object.freeze([...input.credentials]) } : {}),
     state: "allocated",
     containerName: sessionContainerName(materialization.projectId, input.sessionId),
     sourceIp: input.sourceIp,
@@ -626,8 +627,7 @@ export function assertSessionContainerRecordProject(
 
 /** A reloaded record holds an equal array, not the same one, so this compares names. */
 function sameRecordCredentials(left: SessionContainerRecordV2, right: SessionContainerRecordV2): boolean {
-  if (left.credentials === undefined || right.credentials === undefined) return left.credentials === right.credentials;
-  return left.credentials.join(",") === right.credentials.join(",");
+  return JSON.stringify(left.credentials) === JSON.stringify(right.credentials);
 }
 
 export function assertSessionContainerTransitionV2(

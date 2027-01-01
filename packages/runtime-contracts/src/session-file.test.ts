@@ -122,12 +122,12 @@ describe("session file contract", () => {
     const parse = (value: unknown) => parseSessionFileV1(`${JSON.stringify(value)}\n`, SESSION_KEY);
     expect(parse({ ...base, launchMode: "headless" })).toBeUndefined();
     for (const credentials of [
-      null, "github", ["github", "gemini"], ["github", "github"], ["Git Hub"], [""], [1],
+      null, "github", "All", ["github", "gemini"], ["github", "github"], ["Git Hub"], [""], [1],
       Array.from({ length: 33 }, (_, index) => `c${String(index).padStart(2, "0")}`),
     ]) {
       expect(parse({ ...headless, credentials }), JSON.stringify(credentials)).toBeUndefined();
     }
-    for (const credentials of [[], ["github"]]) expect(parse({ ...base, credentials })).toBeUndefined();
+    for (const credentials of [[], ["github"], "all"]) expect(parse({ ...base, credentials })).toBeUndefined();
   });
 
   test("the largest credential selection fits the session file", () => {
@@ -144,6 +144,12 @@ describe("session file contract", () => {
     expect(sessionMayUseCredential(some, "github")).toBe(true);
     expect(sessionMayUseCredential(some, "gemini")).toBe(false);
     expect(sessionMayUseCredential(base, "gemini")).toBe(true);
+    // An MCP login says "all" outright, and a credential named "all" is not that.
+    const login: SessionFileV1 = { ...some, credentials: "all" };
+    expect(parseSessionFileV1(serializeSessionFileV1(login), SESSION_KEY)).toEqual(login);
+    expect(sessionMayUseCredential(login, "gemini")).toBe(true);
+    expect(sessionMayUseCredential({ ...some, credentials: ["all"] }, "gemini")).toBe(false);
+    expect(sameProxySessionStableIdentity(login, { ...some, credentials: ["all"] })).toBe(false);
     // Never open by accident: a headless session with no selection uses none.
     expect(sessionMayUseCredential({ launchMode: "headless" }, "github")).toBe(false);
   });

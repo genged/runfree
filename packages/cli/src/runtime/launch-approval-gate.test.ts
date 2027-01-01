@@ -212,7 +212,7 @@ test("resume refuses before the approval gate, before any Docker call, when this
 // injecting a fake one would prove only that this test can inject a fake one.
 test("mcp auth reaches the gate before launching a session", async () => {
   const before = mismatched();
-  const launch = vi.fn(async () => 0);
+  const launch = vi.fn(async () => ({ status: 0, cancelled: false }));
   fs.mkdirSync(path.join(root, ".codex"), { recursive: true });
   fs.writeFileSync(
     path.join(root, ".codex", "config.toml"),

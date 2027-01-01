@@ -40,9 +40,11 @@ if [ -f "$callback_port_file" ] && [ ! -L "$callback_port_file" ]; then
         # login waits unseen and holds the callback port. Codex starts without
         # BROWSER, and so prints the URL; the commands it runs still get it.
         # The value is a TOML literal string, which cannot hold a single quote
-        # or a control character: such a BROWSER is left alone.
+        # or a control character: such a BROWSER is left alone. So is the
+        # `/bin/true` from mcp-login: without it, Codex would look for another
+        # browser in the image.
         case "${BROWSER:-}" in
-          ''|*\'*|*[[:cntrl:]]*) ;;
+          ''|/bin/true|*\'*|*[[:cntrl:]]*) ;;
           *)
             set -- -c "shell_environment_policy.set.BROWSER='$BROWSER'" "$@"
             unset BROWSER

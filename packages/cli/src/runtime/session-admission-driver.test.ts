@@ -1515,6 +1515,38 @@ describe("internal session admission driver", () => {
       );
     });
 
+    test.each([0, 1])("an MCP login that exits %i is headless, has no conversation, and leaves no evidence", async (status) => {
+      claude();
+      const input = fixture();
+      const driver = createInternalSessionAdmissionDriver({
+        ...input,
+        nowEpochMs: () => Date.parse("2026-08-09T00:00:00.000Z"),
+      });
+      mocks.foregroundCompletion = { kind: "exit", code: status, signal: null };
+
+      await expect(driver.launchBuiltin("claude", { mcpLogin: { server: "docs" } })).resolves.toMatchObject({ status });
+
+      expect(mocks.createPreflight).toHaveBeenCalledWith(expect.objectContaining({
+        launch: { kind: "mcp-login", agentId: "claude", server: "docs" },
+      }));
+      expect(mocks.createAllocated).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ launchMode: "headless", credentials: "all", displayName: "Claude MCP login" }),
+      );
+      expect(mocks.removeSessionMetadata).toHaveBeenCalledWith(expect.anything(), "rf-20260809-abcdef");
+      expect(mocks.markSessionInterrupted).not.toHaveBeenCalled();
+    });
+
+    test("an MCP login refuses a prompt, a resume and a conversation id before any effect", async () => {
+      claude();
+      for (const extra of [{ headless: { promptContainerPath: PROMPT } }, { resume: {} }, { launchConversationId: ID }]) {
+        const driver = createInternalSessionAdmissionDriver(fixture());
+        await expect(driver.launchBuiltin("claude", { mcpLogin: { server: "docs" }, ...extra } as never)).rejects.toThrow();
+      }
+      expect(mocks.createPreflight).not.toHaveBeenCalled();
+      expect(mocks.createAllocated).not.toHaveBeenCalled();
+    });
+
     test("an interactive launch stays interactive and carries no headless evidence option", async () => {
       claude();
       const driver = createInternalSessionAdmissionDriver({

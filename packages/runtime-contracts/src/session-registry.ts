@@ -42,9 +42,15 @@ export function isSessionLaunchMode(value: unknown): value is SessionLaunchMode 
 /** How many credentials one headless run may select. Keeps a full list well inside the session file's size limit. */
 export const SESSION_CREDENTIALS_MAX = 32;
 
-/** A headless session's credential selection: unique credential names in ascending order, possibly none. */
-export function isSessionCredentials(value: unknown): value is readonly string[] {
-  return Array.isArray(value)
+/**
+ * A headless session's credential selection: unique credential names in
+ * ascending order, possibly none, or `"all"`. Only an MCP login, which a
+ * person started and watches, is `"all"`; a `runfree run` always lists names.
+ */
+export type SessionCredentials = readonly string[] | "all";
+
+export function isSessionCredentials(value: unknown): value is SessionCredentials {
+  return value === "all" || Array.isArray(value)
     && value.length <= SESSION_CREDENTIALS_MAX
     && value.every((name, index) => typeof name === "string"
       && isTokenName(name)
@@ -54,13 +60,14 @@ export function isSessionCredentials(value: unknown): value is readonly string[]
 /**
  * Whether the proxy may use a credential for this session. An interactive
  * session has no selection and may use every credential its policy allows; a
- * headless session may use only the ones its run named.
+ * headless session may use only the ones its selection covers.
  */
 export function sessionMayUseCredential(
-  session: Readonly<{ launchMode: SessionLaunchMode; credentials?: readonly string[] }>,
+  session: Readonly<{ launchMode: SessionLaunchMode; credentials?: SessionCredentials }>,
   name: string,
 ): boolean {
-  return session.launchMode === "interactive" || session.credentials?.includes(name) === true;
+  if (session.launchMode === "interactive" || session.credentials === "all") return true;
+  return session.credentials?.includes(name) === true;
 }
 
 /**
@@ -83,7 +90,7 @@ export type ProxySessionStableIdentity = {
   admissionContractEpoch: number;
   launchMode: SessionLaunchMode;
   /** Present exactly when `launchMode` is `headless`. */
-  credentials?: readonly string[];
+  credentials?: SessionCredentials;
 };
 
 export function proxySessionStableIdentity(record: ProxySessionStableIdentity): string {
@@ -98,7 +105,7 @@ export function proxySessionStableIdentity(record: ProxySessionStableIdentity): 
     record.controlPlaneGenerationDigest,
     record.admissionContractEpoch,
     record.launchMode,
-    (record.credentials ?? []).join(","),
+    record.credentials === undefined ? "" : JSON.stringify(record.credentials),
   ].join("\0");
 }
 

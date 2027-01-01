@@ -746,6 +746,14 @@ host 127.0.0.1:P -> forwarder (bound to session S) -> S's address:P
 
 Sessions without an OAuth-capable server get no callback path.
 
+An `mcp auth` session runs only the agent's own login command, with no terminal
+and no open stdin. The host reads the sign-in URL from its output and prints
+it; the rest of the output is untrusted text, shown escaped and shortened only
+when the login fails. The host never opens the URL. The session is marked
+headless (see [Headless Runs](#headless-runs)), because nobody in it can answer
+a held write. The login is stored in the project's agent state, so later
+sessions find it.
+
 Before it admits a session beside a forwarder, the host checks again, under
 the lifecycle lock, that the forwarder has the expected shape, image, and
 networks. The network baseline keeps the forwarder's address out of use; it

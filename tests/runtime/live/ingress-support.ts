@@ -92,6 +92,44 @@ function git(projectRoot: string, args: readonly string[]): void {
   }
 }
 
+/** Where the login stand-in stores its "login", in the agent's own state. */
+export const LOGIN_MARKER_FILE = "/home/agent/.claude/live-login-marker";
+export const LOGIN_SIGN_IN_HOST = "runfree-live-login.invalid";
+
+/**
+ * Stands in for Claude's own binary behind the image's real launcher and login
+ * helper: `claude mcp login <server>` against no provider. Like the real one
+ * it needs a terminal and the server in its user config, prints a sign-in URL
+ * naming the session's callback port, and stores the login once the callback
+ * arrives. The real binaries' contract is not provable here: every provider
+ * host is refused or unresolvable.
+ */
+function stageLoginStub(fixture: LiveFixture): void {
+  const imageDir = path.join(fixture.projectRoot, ".runfree", "image");
+  fs.writeFileSync(path.join(imageDir, "login-stub.cjs"), `#!/usr/bin/env node
+const fs = require("node:fs");
+const home = process.env.HOME;
+const servers = Object.keys(JSON.parse(fs.readFileSync(home + "/.claude.json", "utf8")).mcpServers);
+const login = process.argv.slice(-3).join(" ") === "mcp login ${MCP_FIXTURE_SERVER}";
+if (!process.stdin.isTTY || !login || servers.join() !== "${MCP_FIXTURE_SERVER}") {
+  console.log("login stub refused", process.stdin.isTTY, process.argv.slice(2), servers);
+  process.exit(9);
+}
+const port = Number(process.env.MCP_OAUTH_CALLBACK_PORT);
+require("node:http").createServer((request, response) => {
+  fs.writeFileSync(home + "/.claude/live-login-marker", request.url);
+  response.end("signed in", () => process.exit(0));
+}).listen(port, "127.0.0.1", () => {
+  const callback = encodeURIComponent("http://localhost:" + port + "/callback");
+  console.log("\\x1b[2Jvisit:\\n  https://${LOGIN_SIGN_IN_HOST}/authorize?response_type=code&redirect_uri=" + callback + "&state=live");
+});
+`, { mode: 0o755 });
+  fs.appendFileSync(path.join(imageDir, "Dockerfile"), [
+    "", "USER root", "COPY login-stub.cjs /usr/local/libexec/runfree/login-stub",
+    "RUN chmod 0755 /usr/local/libexec/runfree/login-stub && ln -sfn login-stub /usr/local/libexec/runfree/claude-real", "USER agent", "",
+  ].join("\n"));
+}
+
 /**
  * The tranche's project: an agent that stays up, the Claude operational
  * service a public `runfree claude` refuses to launch without, and a committed
@@ -103,9 +141,13 @@ function git(projectRoot: string, args: readonly string[]): void {
  * `ensureMcpOAuthEligible` makes it eligible the way a user would.
  */
 export function configureIngressProject(fixture: LiveFixture): void {
+  // The image's `claude` is a link to the launcher `mcp auth` also uses, and
+  // COPY writes through a link: unlink it so the stub replaces only `claude`.
+  fs.appendFileSync(path.join(fixture.projectRoot, ".runfree", "image", "Dockerfile"), "\nUSER root\nRUN rm /usr/local/bin/claude\nUSER agent\n");
   // Only this tranche records the callback port file at the agent's first
   // instruction; every other tranche stages the plain long-lived stub.
   stageLongLivedAgentBinary(fixture, { firstInstructions: startObservationStub(CALLBACK_AT_START_CONTAINER_DIR, CALLBACK_PORT_FILE) });
+  stageLoginStub(fixture);
   runOrThrow(fixture, ["service", "enable", "agent-claude", "--no-reload"]);
   fs.writeFileSync(path.join(fixture.projectRoot, ".mcp.json"), MCP_FIXTURE_JSON);
   git(fixture.projectRoot, ["add", ".mcp.json"]);

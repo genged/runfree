@@ -1567,14 +1567,32 @@ endpoint must name a hostname, not an IP address, and an OAuth metadata URL or
 token endpoint must itself use `https:`.
 `runfree mcp list` shows a refused entry as `unsupported`, target `excluded`.
 
-OAuth login works in any session. When an approved MCP server can use OAuth,
+To log in to an OAuth server, run `runfree mcp auth <agent> <server>`:
+
+```text
+$ runfree mcp auth codex my-server
+Sign in to my-server at auth.example.com:
+
+https://auth.example.com/authorize?...
+
+Waiting for sign-in... (Ctrl-C to cancel)
+Login finished. codex sessions you start now can use my-server.
+```
+
+The command starts a short session that runs only the agent's own login, and
+prints the sign-in URL on one line. Open it in a browser on the same computer.
+Runfree does not open it, and it does not check that the site belongs to the
+server: read the site name before you sign in. The command ends when the login
+ends, after 10 minutes, or on Ctrl-C. Its exit code is 0 only if the agent's
+login reported success. Writes that need approval are refused in this session.
+
+OAuth login also works in any session. When an approved MCP server can use OAuth,
 each `runfree claude`, `codex`, `pi`, or `shell` session gets its own loopback
 callback port. In Claude, type `/mcp` and select the server; in Codex or a
 shell, run `codex mcp login <server>`. Then open the URL the client prints.
 In the Codex UI, `/mcp login <server>` also works; if it fails, see
 [A Codex MCP login says `Address in use`](troubleshooting.md#a-codex-mcp-login-says-address-in-use).
-Two sessions can log in at the same time. `runfree mcp auth` launches a
-session and prints these steps. A provider that accepts only one
+Two sessions can log in at the same time. A provider that accepts only one
 pre-registered callback port works only while its session holds the project's
 first port. Each session tries up to 32 callback ports; when all are taken,
 the launch fails with a retry instruction.
@@ -1610,7 +1628,7 @@ set to `deny` stays denied. The rules are in [security-rules.md](security-rules.
 | `--source user\|local\|project` | Choose the entry when more than one matches. User and local entries need no approval; `enable` records only their OAuth hosts. |
 | `--oauth-host <host>` | Also allow this exact host for the server (repeatable). It is allowed as given, like `runfree host add`, and it must pass the [host rule](#oauth-hosts-on-another-host). The proxy mediates a token or registration endpoint there that the server's OAuth metadata names. While only MCP records allow the host, the proxy refuses any other OAuth token or registration request to it, and any request with a body it cannot check (see below). |
 | `--no-discover` | Make no network call. Use only `--oauth-host` hosts. |
-| `--login` | Run the OAuth login (`runfree mcp auth`) after enabling. It starts an agent session and needs a terminal. Without it, `enable` prints the login command. |
+| `--login` | Run the OAuth login (`runfree mcp auth`) after enabling. It needs a terminal. Without it, `enable` prints the login command. |
 | `--from-env`, `--from-1password`, `--from-source`, `--from-stdin` | Bind a project entry's static header to a host-owned credential source. Choose one. |
 | `--via <connection>` | Read the `--from-1password` reference, or the `--from-source` signing key, through a [1Password connection source](#1password-connection-sources). |
 | `--replace-source` | Replace an existing credential source for this server. |

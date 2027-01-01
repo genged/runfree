@@ -2,7 +2,7 @@
 //
 // Proves the properties of launching a built-in agent through per-session
 // admission: the launch reaches the pinned Claude CLI with exactly the strict
-// Runfree MCP argv, `mcp auth` uses that same adapter, a customized agent is
+// Runfree MCP argv, `mcp auth` runs only the login behind that same launcher, a customized agent is
 // refused with the exact D-3 guidance before any Docker effect, the session can
 // author desired control input but never sees a trusted `agent.env`, the inbox
 // is delivered read-only from outside the project, the project MCP file is
@@ -259,17 +259,19 @@ describe("managed built-in launch", () => {
   });
 
   describe("one-shot launches (no standing session)", () => {
-    test("mcp auth uses the same managed Claude adapter and strict MCP argv", () => {
+    test("mcp auth reaches the pinned CLI with the strict MCP config and only the login", () => {
       // Without a terminal, an OAuth-capable HTTP server is enabled with
       // --no-discover: no network call, no login prompt.
       const approved = fixture.runfree(["mcp", "enable", "claude", "hostSentinel", "--source", "project", "--no-discover"]);
       expect(approved.status, `mcp enable failed: ${describeOutput(approved.output)}`).toBe(0);
       // Only lines appended past this length are this launch's.
       const before = recordedClaudeArgvBytes(fixture);
-      // The real Claude has no credentials and exits non-zero; the launch's exit
-      // status is not the claim, its recorded argv is (matching the sandbox).
+      // The stand-in signs in to nothing, so the command fails; its recorded
+      // argv is the claim. No prompt and no inbox: a login reads neither.
       fixture.runfree(["mcp", "auth", "claude", "hostSentinel", "--source", "project"]);
-      assertStrictManagedClaudeArgv(lastRecordedClaudeArgv(fixture, before), "mcp auth launch");
+      expect(lastRecordedClaudeArgv(fixture, before)).toEqual([
+        "--mcp-config", "/runfree/mcp/claude.json", "--strict-mcp-config", "mcp", "login", "hostSentinel",
+      ]);
     }, TEST_TIMEOUT_MS);
 
     test("a customized agent is refused before any Docker effect with the exact D-3 guidance", () => {

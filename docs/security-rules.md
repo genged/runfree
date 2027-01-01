@@ -621,6 +621,10 @@ Tests: [keychain-login.test.ts](../packages/cli/src/admin/keychain-login.test.ts
   from is selected. This includes an access handle that another session got.
 - A headless session file with no selection is refused. An interactive
   session file with a selection is refused too.
+- `runfree mcp auth` also starts a headless session. It selects `all`
+  explicitly: a person starts and watches it, it runs only the agent's own
+  login command, and the sign-in may share a host with a credential of the
+  project. `runfree run` cannot select `all`.
 - If a proxy does not know the selection, it refuses the session file. So the
   run fails closed.
 
@@ -1076,8 +1080,8 @@ Tests: [approvals.test.ts](../packages/proxy/src/approvals.test.ts), [server-app
 
 ### WRITE-7. A headless session never holds a write.
 
-- A session that `runfree run` starts has a headless mark in its root-owned
-  session file.
+- A session that `runfree run` or `runfree mcp auth` starts has a headless
+  mark in its root-owned session file.
 - The mark arrives in the same write that admits the session. So no request
   comes before it.
 - The mark never comes from the container.
@@ -1091,7 +1095,7 @@ Tests: [approvals.test.ts](../packages/proxy/src/approvals.test.ts), [server-app
   run fails closed.
 - The `run` preflight warns early. The proxy enforces the rule.
 
-Why: nobody can answer a hold in a headless run.
+Why: nobody can answer a hold in a headless session.
 
 Enforced: [approvals.ts](../packages/proxy/src/approvals.ts) `createWriteApprovalManager`  
 Tests: [approvals.test.ts](../packages/proxy/src/approvals.test.ts), [headless-write-posture.test.ts](../packages/cli/src/runtime/headless-write-posture.test.ts).
@@ -1185,9 +1189,12 @@ Tests: [mcp-desktop-builtins.test.ts](../packages/cli/src/runtime/mcp-desktop-bu
   unclaimed session container is removed.
 - The port is routing, not a secret. The client checks state, PKCE, and
   issuer.
+- `runfree mcp auth` prints a sign-in URL from the session only if it is
+  `https:`, has no userinfo, and names one loopback callback. It prints no
+  other session output unescaped, and it never opens the URL.
 
-Enforced: [session-callback-ingress.ts](../packages/cli/src/runtime/session-callback-ingress.ts) `removeSessionMcpCallbackIngress`, `removeOrphanSessionMcpCallbackIngress`  
-Tests: [session-mcp-callback.test.ts](../packages/cli/src/runtime/session-mcp-callback.test.ts), [session-callback-ingress.test.ts](../packages/cli/src/runtime/session-callback-ingress.test.ts).
+Enforced: [mcp-login.ts](../packages/cli/src/runtime/mcp-login.ts) `createMcpLoginOutput`; [session-callback-ingress.ts](../packages/cli/src/runtime/session-callback-ingress.ts) `removeSessionMcpCallbackIngress`, `removeOrphanSessionMcpCallbackIngress`  
+Tests: [mcp-login.test.ts](../packages/cli/src/runtime/mcp-login.test.ts), [session-mcp-callback.test.ts](../packages/cli/src/runtime/session-mcp-callback.test.ts), [session-callback-ingress.test.ts](../packages/cli/src/runtime/session-callback-ingress.test.ts).
 
 ### MCP-7. `runfree mcp enable` adds OAuth hosts only after one host-side review.
 

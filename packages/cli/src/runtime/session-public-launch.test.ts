@@ -40,6 +40,7 @@ import { projectHash } from "../project-identity.ts";
 import {
   launchConfiguredAgentThroughAdmission,
   launchHeadlessAgentThroughAdmission,
+  launchMcpLoginThroughAdmission,
   launchShellThroughAdmission,
 } from "./session-public-launch.ts";
 import { SessionLaunchCancelledError } from "./session-admission-probe.ts";
@@ -218,6 +219,29 @@ describe("public launch through session admission", () => {
       })).rejects.toThrow("supports only the built-in agents");
       expect(mocks.createDriver).not.toHaveBeenCalled();
     });
+  });
+
+  test("an MCP login launches only the login, captures its output, and frees the lock when it is cancelled", async () => {
+    const pair = { signal: new AbortController().signal, escalate: new AbortController().signal };
+    const login = () => launchMcpLoginThroughAdmission({
+      preparedRuntime: preparedRuntime(),
+      io,
+      agentName: "claude",
+      server: "docs",
+      onOutput: () => undefined,
+      cancellation: pair,
+    });
+    mocks.launchBuiltin.mockResolvedValueOnce({ status: 7, signal: null });
+    await expect(login()).resolves.toEqual({ status: 7, cancelled: false });
+    expect(mocks.launchBuiltin).toHaveBeenCalledWith("claude", { mcpLogin: { server: "docs" }, cancellation: pair });
+    // Never the default spawner, which would hand the session this terminal.
+    expect(mocks.createDriver.mock.calls[0]?.[0]).toHaveProperty("foregroundSpawner");
+
+    mocks.launchBuiltin.mockRejectedValueOnce(new SessionLaunchCancelledError("allocation"));
+    await expect(login()).resolves.toEqual({ status: null, cancelled: true });
+    const reacquired = tryAcquireProjectLifecycleLock(runtimeContext());
+    expect(reacquired).toBeDefined();
+    reacquired?.release();
   });
 
   test("maps a signal death to exit status 1", async () => {

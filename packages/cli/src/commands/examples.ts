@@ -173,7 +173,7 @@ export const COMMAND_EXAMPLES = {
     { cmd: "runfree mcp enable claude my-server", blurb: "Approve a server, its OAuth hosts, and its login in one review" },
     { cmd: "runfree mcp enable claude my-server --no-discover --oauth-host auth.example.com", blurb: "Allow an extra OAuth host; no network call; its token endpoints are mediated once the server's metadata names them" },
     { cmd: "runfree mcp enable claude my-server --source project --from-source op-token", blurb: "Enable a static-header project server with a saved credential source" },
-    { cmd: "runfree mcp auth claude my-server", blurb: "Run MCP OAuth login inside the validated runtime" },
+    { cmd: "runfree mcp auth claude my-server", blurb: "Log in to an OAuth MCP server: prints the sign-in URL and waits" },
     { cmd: "runfree mcp rules claude my-server --tool create_issue --write ask", blurb: "Hold one side-effecting tool for approval" },
     { cmd: "runfree mcp revoke claude my-server", blurb: "Remove the approval and the OAuth hosts mcp enable added" },
   ],

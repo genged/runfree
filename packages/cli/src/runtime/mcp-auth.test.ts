@@ -13,7 +13,8 @@ vi.mock("./prepared-runtime.ts", () => ({
 
 import { projectInfo } from "../config.ts";
 import { mcpApprovalPath, mcpInventory, saveMcpApproval } from "./mcp.ts";
-import { mcpAuthAdapterPlan, mcpAuthRuntime } from "./mcp-auth.ts";
+import { mcpAuthRuntime } from "./mcp-auth.ts";
+import type { SessionMcpLoginLaunchInput } from "./session-public-launch.ts";
 import type { RuntimeContext, RuntimeIO } from "./types.ts";
 
 const tempDirs: string[] = [];
@@ -96,25 +97,29 @@ function approveProjectServer(context: RuntimeContext, server = "repo_tools"): v
   saveMcpApproval(context.projectRoot, mcpApprovalPath(context.project.paths.stateDir), entry);
 }
 
+const SIGN_IN = "https://auth.example.com/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A47101%2Fcallback";
+
+/** A login session that prints the sign-in URL and succeeds. */
+function loginLaunch() {
+  return vi.fn(async (input: SessionMcpLoginLaunchInput) => {
+    input.onOutput(Buffer.from(`${SIGN_IN}\n`));
+    return { status: 0, cancelled: false };
+  });
+}
+
 describe("MCP auth runtime", () => {
-  test("plans Codex and Claude agent-native auth adapters without OAuth URL handling", () => {
-    const context = tempContext("");
+  test("refuses a server name the agent would read as an option, before runtime startup", async () => {
+    const context = tempContext([
+      "[mcp_servers.--no-browser]",
+      'url = "https://mcp.example.com/mcp"',
+      "",
+    ].join("\n"));
+    const start = vi.fn();
 
-    expect(mcpAuthAdapterPlan(context, { agent: "codex", server: "posthog" })).toMatchObject({
-      command: ["codex", "mcp", "login", "posthog"],
-      extraOptions: [],
-      session: { command: "mcp auth codex/posthog" },
-    });
-
-    const claude = mcpAuthAdapterPlan(context, { agent: "claude", server: "sentry" });
-    expect(claude.command.join(" ")).toContain("/mcp reconnect sentry");
-    expect(claude.extraOptions).toContain(
-      "RUNFREE_AGENT_COMMAND=claude --dangerously-skip-permissions --add-dir /runfree/inbox",
+    await expect(mcpAuthRuntime({ agent: "codex", server: "--no-browser" }, context, fakeIo(), { start })).rejects.toThrow(
+      "would read this name as an option",
     );
-    expect(claude.session).toMatchObject({
-      agentCommand: "claude --dangerously-skip-permissions --add-dir /runfree/inbox",
-      command: "mcp auth claude/sentry",
-    });
+    expect(start).not.toHaveBeenCalled();
   });
 
   test("rejects static-header targets before runtime startup", async () => {
@@ -170,22 +175,17 @@ describe("MCP auth runtime", () => {
       status: 0 as const,
       tokenResolutionReceipts: [],
     }));
-    // Post-cutover the agent launches through per-session admission and the
-    // operator authenticates interactively; there is no auto-typed login exec.
-    const launch = vi.fn(async () => 0);
+    const launch = loginLaunch();
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     await expect(mcpAuthRuntime({ agent: "codex", server: "repo_tools", source: "project" }, context, io, {
-      adaptersFor: () => ({ admin: vi.fn(async () => 0), docker: {} as never }),
       launch,
       start,
     })).resolves.toBe(0);
 
     expect(start).toHaveBeenCalled();
-    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ preparedRuntime, io, agentName: "codex" }));
-    // Codex has no /mcp auth menu; the instruction names its login command.
-    expect(log).toHaveBeenCalledWith(expect.stringContaining("codex mcp login repo_tools"));
-    expect(log).not.toHaveBeenCalledWith(expect.stringContaining("type /mcp"));
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ preparedRuntime, io, agentName: "codex", server: "repo_tools" }));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(`Sign in to repo_tools at auth.example.com:\n\n${SIGN_IN}\n`));
   });
 
   test("rejects changed project targets before runtime startup", async () => {
@@ -239,7 +239,6 @@ describe("MCP auth runtime", () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
 
     await expect(mcpAuthRuntime({ agent: "codex", server: "posthog" }, context, { ...fakeIo(), startTokenAutoRefresh }, {
-      adaptersFor: () => ({ admin: vi.fn(async () => 0), docker: {} as never }),
       launch,
       start,
     })).rejects.toThrow("launch failed");
@@ -253,7 +252,7 @@ describe("MCP auth runtime", () => {
     expect(disposeLaunchHandoff).toHaveBeenCalledWith(preparedRuntime);
   });
 
-  test("starts validated runtime and launches the agent for public HTTP targets", async () => {
+  test("starts validated runtime and runs the login for public HTTP targets", async () => {
     const context = tempContext([
       "[mcp_servers.posthog]",
       'url = "https://mcp.posthog.com/mcp"',
@@ -268,17 +267,16 @@ describe("MCP auth runtime", () => {
       status: 0 as const,
       tokenResolutionReceipts: [],
     }));
-    const launch = vi.fn(async () => 0);
+    const launch = loginLaunch();
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     await expect(mcpAuthRuntime({ agent: "codex", server: "posthog" }, context, io, {
-      adaptersFor: () => ({ admin: vi.fn(async () => 0), docker: {} as never }),
       launch,
       start,
     })).resolves.toBe(0);
 
     expect(start).toHaveBeenCalled();
-    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ preparedRuntime, io, agentName: "codex" }));
-    expect(log).toHaveBeenCalledWith(expect.stringContaining("codex mcp login posthog"));
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ preparedRuntime, io, agentName: "codex", server: "posthog" }));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("Sign in to posthog at auth.example.com:"));
   });
 });

@@ -43,6 +43,7 @@ import {
   type SessionAdmissionLaunchOutcome,
   type SessionAdmissionProbeAgent,
 } from "./session-admission-probe.ts";
+import { createHeadlessForegroundSpawner } from "./session-output-capture.ts";
 import type { SessionContainerForegroundSpawner } from "./session-container-start.ts";
 import {
   createSessionLockManager,
@@ -241,6 +242,47 @@ export async function launchHeadlessAgentThroughAdmission(
   } catch (error) {
     if (error instanceof SessionLaunchCancelledError) return Object.freeze({ status: null, cancelled: true });
     throw error;
+  }
+}
+
+/** How long the captured streams get to reach their end after the login exits. */
+const MCP_LOGIN_DRAIN_BOUND_MS = 10_000;
+
+export type SessionMcpLoginLaunchInput = Omit<SessionPublicLaunchInput, "headless" | "signals" | "foregroundSpawner"> & Readonly<{
+  /** The configured server's name, as the agent's own `mcp login` takes it. */
+  server: string;
+  /** Every stdout and stderr byte of the login; untrusted. */
+  onOutput(chunk: Buffer): void;
+  cancellation: SessionLaunchCancellation;
+}>;
+
+/**
+ * Runs one agent's own `mcp login <server>` as a session (`runfree mcp auth`).
+ *
+ * The same frame, lock, driver, callback path and teardown as any session;
+ * only the first process differs, and its output goes to `onOutput`, never to
+ * the terminal. Returns or throws only after the last output byte.
+ */
+export async function launchMcpLoginThroughAdmission(
+  input: SessionMcpLoginLaunchInput,
+): Promise<SessionHeadlessLaunchResult> {
+  const agent = assertBuiltinLaunchAgent(input.agentName);
+  const capture = createHeadlessForegroundSpawner({ stdout: input.onOutput, stderr: input.onOutput });
+  try {
+    const outcome = await withOutcomeLine(
+      "the login did not start",
+      () => withSessionLaunchFrame<SessionAdmissionLaunchOutcome>(
+        { ...input, foregroundSpawner: capture.spawn },
+        (driver) => driver.launchBuiltin(agent, { mcpLogin: { server: input.server }, cancellation: input.cancellation }),
+      ),
+    );
+    return Object.freeze({ status: outcome.status, cancelled: outcome.cancelled === true });
+  } catch (error) {
+    if (error instanceof SessionLaunchCancelledError) return Object.freeze({ status: null, cancelled: true });
+    throw error;
+  } finally {
+    // The last output can follow the exit; a wedged client is killed here.
+    await capture.drain(MCP_LOGIN_DRAIN_BOUND_MS);
   }
 }
 
