@@ -56,7 +56,6 @@ const DOCKER_IMPORT_ALLOWLIST: readonly string[] = [
   "runtime/images.ts",
   "runtime/ingress-forwarder-ownership.ts",
   "runtime/ingress-forwarder.ts",
-  "runtime/mcp-auth.ts",
   "runtime/probes.ts",
   "runtime/proxy-containment.ts",
   "runtime/proxy-firewall-readiness.ts",
@@ -84,7 +83,6 @@ const DOCKER_IMPORT_ALLOWLIST: readonly string[] = [
 
 /** Modules allowed to seal an `executable: "docker"` command. Shrink only. */
 const SEALED_DOCKER_COMMAND_ALLOWLIST: readonly string[] = [
-  "runtime/headless-foreground.ts",
   "runtime/session-admission-docker-gateway.ts",
   "runtime/session-container-cleanup.ts",
   "runtime/session-container-docker.ts",
@@ -93,6 +91,7 @@ const SEALED_DOCKER_COMMAND_ALLOWLIST: readonly string[] = [
   "runtime/session-container-start.ts",
   "runtime/session-file-publisher.ts",
   "runtime/session-named-volume-proof.ts",
+  "runtime/session-output-capture.ts",
   "runtime/session-reconcile.ts",
 ];
 

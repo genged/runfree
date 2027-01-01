@@ -35,6 +35,7 @@ import {
   createBuiltinSessionLaunchTarget,
   createBuiltinSessionResumeLaunchTarget,
   createBuiltinSessionShellLaunchTarget,
+  createMcpLoginSessionLaunchTarget,
 } from "../runtime/session-builtin-launch.ts";
 import type { SessionLaunchTarget } from "../runtime/session-launch.ts";
 import type { RuntimeContext, RuntimeIO } from "../runtime/types.ts";
@@ -70,6 +71,7 @@ export type VmSessionTarget =
   | Readonly<{ kind: "agent"; agent: string; launchConversationId?: string }>
   | Readonly<{ kind: "headless"; agent: string; launchConversationId?: string; promptPath: string }>
   | Readonly<{ kind: "resume"; agent: string; conversationId?: string }>
+  | Readonly<{ kind: "mcp-login"; agent: string; server: string }>
   | Readonly<{ kind: "shell" }>;
 
 export type VmSessionLaunchDeps = Readonly<{
@@ -119,6 +121,7 @@ export function vmSessionId(now: Date, suffix: string): string {
 /** The typed launch argv (session-builtin-launch.ts), as the Docker launch mints it. */
 export function vmLaunchTarget(context: RuntimeContext, target: VmSessionTarget): SessionLaunchTarget {
   if (target.kind === "shell") return createBuiltinSessionShellLaunchTarget();
+  if (target.kind === "mcp-login") return createMcpLoginSessionLaunchTarget({ agentId: target.agent, server: target.server });
   const configuredCommand = resolveAgentCommand(context.project.config, target.agent) ?? builtinAgent(target.agent)?.defaultCommand ?? "";
   if (target.kind === "resume") {
     return createBuiltinSessionResumeLaunchTarget({ agentId: target.agent, configuredCommand, ...(target.conversationId ? { conversationId: target.conversationId } : {}) });

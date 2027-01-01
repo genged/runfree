@@ -1,8 +1,7 @@
-import { resolveAgentCommand } from "../config.ts";
 import { die } from "../errors.ts";
 import { flushWarnings } from "../warnings.ts";
-import { type RuntimeAdapters } from "./adapters.ts";
-import { launchConfiguredAgentThroughAdmission } from "./session-public-launch.ts";
+import { runMcpLogin } from "./mcp-login.ts";
+import { launchMcpLoginThroughAdmission, withSignalCancellation } from "./session-public-launch.ts";
 import {
   mcpApprovalPath,
   mcpInventory,
@@ -23,24 +22,10 @@ export type McpAuthInput = {
   verbose?: boolean;
 };
 
-export type McpAuthAdapterPlan = {
-  command: string[];
-  extraOptions: string[];
-  session: {
-    agentCommand?: string;
-    command: string;
-  };
-};
-
 type McpAuthRuntimeDependencies = {
-  adaptersFor?: (context: RuntimeContext, io: RuntimeIO) => RuntimeAdapters;
-  launch?: typeof launchConfiguredAgentThroughAdmission;
+  launch?: typeof launchMcpLoginThroughAdmission;
   start?: typeof startRuntime;
 };
-
-function shellSingleQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
 
 export function resolveMcpAuthEntry(input: McpAuthInput, context: RuntimeContext): McpInventoryEntry {
   const inventory = mcpInventory({
@@ -84,50 +69,10 @@ export function resolveMcpAuthEntry(input: McpAuthInput, context: RuntimeContext
   if (!entry.endpoint) {
     die(`MCP server ${entry.agent} ${entry.name} has no HTTP endpoint for OAuth login`);
   }
+  if (entry.name.startsWith("-")) {
+    die(`cannot authenticate MCP server ${entry.agent} ${entry.name}: the agent's login command would read this name as an option; rename the server`);
+  }
   return entry;
-}
-
-export function mcpAuthAdapterPlan(context: RuntimeContext, input: Pick<McpAuthInput, "agent" | "server">): McpAuthAdapterPlan {
-  if (input.agent === "codex") {
-    return {
-      command: ["codex", "mcp", "login", input.server],
-      extraOptions: [],
-      session: { command: `mcp auth codex/${input.server}` },
-    };
-  }
-
-  const agentCommand = resolveAgentCommand(context.project.config, "claude")
-    ?? "claude --dangerously-skip-permissions --add-dir /runfree/inbox";
-  const reconnect = `/mcp reconnect ${input.server}`;
-  const script = [
-    "fifo=$(mktemp -u)",
-    "mkfifo \"$fifo\"",
-    "trap 'rm -f \"$fifo\"' EXIT",
-    `printf '%s\\n' ${shellSingleQuote(`If Claude does not open MCP auth, type: ${reconnect}`)} >&2`,
-    `{ sleep 1; printf '%s\\n' ${shellSingleQuote(reconnect)}; cat; } > \"$fifo\" &`,
-    "exec zsh -c \"$RUNFREE_AGENT_COMMAND\" < \"$fifo\"",
-  ].join("; ");
-  return {
-    command: ["zsh", "-lc", script],
-    extraOptions: ["--env", `RUNFREE_AGENT_COMMAND=${agentCommand}`],
-    session: { command: `mcp auth claude/${input.server}`, agentCommand },
-  };
-}
-
-// Per-agent login instructions. Claude Code exposes MCP auth through its
-// `/mcp` menu; Codex authenticates through its `codex mcp login` command, so
-// telling a Codex session to "type /mcp" sent it the wrong way.
-export function mcpAuthInstructionLines(agent: "claude" | "codex", server: string): string[] {
-  if (agent === "codex") {
-    return [
-      `After codex starts, authenticate ${server} by running: codex mcp login ${server}`,
-      `(ask codex to run it, or run it from \`runfree shell\`); complete the OAuth login at the URL it prints.`,
-    ];
-  }
-  return [
-    `After claude starts, type /mcp and select ${server} to authenticate.`,
-    `If the auth flow does not open, type: /mcp reconnect ${server}`,
-  ];
 }
 
 export async function mcpAuthRuntime(
@@ -164,26 +109,31 @@ async function launchMcpAuthSession(
     initialSourceTruth: runtime.credentialFreshness === "receipt-gated",
   }) ?? { stop: () => {} };
   try {
-    // Instruct the operator instead of auto-typing: feeding a reconnect line
-    // into the agent's stdin needs a container-side fifo, which is shell syntax
-    // the typed direct-launch path deliberately cannot represent. The session
-    // launch is the ordinary agent argv plus exact instructions.
-    for (const line of mcpAuthInstructionLines(entry.agent, entry.name)) console.log(line);
     // The OAuth callback path is not owned here: every eligible session —
     // this one included — gets its own loopback forwarder and bridge from the
     // shared launch lifecycle, set up before the session starts and removed
     // with it.
-    return await (deps.launch ?? launchConfiguredAgentThroughAdmission)({
-      preparedRuntime: runtime.preparedRuntime,
-      io,
-      agentName: entry.agent,
-      reprepare: async () => {
-        const refreshed = await start(context, io, false, { verbose: input.verbose, launch: true, launchHandoff: true });
-        if (refreshed.kind === "failed") {
-          throw new Error(`runtime re-preparation failed with status ${refreshed.status}`);
-        }
-        return refreshed.preparedRuntime;
-      },
+    return await runMcpLogin(entry, async ({ onOutput, deadline }) => {
+      let interrupted = false;
+      const status = await withSignalCancellation(process, (cancellation) => {
+        cancellation.signal.addEventListener("abort", () => { interrupted = true; }, { once: true });
+        return (deps.launch ?? launchMcpLoginThroughAdmission)({
+          preparedRuntime: runtime.preparedRuntime,
+          io,
+          agentName: entry.agent,
+          server: entry.name,
+          onOutput,
+          cancellation: { signal: AbortSignal.any([cancellation.signal, deadline]), escalate: cancellation.escalate },
+          reprepare: async () => {
+            const refreshed = await start(context, io, false, { verbose: input.verbose, launch: true, launchHandoff: true });
+            if (refreshed.kind === "failed") {
+              throw new Error(`runtime re-preparation failed with status ${refreshed.status}`);
+            }
+            return refreshed.preparedRuntime;
+          },
+        });
+      });
+      return { status, interrupted };
     });
   } finally {
     watcher.stop();

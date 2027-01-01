@@ -17,7 +17,7 @@ import {
   runtimeAssetMode,
   runtimeAssetsForRole,
 } from "./build-runtime.ts";
-import { SESSION_ENTRY_PATH } from "../packages/cli/src/runtime/session-launch.ts";
+import { MCP_LOGIN_PATH, SESSION_ENTRY_PATH } from "../packages/cli/src/runtime/session-launch.ts";
 import { runtimeInputBuildArgumentDescriptors } from "../packages/cli/src/runtime-inputs.ts";
 
 const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
@@ -250,6 +250,7 @@ describe("runtime bundle build", () => {
     // names as the container's `Path`, and the probe and the host-service
     // relay beside it where the entry resolves them.
     expect(agentDockerfile).toContain(`COPY session-entry.sh ${SESSION_ENTRY_PATH}`);
+    expect(agentDockerfile).toContain(`COPY mcp-login.sh ${MCP_LOGIN_PATH}`);
     expect(agentDockerfile).toContain(`COPY session-ready-probe.cjs ${path.posix.dirname(SESSION_ENTRY_PATH)}/session-ready-probe`);
     expect(agentDockerfile).toContain(`COPY host-service-relay.cjs ${path.posix.dirname(SESSION_ENTRY_PATH)}/host-service-relay`);
     expect(fs.existsSync(path.join(runtimeRoot, "agent", "session-entry.sh"))).toBe(true);

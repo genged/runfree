@@ -3,6 +3,7 @@ import path from "node:path";
 import { builtinAgent, type BuiltinAgentDescriptor } from "../agents.ts";
 import {
   createSessionLaunchTarget,
+  MCP_LOGIN_PATH,
   SESSION_ENTRY_PATH,
   SESSION_ENTRY_STDIN_FILE_FLAG,
   type SessionLaunchTarget,
@@ -143,6 +144,29 @@ export function createBuiltinSessionHeadlessLaunchTarget(input: Readonly<{
     path: descriptor.directLaunch.path,
     args: [...descriptor.directLaunch.args, ...conversationArgs, ...headlessArgs],
   }, { promptPath: input.promptPath });
+}
+
+// Every name an agent's own `mcp add` accepts (mcp.ts), less a leading `-`,
+// which the agent's login command would read as an option.
+const MCP_LOGIN_SERVER_PATTERN = /^[A-Za-z0-9_:@/.][A-Za-z0-9_\-:@/.]{0,127}$/;
+
+/**
+ * Mints the typed launch target of `runfree mcp auth`: the image's login
+ * helper, which runs the agent's own `mcp login` and nothing else. It has no
+ * stdin and no TTY; the host reads the sign-in URL from its output. The
+ * project's configured agent command is not involved.
+ */
+export function createMcpLoginSessionLaunchTarget(input: Readonly<{ agentId: string; server: string }>): SessionLaunchTarget {
+  if (input.agentId !== "claude" && input.agentId !== "codex") {
+    throw new Error(`MCP login is not supported for agent: ${input.agentId || "<empty>"}`);
+  }
+  if (!MCP_LOGIN_SERVER_PATTERN.test(input.server)) throw new Error("MCP login server name is invalid");
+  return createSessionLaunchTarget({
+    path: SESSION_ENTRY_PATH,
+    args: [MCP_LOGIN_PATH, input.agentId, input.server],
+    interactive: false,
+    tty: false,
+  });
 }
 
 /**

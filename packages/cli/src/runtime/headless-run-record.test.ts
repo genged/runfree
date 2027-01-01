@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, test } from "vitest";
 
 import { createHeadlessOutputParser } from "./headless-agent-output.ts";
-import { createHeadlessForegroundSpawner, type HeadlessPipedChild } from "./headless-foreground.ts";
+import { createHeadlessForegroundSpawner, type HeadlessPipedChild } from "./session-output-capture.ts";
 import {
   createHeadlessRunId,
   createRunRecord,

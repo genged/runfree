@@ -334,14 +334,15 @@ function buildFixture() {
           launchConversationId: string;
           headless: { promptContainerPath: string };
         }>
-      | Readonly<{ kind: "shell" }> = {},
+      | Readonly<{ kind: "shell" }>
+      | Readonly<{ kind: "mcp-login"; agentId: string; server: string }> = {},
   ) =>
     createSessionAdmissionDriverPreflight({
       runtime: plan,
       lifecycleLock: lock,
       docker,
       launch: "kind" in launchOverrides
-        ? { kind: "shell" }
+        ? launchOverrides
         : {
             kind: "builtin",
             agentId: launchOverrides.agentId ?? "codex",
@@ -516,6 +517,20 @@ describe("session admission driver preflight", () => {
     });
     expect(record).toMatchObject({ launchMode: "headless", interactive: false, tty: false });
     expect(createSessionContainerCreatePlanFromPreflight(preflight, record).launch.args[0]).toBe("--stdin-file");
+  });
+
+  test("mints the MCP login target, binds it into a headless record, and refuses it without the mark", () => {
+    const preflight = fixture().build({ kind: "mcp-login", agentId: "codex", server: "docs" });
+    expect(preflight.launch).toMatchObject({
+      path: SESSION_ENTRY_PATH,
+      args: ["/usr/local/libexec/runfree/mcp-login", "codex", "docs"],
+      interactive: false,
+      tty: false,
+    });
+    expect(() => createAllocatedSessionContainerRecordFromPreflight(preflight, recordInput()))
+      .toThrow("launch mode interactive does not match its headless launch target");
+    expect(createAllocatedSessionContainerRecordFromPreflight(preflight, { ...recordInput(), launchMode: "headless" }))
+      .toMatchObject({ launchMode: "headless", interactive: false, tty: false });
   });
 
   test("refuses a headless target allocated without the headless mark, and the mark without the headless target", () => {

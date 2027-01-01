@@ -416,6 +416,9 @@ An earlier `/mcp login` in the same session is still waiting for your browser.
 Codex keeps the session's callback port for up to 5 minutes, and a second
 login does not replace the first.
 
+Exit Codex and run `runfree mcp auth codex <server>`. It prints the URL on one
+line. To log in from the Codex UI instead:
+
 1. Exit Codex and start a new `runfree codex` session, or wait 5 minutes.
 2. Type `/mcp login <server>` once.
 3. Codex prints `Failed to open browser for https://...`. This is expected:
@@ -426,8 +429,8 @@ If Codex prints no URL, it found a browser inside the container and sent the
 URL there. Runfree hides the `BROWSER` variable from Codex for this reason, and
 passes it on to the commands that Codex runs. It does not hide an
 `x-www-browser` or `xdg-open` command in your project image, or a `BROWSER`
-value that contains a single quote or a control character. In those cases, run
-`runfree shell`, then `codex mcp login <server>`, which always prints the URL.
+value that contains a single quote or a control character. In those cases, use
+`runfree mcp auth codex <server>`, which always prints the URL.
 
 ## An OAuth request was refused as not mediated
 

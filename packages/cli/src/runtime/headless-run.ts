@@ -36,7 +36,7 @@ import {
   createHeadlessForegroundSpawner,
   type HeadlessForegroundCapture,
   type HeadlessForegroundSinks,
-} from "./headless-foreground.ts";
+} from "./session-output-capture.ts";
 import { deleteInboxPrompt, HeadlessPromptFileError, readPromptFileBounded, writeInboxPrompt } from "./headless-prompt.ts";
 import {
   acquireHeadlessRunLock,
