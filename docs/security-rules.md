@@ -26,7 +26,7 @@ that the Enforced line names.
 | --- | --- |
 | [Common rules](#common-rules) | `R-1` to `R-3` |
 | [Network](#network) | `NET-1` to `NET-10` |
-| [Policy](#policy) | `POL-1` to `POL-8` |
+| [Policy](#policy) | `POL-1` to `POL-9` |
 | [Credentials](#credentials) | `CRED-1` to `CRED-8` |
 | [Git Over HTTPS](#git-over-https) | `GIT-1` to `GIT-10` |
 | [Older Readers](#older-readers) | `OLD-1` to `OLD-4` |
@@ -347,7 +347,7 @@ Tests: [policy-strict-keys.property.test.ts](../packages/cli/src/control/policy-
 
 Why: the agent can change the file between the read and the approval.
 
-Tests: [desired-mutation-drift-guard.test.ts](../packages/cli/src/control/desired-mutation-drift-guard.test.ts).
+Tests: [desired-mutation-drift-guard.test.ts](../packages/cli/src/control/desired-mutation-drift-guard.test.ts), [policy-apply.test.ts](../packages/cli/src/commands/policy-apply.test.ts).
 
 ### POL-5. If a new effective policy generation is invalid or incomplete, the proxy keeps the previous one.
 
@@ -391,6 +391,19 @@ a git fetch. A setting must not change that, or a write could pass as a read.
 
 Enforced: [service-mutation.ts](../packages/cli/src/control/service-mutation.ts) `assertServiceHostRulesFit`, `weakerHostWriteSettingWarnings`, [desired-network-policy.ts](../packages/runtime-contracts/src/desired-network-policy.ts) `serviceHostRuleNarrowingIssues`  
 Tests: [service-mutation.test.ts](../packages/cli/src/control/service-mutation.test.ts), [host-rule-owner.test.ts](../packages/cli/src/control/host-rule-owner.test.ts).
+
+### POL-9. `policy apply` takes its input only from a file that the agent cannot write.
+
+- The file is refused when it is in the project directory, in Runfree's state
+  directory, or in the shared Git directory of a linked worktree.
+- It is refused when it is a symlink, has more than one link, or is not a
+  regular file.
+
+Why: applying the file approves it. The agent must not be able to approve its
+own policy.
+
+Enforced: [project-policy-input.ts](../packages/cli/src/control/project-policy-input.ts) `readProjectPolicyInput`  
+Tests: [policy-apply.test.ts](../packages/cli/src/commands/policy-apply.test.ts).
 
 ## Credentials
 

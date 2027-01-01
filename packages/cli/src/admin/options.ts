@@ -99,4 +99,5 @@ export {
 } from "./mcp-admin.ts";
 export {
   doctorIntent,
+  doctorJsonIntent,
 } from "./diagnostics.ts";

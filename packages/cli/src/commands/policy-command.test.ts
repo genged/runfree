@@ -145,6 +145,7 @@ describe("runfree policy status", () => {
       approvalRead: "valid",
       approvalSetDigest: "sha256:set",
       proxyLive: true,
+      proxy: { live: true, running: true },
       converged: {
         controlGeneration: "gen-1",
         requestProxy: { controlGeneration: "gen-1" },
@@ -201,6 +202,7 @@ describe("runfree policy status", () => {
       },
       approvalRead: "corrupt",
       proxyLive: false,
+      proxy: { live: false, running: false },
       desiredError: "boom-desired",
       approvalError: "boom-approval",
       activeError: "boom-active",
@@ -244,6 +246,7 @@ describe("runfree policy status", () => {
       },
       approvalRead: "missing",
       proxyLive: false,
+      proxy: { live: false, running: false },
     };
     seams.status.impl = () => status;
     const log = vi.spyOn(console, "log").mockImplementation(() => {});

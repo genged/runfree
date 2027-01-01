@@ -6,14 +6,15 @@
 import type { ArgumentsCamelCase } from "yargs";
 
 import { createAdminState } from "../../admin/context.ts";
-import { doctorIntent, runAdminAction } from "../../admin/options.ts";
+import { doctorIntent, doctorJsonIntent, runAdminAction } from "../../admin/options.ts";
+import { withJsonFailure } from "../../json-output.ts";
 import type { RunfreeCommandContext } from "../context.ts";
 import { withExamples } from "../examples.ts";
 import type { CommandHandlerFactory, CommandModule } from "../types.ts";
 import { nodeRuntimeIO } from "../../runtime.ts";
 import { runtimeBackend } from "../../runtime/backend.ts";
 
-type DoctorArgs = { "post-failure"?: boolean; tail?: string };
+type DoctorArgs = { json?: boolean; "post-failure"?: boolean; tail?: string };
 
 function adminRun(context: RunfreeCommandContext, action: () => Promise<void> | void): Promise<number> {
   return runAdminAction(createAdminState(context.adminContext()), action);
@@ -29,13 +30,19 @@ export const doctorCommand: CommandModule = {
         withExamples(
           cmd
             .option("post-failure", { type: "boolean", describe: "Quiet output for end-of-session hooks" })
-            .option("tail", { type: "string", requiresArg: true, describe: "Proxy log lines to scan" }),
+            .option("tail", { type: "string", requiresArg: true, describe: "Proxy log lines to scan" })
+            .option("json", { type: "boolean", describe: "Print every refusal in the scanned lines as JSON" })
+            .conflicts("json", "post-failure"),
           "doctor",
         ).epilogue(
           "Reads recent proxy denial events and suggests exact 'runfree host add/rules' commands. This command only reads; it never changes policy.",
         ),
       handler((argv: ArgumentsCamelCase<DoctorArgs>) =>
-        adminRun(context, () => doctorIntent({ postFailure: Boolean(argv["post-failure"]), tail: argv.tail })),
+        argv.json
+          // Twice: the admin state can fail to build, and it also turns an
+          // admin refusal inside it into an exit status.
+          ? withJsonFailure(true, () => adminRun(context, () => withJsonFailure(true, () => doctorJsonIntent({ tail: argv.tail }))))
+          : adminRun(context, () => doctorIntent({ postFailure: Boolean(argv["post-failure"]), tail: argv.tail })),
       ),
     ),
 };
