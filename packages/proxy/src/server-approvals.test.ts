@@ -140,7 +140,7 @@ describe("proxy server approve-on-write", () => {
     const dirs = approvalDirs();
     attachWatcher(dirs);
     // startAskProxy refreshes the heartbeat for this proxy's approval epoch.
-    const { proxy, upstream } = await startAskProxy(dirs, askPolicy(), { launchMode: "headless", credentials: ["example"] });
+    const { proxy, upstream } = await startAskProxy(dirs, askPolicy(), { launchMode: "headless", credentials: ["example"], mcpServers: [] });
 
     const startedAt = Date.now();
     const denied = await httpsViaProxy({

@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { isMcpServerId } from "./mcp-operation-policy.js";
 import { isTokenName } from "./network-policy.js";
 import { isRecord } from "./primitives.js";
 
@@ -57,6 +58,35 @@ export function isSessionCredentials(value: unknown): value is SessionCredential
       && (index === 0 || (value[index - 1] as string) < name));
 }
 
+/** How many MCP servers one headless run may select. Ids are up to 128 characters, so the bound keeps the session file inside its size limit. */
+export const SESSION_MCP_SERVERS_MAX = 16;
+
+/**
+ * A headless session's MCP server selection: unique operation-policy server
+ * ids in ascending order, possibly none, or `"all"` for an MCP login only.
+ */
+export type SessionMcpServers = readonly string[] | "all";
+
+export function isSessionMcpServers(value: unknown): value is SessionMcpServers {
+  return value === "all" || Array.isArray(value)
+    && value.length <= SESSION_MCP_SERVERS_MAX
+    && value.every((id, index) => typeof id === "string"
+      && isMcpServerId(id)
+      && (index === 0 || (value[index - 1] as string) < id));
+}
+
+/**
+ * Whether this session may reach an endpoint that these MCP servers share.
+ * One selected server is enough: Claude and Codex may configure the same one.
+ */
+export function sessionMayUseMcpServers(
+  session: Readonly<{ launchMode: SessionLaunchMode; mcpServers?: SessionMcpServers }>,
+  serverIds: readonly string[],
+): boolean {
+  if (session.launchMode === "interactive" || session.mcpServers === "all") return true;
+  return serverIds.some((id) => session.mcpServers?.includes(id) === true);
+}
+
 /**
  * Whether the proxy may use a credential for this session. An interactive
  * session has no selection and may use every credential its policy allows; a
@@ -91,6 +121,8 @@ export type ProxySessionStableIdentity = {
   launchMode: SessionLaunchMode;
   /** Present exactly when `launchMode` is `headless`. */
   credentials?: SessionCredentials;
+  /** Present exactly when `launchMode` is `headless`. */
+  mcpServers?: SessionMcpServers;
 };
 
 export function proxySessionStableIdentity(record: ProxySessionStableIdentity): string {
@@ -106,6 +138,7 @@ export function proxySessionStableIdentity(record: ProxySessionStableIdentity): 
     record.admissionContractEpoch,
     record.launchMode,
     record.credentials === undefined ? "" : JSON.stringify(record.credentials),
+    record.mcpServers === undefined ? "" : JSON.stringify(record.mcpServers),
   ].join("\0");
 }
 

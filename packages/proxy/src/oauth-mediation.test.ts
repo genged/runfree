@@ -242,6 +242,54 @@ describe("OAuth mediator service providers", () => {
     expect((await resource(() => true))?.headers?.authorization).toBe("Bearer real-access-token");
   });
 
+  test("a stored MCP login of a server the session did not select is refused, for its resource and its refresh", async () => {
+    const policyPath = path.join(tmp, "oauth-policy.json");
+    writeJson(policyPath, {
+      providers: {
+        "mcp:claude-docs": {
+          kind: "mcp",
+          resourceHost: "docs.example.com",
+          resourcePathPrefix: "/mcp",
+          tokenEndpoints: ["https://auth.example.com/token"],
+        },
+      },
+    });
+    const mediator = new OAuthMediator({ log: () => {}, policyPath, projectId: "project-under-test", stateDir: path.join(tmp, "state") });
+    const tokenRequest = { id: "login", method: "POST", url: "https://auth.example.com/token" };
+    await mediator.beforeRequest({
+      ...tokenRequest,
+      body: { getText: async () => "grant_type=authorization_code&code=abc" },
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+    });
+    const login = await mediator.beforeResponse({
+      body: responseBody({ access_token: "real-access", refresh_token: "real-refresh", expires_in: 3600, token_type: "Bearer" }),
+      statusCode: 200,
+    }, tokenRequest);
+    const handles = JSON.parse(login?.body ?? "{}") as { access_token: string; refresh_token: string };
+    const asked: string[] = [];
+    const use = async (selected: boolean) => {
+      const options = { mcpEndpointSelected: (host: string, endpoint: string) => { asked.push(`${host}${endpoint}`); return selected; } };
+      return [
+        await mediator.beforeRequest({ headers: { authorization: `Bearer ${handles.access_token}` }, method: "POST", url: "https://docs.example.com/mcp" }, options),
+        await mediator.beforeRequest({
+          body: { getText: async () => `grant_type=refresh_token&refresh_token=${handles.refresh_token}` },
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          id: "refresh", method: "POST", url: "https://auth.example.com/token",
+        }, options),
+      ];
+    };
+
+    for (const refused of await use(false)) {
+      expect(refused?.response?.statusCode).toBe(403);
+      expect(refused?.response?.body).toContain("--mcp");
+      expect(JSON.stringify(refused)).not.toContain("real-");
+    }
+    expect(new Set(asked)).toEqual(new Set(["docs.example.com/mcp"]));
+    const [resource, refresh] = await use(true);
+    expect(resource?.headers?.authorization).toBe("Bearer real-access");
+    expect(refresh?.body).toContain("real-refresh");
+  });
+
   test("denies an unavailable seeded secret before forwarding a placeholder value", async () => {
     const policyPath = path.join(tmp, "oauth-policy.json");
     writeJson(policyPath, {

@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { APPROVAL_HEADLESS_DENIED_EVENT_PREFIX } from "@runfree/runtime-contracts/write-approvals";
 import { CliError } from "../errors.ts";
 import { credentialInteractionForbidden } from "../admin/credential-interaction.ts";
-import { heldCredentialSelection } from "../admin/credential-selection.ts";
+import { heldCredentialSelection, heldNamedCredentials } from "../admin/credential-selection.ts";
 import { headlessTerminalModeActive, hostTerminalInteractive } from "../terminal-mode.ts";
 import { pendingWarningsForTest } from "../warnings.ts";
 import type { HeadlessRuntimeHooks, HeadlessRuntimeResult } from "../runtime.ts";
@@ -31,6 +31,7 @@ import {
 import type { PreparedRuntime } from "./prepared-runtime.ts";
 import { SessionTeardownIncompleteError } from "./session-admission-probe.ts";
 import type { SessionHeadlessLaunchInput, SessionHeadlessLaunchResult } from "./session-public-launch.ts";
+import { HeadlessMcpSelectionError } from "./headless-mcp.ts";
 import type { RuntimeContext, RuntimeIO } from "./types.ts";
 
 const SESSION_ID = "rf-20261025-abc123";
@@ -109,6 +110,8 @@ function harness(options: Readonly<{
   drained?: boolean;
   credentialPreflight?: HeadlessRunDeps["credentialPreflight"];
   unselectedCredentials?: readonly string[];
+  omittedMcpServers?: readonly string[];
+  mcp?: Partial<HeadlessRunDeps["mcp"]>;
 }> = {}): Harness {
   const signals = new EventEmitter();
   let runtimeCalls = 0;
@@ -174,6 +177,13 @@ function harness(options: Readonly<{
       unreadable: [],
     }),
     uncheckedAuthority: () => ({ hostServices: ["db"], oauthExchanges: [], localMcpServers: [], unreadable: [] }),
+    mcp: {
+      resolve: (_context, _agent, names) => ({ names, serverIds: names.map((name) => `claude:user:${name}`), credentials: names.map((name) => `mcp-claude-${name}-auth`) }),
+      assertCurrent: () => undefined,
+      args: (_context, _agent, names) => ["--mcp-config", names.join(",")],
+      omitted: () => options.omittedMcpServers ?? [],
+      ...options.mcp,
+    },
     countDenials: () => {
       events.push("count-denials");
       return options.denials === undefined ? 0 : options.denials;
@@ -235,6 +245,7 @@ async function run(h: Harness, overrides: Partial<Parameters<typeof runHeadlessA
     promptFile: promptPath,
     acceptDeniedWrites: false,
     credentials: [],
+    mcpServers: [],
     ...overrides,
   }, h.deps);
 }
@@ -258,6 +269,40 @@ async function until(predicate: () => boolean): Promise<void> {
   for (let attempt = 0; attempt < 500 && !predicate(); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 2));
   if (!predicate()) throw new Error("condition never held");
 }
+
+describe("the MCP server selection", () => {
+  test("reaches the launch, the record, and the hold, with each server's credential", async () => {
+    const seen: unknown[] = [];
+    const h = harness({
+      omittedMcpServers: ["linear"],
+      launch: async (input, out) => {
+        seen.push(heldCredentialSelection(), heldNamedCredentials(), input.headless.credentials, input.headless.mcpServers, input.headless.mcpArgs);
+        out.stdout(Buffer.from(SUCCESS_LINE));
+        out.stdoutEnded?.();
+        return { status: 0, cancelled: false };
+      },
+    });
+    expect(await run(h, { credentials: ["stripe"], mcpServers: ["docs"] })).toBe(0);
+    const both = ["mcp-claude-docs-auth", "stripe"];
+    expect(seen).toEqual([both, ["stripe"], both, ["claude:user:docs"], ["--mcp-config", "docs"]]);
+    expect(runJson()).toMatchObject({ credentials: ["stripe"], mcpServers: ["docs"] });
+    expect(h.stderrAtLaunch()).toContain("MCP servers: docs (not used: linear; add --mcp <name>)");
+  });
+
+  test("a name the agent lacks refuses before the lock; a change during the start refuses before the prompt copy", async () => {
+    const refuse = (): never => { throw new HeadlessMcpSelectionError("--mcp docs: refused here"); };
+    const unknown = harness({ mcp: { resolve: refuse } });
+    expect(await run(unknown, { mcpServers: ["docs"] })).toBe(65);
+    expect(unknown.lockCalls()).toBe(0);
+    expect(heldCredentialSelection()).toBeUndefined();
+
+    const moved = harness({ mcp: { assertCurrent: refuse } });
+    expect(await run(moved, { mcpServers: ["docs"] })).toBe(65);
+    expect(moved.launchCalls()).toBe(0);
+    expect(inboxPrompts()).toEqual([]);
+    expect(runJson()).toMatchObject({ outcome: "refused", mcpServers: ["docs"] });
+  });
+});
 
 describe("the credential selection", () => {
   test("is held for the whole run, reaches the launch and the record, and is released", async () => {
@@ -1060,7 +1105,7 @@ const context = {
   env: ${JSON.stringify(ENV)},
 };
 let sinks: { stdout(chunk: Buffer): void; stdoutEnded?(): void } | undefined;
-const status = await runHeadlessAgent(context, nodeRuntimeIO, "claude", { promptFile: ${JSON.stringify(promptPath)}, acceptDeniedWrites: false, credentials: [] }, {
+const status = await runHeadlessAgent(context, nodeRuntimeIO, "claude", { promptFile: ${JSON.stringify(promptPath)}, acceptDeniedWrites: false, credentials: [], mcpServers: [] }, {
   stdout: () => {},
   runtime: async (_c: unknown, io: { confirm(q: string): boolean; isInteractive(): boolean; choosePiProvider(o: unknown[]): unknown }, _a: string, _o: unknown, hooks: { afterControlSelection(): Promise<number>; beforeLaunch(c: unknown): number | undefined; launch(i: unknown): Promise<unknown> }) => {
     answers.confirm = io.confirm("Enable? [y/N] ");
@@ -1084,6 +1129,12 @@ const status = await runHeadlessAgent(context, nodeRuntimeIO, "claude", { prompt
   },
   writePosture: () => ({ defaultAskHosts: [], ruleAskHosts: [], askMcp: [], globalAskWithMcp: false, unreadable: [] }),
   uncheckedAuthority: () => ({ hostServices: [], oauthExchanges: [], localMcpServers: [], unreadable: [] }),
+  mcp: {
+    resolve: () => ({ names: [], serverIds: [], credentials: [] }),
+    assertCurrent: () => {},
+    args: () => [],
+    omitted: () => [],
+  },
   countDenials: () => 0,
   credentialPreflight: async () => 0,
 });

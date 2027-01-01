@@ -205,6 +205,7 @@ Session Recovery](architecture.md#interrupted-session-recovery).
 ```bash
 runfree --workspace ~/proj run claude --prompt-file task.md
 runfree run claude --prompt-file task.md --credential github,gemini
+runfree run claude --prompt-file task.md --mcp linear
 runfree run claude --prompt-file task.md --timeout 30m
 runfree run claude --prompt-file task.md --accept-denied-writes
 runfree run codex --prompt-file task.md
@@ -247,6 +248,7 @@ the stop is still the agent's own failure. `run.json` records
 | --- | --- |
 | `--prompt-file <file>` | Required. The prompt, given to the agent as its stdin. The path is resolved from the directory you run `runfree` in, not from `--workspace`. It must be a regular file, not a symlink, and at most 1 MiB. |
 | `--credential <name>` | A credential the run may use: one name, or several separated by commas. Repeatable. Without it the run uses none. |
+| `--mcp <name>` | An MCP server the run may use, with its credential: one name, or several separated by commas. Repeatable. Without it the run uses none. |
 | `--timeout <duration>` | Stop the run after this long, from `1s` to `24h` (for example `30m` or `2h`). The run exits 67. |
 | `--accept-denied-writes` | Exit 0 even if the proxy denied writes that would ask for approval. Without it, a run that succeeds with denied writes exits 68. |
 | `--verbose`, `-v` | Print extra startup diagnostics. |
@@ -271,9 +273,9 @@ required. Name the ones the prompt needs:
 runfree run claude --prompt-file task.md --credential github --credential gemini
 ```
 
-- The names are the ones `runfree credential status` lists. An MCP server's
-  header token and a service's OAuth values are credentials too, so a prompt
-  that uses such a server needs its names. An agent's own login (Claude,
+- The names are the ones `runfree credential status` lists. A
+  service's OAuth values are credentials too, so a prompt that uses such a
+  service needs their names. An MCP server's header token comes with `--mcp`. An agent's own login (Claude,
   Codex) is not one of them. A Pi run that uses a service for its model needs
   that service's credential.
 - Runfree does not check or read the source of a credential that is left out,
@@ -290,8 +292,32 @@ runfree run claude --prompt-file task.md --credential github --credential gemini
   effective policy does not have refuses the run (65) and lists the names it
   has.
 
-Up to 0.8.0 a run used every credential of the project. A scheduled run from
-that time needs `--credential` for each one its prompt uses.
+**A run uses only the MCP servers you name.** Without `--mcp`, a run uses
+none of the project's MCP servers. Name the ones the prompt needs:
+
+```bash
+runfree run claude --prompt-file task.md --mcp linear,docs
+```
+
+- The names are the ones `runfree mcp list` shows for that agent. A server
+  that the agent does not have, or a project server that is not enabled,
+  refuses the run (65).
+- The agent starts with only the named servers. Runfree does this with launch
+  arguments, so an interactive session of the project keeps its full list.
+- The proxy refuses the other remote servers for the run's session, and their
+  stored logins too. The 403 names the flag to add.
+- Naming a server also selects the credential that the proxy adds for it.
+  You do not need `--credential` for that one.
+- A local server (stdio or loopback) runs inside the container and does not
+  pass the proxy. Runfree leaves it out of the agent's list, but nothing stops
+  the agent from starting the same program itself.
+- When servers are left out, the run prints one line before the launch:
+  `MCP servers: none (not used: docs, linear; add --mcp <name>)`. `run.json`
+  records the selection under `mcpServers`.
+
+Up to 0.8.0 a run used every credential and MCP server of the project. A
+scheduled run from that time needs `--credential` and `--mcp` for the ones its
+prompt uses.
 
 **Credential sources that may ask are refused.** A run reads only sources
 that cannot ask a person: environment variables, and `op://` references or
@@ -380,8 +406,8 @@ confirmed. A second signal only shortens the container stop.
 | --- | --- |
 | 0 | Success: the agent reported a final success, and it exited 0 or Runfree stopped it after that event. |
 | 1–63 | The agent failed (its own code; a code above 63 becomes 1), or the result is unverified (1): no final success, a lost status, an incomplete output stream, or denied writes that could not be counted. |
-| 64 | Usage error: a bad flag, agent, timeout, credential name, or prompt file. Nothing was started. |
-| 65 | Refused before the launch: an invalid project config or network policy, approval, service review, login, a `--credential` name the policy does not have, or a credential source that may ask or cannot be read. |
+| 64 | Usage error: a bad flag, agent, timeout, credential or MCP server name, or prompt file. Nothing was started. |
+| 65 | Refused before the launch: an invalid project config or network policy, approval, service review, login, a `--credential` name the policy does not have, an `--mcp` name the agent does not have, or a credential source that may ask or cannot be read. |
 | 66 | Skipped: another run holds the project lock. |
 | 67 | Timeout or signal, whatever the agent returned. |
 | 68 | The agent succeeded, but writes were denied and `--accept-denied-writes` was not given. |
@@ -399,7 +425,8 @@ runs/<run-id>/
   stderr.log         the agent's and Runfree's stderr
   result.md          the agent's final message
   run.json           agent, agentStatus, outcome, exitCode, times, teardown,
-                     credentials, headlessDenials, uncheckedAuthority,
+                     credentials, mcpServers, headlessDenials,
+                     uncheckedAuthority,
                      stoppedAfterFinalEvent
 ```
 

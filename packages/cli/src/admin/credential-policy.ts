@@ -90,7 +90,7 @@ import {
   unattendedReadVerdict,
   unattendedRefusalLines,
 } from "./credential-interaction.ts";
-import { credentialSelected, heldCredentialSelection, holdCredentialSelection, selectedTokens } from "./credential-selection.ts";
+import { credentialSelected, heldNamedCredentials, holdCredentialSelection, selectedTokens } from "./credential-selection.ts";
 import {
   ChildSignaledError,
   CredentialCancellationError,
@@ -930,7 +930,7 @@ export function unattendedCredentialCheckIntent(input: Readonly<{ policySelected
   } catch {
     names = Object.keys(config);
   }
-  const unknown = policyRead && input.policySelected ? (heldCredentialSelection() ?? []).filter((name) => !names.includes(name)) : [];
+  const unknown = policyRead && input.policySelected ? heldNamedCredentials().filter((name) => !names.includes(name)) : [];
   if (unknown.length > 0) {
     runfreeError([
       `run refused (65): --credential ${unknown.join(",")}: the project's approved policy has no such credential`,

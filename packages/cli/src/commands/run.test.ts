@@ -139,7 +139,7 @@ describe("runfree run", () => {
     seams.result = async () => 68;
     const status = await runCommandApp(
       strictContext(cwd, { runtimeContext: () => rc }),
-      ["run", "claude", "--prompt-file", "task.md", "--timeout", "30m", "--accept-denied-writes", "--verbose", "--credential", "github,gemini", "--credential", "stripe"],
+      ["run", "claude", "--prompt-file", "task.md", "--timeout", "30m", "--accept-denied-writes", "--verbose", "--credential", "github,gemini", "--credential", "stripe", "--mcp", "linear,docs"],
       neverDelegate,
     );
     expect(status).toBe(68);
@@ -151,6 +151,7 @@ describe("runfree run", () => {
     // `--workspace` project.
     expect(options).toEqual({
       credentials: ["gemini", "github", "stripe"],
+      mcpServers: ["docs", "linear"],
       promptFile: path.join(cwd, "task.md"),
       timeoutMs: 30 * 60 * 1000,
       acceptDeniedWrites: true,
@@ -184,7 +185,7 @@ describe("runfree run", () => {
       neverDelegate,
     );
     expect(status).toBe(0);
-    expect(seams.calls[0]?.[3]).toEqual({ promptFile: prompt, acceptDeniedWrites: false, credentials: [], verbose: false });
+    expect(seams.calls[0]?.[3]).toEqual({ promptFile: prompt, acceptDeniedWrites: false, credentials: [], mcpServers: [], verbose: false });
   });
 
   test("an orchestrator failure is not reinterpreted as a usage error", async () => {

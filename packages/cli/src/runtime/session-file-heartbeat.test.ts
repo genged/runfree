@@ -283,7 +283,7 @@ describe("sealed inspect-and-write session file heartbeat", () => {
     await heartbeat(interactive.io);
     expect(writtenFile(interactive.calls).launchMode).toBe("interactive");
 
-    const headlessRecord: SessionContainerRecordV2 = { ...attachedRecord, launchMode: "headless", credentials: ["github"] };
+    const headlessRecord: SessionContainerRecordV2 = { ...attachedRecord, launchMode: "headless", credentials: ["github"], mcpServers: ["claude:user:docs"] };
     const run = scripted();
     const outcome = await heartbeat(run.io, { record: headlessRecord });
     expect(outcome.kind).toBe("written");
@@ -292,6 +292,7 @@ describe("sealed inspect-and-write session file heartbeat", () => {
     const file = writtenFile(run.calls);
     expect(file.launchMode).toBe("headless");
     expect(file.credentials).toEqual(["github"]);
+    expect(file.mcpServers).toEqual(["claude:user:docs"]);
     expect(parseSessionFileV1(serializeSessionFileV1(file), headlessRecord.sessionPrincipal)).toEqual(file);
   });
 

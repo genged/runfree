@@ -13,6 +13,7 @@ import { SESSION_CREDENTIALS_MAX } from "@runfree/runtime-contracts/session-regi
 import { isTokenName } from "@runfree/runtime-contracts/network-policy";
 
 let held: readonly string[] | undefined;
+let heldNamed: readonly string[] = [];
 
 /**
  * Parses `--credential` values, each one name or a comma-separated list, into
@@ -32,11 +33,16 @@ export function parseCredentialSelection(values: readonly string[]): readonly st
   return Object.freeze([...names].sort());
 }
 
-/** Holds the selection until the returned release runs (idempotent). One holder per process. */
-export function holdCredentialSelection(names: readonly string[]): () => void {
+/**
+ * Holds the selection until the returned release runs (idempotent). One holder
+ * per process. `named` are the names a person gave; the others were derived
+ * (the tokens of a selected MCP server) and need not exist in the policy.
+ */
+export function holdCredentialSelection(names: readonly string[], named: readonly string[] = names): () => void {
   if (held !== undefined) throw new Error("internal error: a credential selection is already held");
   const mine = Object.freeze([...names]);
   held = mine;
+  heldNamed = Object.freeze([...named]);
   return () => {
     if (held === mine) held = undefined;
   };
@@ -45,6 +51,11 @@ export function holdCredentialSelection(names: readonly string[]): () => void {
 /** The held selection, or undefined when every credential is in use. */
 export function heldCredentialSelection(): readonly string[] | undefined {
   return held;
+}
+
+/** The names a person gave in the held selection; empty when none is held. */
+export function heldNamedCredentials(): readonly string[] {
+  return held === undefined ? [] : heldNamed;
 }
 
 export function credentialSelected(name: string): boolean {

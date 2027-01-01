@@ -259,7 +259,7 @@ export type SessionAdmissionPreflightLaunch =
        * agent's stdin, with neither stdin nor a TTY on the container. Never
        * present together with `resume`; the driver refuses that first.
        */
-      headless?: Readonly<{ promptContainerPath: string }>;
+      headless?: Readonly<{ promptContainerPath: string; mcpArgs: readonly string[] }>;
     }>
   /** `runfree mcp auth`: the image's login helper, marked headless. */
   | Readonly<{ kind: "mcp-login"; agentId: string; server: string }>
@@ -341,6 +341,7 @@ export function createSessionAdmissionDriverPreflight(input: Readonly<{
             agentId: input.launch.agentId,
             configuredCommand: input.launch.configuredCommand,
             promptPath: input.launch.headless.promptContainerPath,
+            mcpArgs: input.launch.headless.mcpArgs,
             ...(input.launch.launchConversationId !== undefined
               ? { launchConversationId: input.launch.launchConversationId }
               : {}),

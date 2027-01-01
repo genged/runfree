@@ -32,7 +32,7 @@ that the Enforced line names.
 | [Older Readers](#older-readers) | `OLD-1` to `OLD-4` |
 | [Sessions](#sessions) | `SESS-1` to `SESS-14` |
 | [Write Approval](#write-approval) | `WRITE-1` to `WRITE-8` |
-| [MCP](#mcp) | `MCP-1` to `MCP-11` |
+| [MCP](#mcp) | `MCP-1` to `MCP-12` |
 | [Agent Container](#agent-container) | `AGENT-1` to `AGENT-5` |
 | [Host Files](#host-files) | `FILE-1` to `FILE-5` |
 | [Lifecycle](#lifecycle) | `LIFE-1` to `LIFE-14` |
@@ -633,8 +633,8 @@ reading a source for a run does not stop the run from using a value that
 another session's launch put there.
 
 Limit: the selection covers the credentials that the proxy adds. It does not
-cover the agent's own login, or the OAuth login of an MCP server that has no
-configured credential.
+cover the agent's own login. The OAuth login of an MCP server is covered by
+`MCP-12`.
 
 Enforced: [session-registry.ts](../packages/runtime-contracts/src/session-registry.ts) `sessionMayUseCredential`, [session-file.ts](../packages/runtime-contracts/src/session-file.ts) `parseSessionFileV1`, [policy.ts](../packages/proxy/src/policy.ts) `beforeAllowedRequest`, [oauth-mediation.ts](../packages/proxy/src/oauth-mediation.ts) `readHandle`, [credential-selection.ts](../packages/cli/src/admin/credential-selection.ts) `selectedTokens`  
 Tests: [session-file.test.ts](../packages/runtime-contracts/src/session-file.test.ts), [server-tunnels.test.ts](../packages/proxy/src/server-tunnels.test.ts), [oauth-mediation.test.ts](../packages/proxy/src/oauth-mediation.test.ts), [credential-selection.test.ts](../packages/cli/src/admin/credential-selection.test.ts), [admin-token-policy.test.ts](../scripts/admin-token-policy.test.ts), [headless-run.test.ts](../packages/cli/src/runtime/headless-run.test.ts).
@@ -1288,6 +1288,36 @@ Why: a login must not wait for approval, but nothing else may pass as one.
 
 Enforced: [oauth-protocol-read.ts](../packages/proxy/src/oauth-protocol-read.ts) `protocolReadBodyAllowed`, `ProtocolReadRateLimiter`  
 Tests: [oauth-protocol-read.test.ts](../packages/proxy/src/oauth-protocol-read.test.ts), [mcp-enable.live.test.ts](../tests/runtime/live/mcp-enable.live.test.ts).
+
+### MCP-12. A headless run uses only the MCP servers it names.
+
+- `runfree run` uses no MCP server unless `--mcp` names it.
+- The ids of the named remote servers are in the run's root-owned session
+  file. A headless file without them is refused, and so is an interactive
+  file with them.
+- The proxy refuses a request to another server's endpoint, or to a path
+  below it, with `mcp-server-not-selected`. This comes before the approval
+  hold, the credential read, and the upstream connection. Another spelling of
+  the path is the same path. WebSocket upgrades follow the same rule.
+- A stored login works only when its server is selected. This covers access,
+  refresh, and client secret handles, also those another session got.
+- If the proxy has no MCP policy, a run that names servers can use no stored
+  MCP login.
+- Two agents may configure one endpoint. One selected server opens it.
+- The credential that the proxy adds for a named server joins the run's
+  selection (`CRED-9`). If that credential changes while the run starts, the
+  run is refused. The next run uses the new one.
+- `runfree mcp auth` selects `all`, as in `CRED-9`.
+
+Why: all sessions of a project share one proxy, its stored MCP logins, and the
+agents' config files.
+
+Limit: a local server (stdio or loopback) does not pass the proxy. The run
+leaves it out of the agent's list, but the agent can still start the program.
+A server at the root path of a host claims only `/`.
+
+Enforced: [session-registry.ts](../packages/runtime-contracts/src/session-registry.ts) `sessionMayUseMcpServers`, [mcp-operation-policy.ts](../packages/runtime-contracts/src/mcp-operation-policy.ts) `mcpServersAtPath`, [server.ts](../packages/proxy/src/server.ts) `unselectedMcpServers`, [oauth-mediation.ts](../packages/proxy/src/oauth-mediation.ts) `readHandle`, [headless-mcp.ts](../packages/cli/src/runtime/headless-mcp.ts) `resolveHeadlessMcpSelection`  
+Tests: [session-file.test.ts](../packages/runtime-contracts/src/session-file.test.ts), [server-mcp.test.ts](../packages/proxy/src/server-mcp.test.ts), [oauth-mediation.test.ts](../packages/proxy/src/oauth-mediation.test.ts), [headless-mcp.test.ts](../packages/cli/src/runtime/headless-mcp.test.ts), [headless-run.test.ts](../packages/cli/src/runtime/headless-run.test.ts), [headless-run.live.test.ts](../tests/runtime/live/headless-run.live.test.ts).
 
 ## Agent Container
 
