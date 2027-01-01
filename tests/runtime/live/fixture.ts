@@ -544,7 +544,7 @@ const MANAGED_CLAUDE_REAL_FILENAME = "managed-claude-real.sh";
  *
  * Replaces the pinned Claude launcher's real target with the recorder stand-in
  * and installs a setuid copy of `id` so the capability tranche can prove a
- * setuid binary still runs as uid 1000. Root for the build steps; `USER agent`
+ * setuid binary still runs as the agent user. Root for the build steps; `USER agent`
  * at the end to match the default scaffold (the session's uid is set by the
  * driver at create time regardless).
  */

@@ -4,6 +4,7 @@ import path from "node:path";
 import { formatHostServicesEnv, HOST_SERVICES_ENV, type HostServicesJson } from "@runfree/runtime-contracts/host-services";
 import { validateNetworkPolicy } from "@runfree/runtime-contracts/network-policy";
 
+import { agentUser, DEFAULT_AGENT_USER, isAgentUser, type AgentUser } from "../agent-user.ts";
 import {
   agentStateEnvironment,
   composeAgentEnvironment,
@@ -50,7 +51,6 @@ import {
   SESSION_CONTAINER_RESTART_POLICY,
   SESSION_CONTAINER_SECURITY_OPTIONS,
   SESSION_CONTAINER_STOP_SIGNAL,
-  SESSION_CONTAINER_USER,
   type SessionContainerMount,
 } from "./session-container-contract.ts";
 import {
@@ -104,14 +104,18 @@ type SessionContainerTemplateBody = Readonly<{
  *   version 2  `init: true`; the container is created with `--init`, so PID 1
  *              is Docker's `docker-init` and a stop signal reaches the agent.
  *
- * `sessionContainerTemplateInit` is the only reader. The projection, the
+ * A version 2 template also carries `user` when the agent runs as another
+ * user than 1000:1000 (`agent-user.ts`), read by `sessionContainerTemplateUser`.
+ * Without the key the user is 1000:1000, as in every template before it.
+ *
+ * `sessionContainerTemplateInit` is the only reader of `init`. The projection, the
  * create argv, and the inspection proof all derive from it, so an old live
  * session is proven against its own `Init: false` and a new one against
  * `Init: true`, in both directions exactly.
  */
 export type SessionContainerTemplate =
   | (SessionContainerTemplateBody & Readonly<{ version: 1 }>)
-  | (SessionContainerTemplateBody & Readonly<{ version: 2; init: true }>);
+  | (SessionContainerTemplateBody & Readonly<{ version: 2; init: true; user?: AgentUser }>);
 
 type SessionContainerTemplateIdentity = Readonly<SessionContainerProjectIdentity>;
 
@@ -321,9 +325,11 @@ export function createSessionContainerTemplate(
   }
   const environment = Object.freeze(sessionEnvironment(input));
   const mounts = Object.freeze(sessionMounts(input).map((mount) => Object.freeze({ ...mount })));
+  const user = agentUser();
   const template = Object.freeze({
     version: 2,
     init: true,
+    ...(user === DEFAULT_AGENT_USER ? {} : { user }),
     environment,
     mounts,
     workingDirectory: input.gitLayout.containerProjectRoot,
@@ -354,6 +360,16 @@ export function sessionContainerTemplateInit(template: SessionContainerTemplate)
   return template.version === 2 && template.init === true;
 }
 
+/**
+ * The `uid:gid` this template's containers run as. Read from the template,
+ * like the init wrapper, so a live session is proven against the user it was
+ * created with.
+ */
+export function sessionContainerTemplateUser(template: SessionContainerTemplate): AgentUser {
+  assertSessionContainerTemplate(template);
+  return template.version === 2 && template.user !== undefined ? template.user : DEFAULT_AGENT_USER;
+}
+
 
 
 function boundedTemplateText(value: unknown): value is string {
@@ -373,14 +389,18 @@ export function createSessionContainerTemplateFromArtifact(
   expectedProject: SessionContainerProjectIdentity,
 ): SessionContainerTemplate {
   // Exact in both directions: a version 1 template never carried an init key,
-  // and a version 2 template always carries exactly `init: true`.
+  // and a version 2 template always carries exactly `init: true`. `user` is
+  // there only for a non-root user other than the default.
   const legacy = isRecord(value)
     && value.version === 1
     && exactKeys(value, ["version", "environment", "mounts", "workingDirectory"]);
   const current = isRecord(value)
     && value.version === 2
     && value.init === true
-    && exactKeys(value, ["version", "init", "environment", "mounts", "workingDirectory"]);
+    && (Object.hasOwn(value, "user")
+      ? isAgentUser(value.user) && value.user !== DEFAULT_AGENT_USER
+        && exactKeys(value, ["version", "init", "user", "environment", "mounts", "workingDirectory"])
+      : exactKeys(value, ["version", "init", "environment", "mounts", "workingDirectory"]));
   if (!isRecord(value) || (!legacy && !current)) {
     throw new Error("session-template artifact has an invalid contract");
   }
@@ -435,7 +455,9 @@ export function createSessionContainerTemplateFromArtifact(
     throw new Error("session-template artifact has an invalid working directory");
   }
   const template = Object.freeze({
-    ...(current ? { version: 2, init: true } : { version: 1 }),
+    ...(current
+      ? { version: 2, init: true, ...(value.user === undefined ? {} : { user: value.user }) }
+      : { version: 1 }),
     environment: Object.freeze(Object.fromEntries(
       Object.entries(environment).sort(([left], [right]) => left.localeCompare(right)),
     )),
@@ -701,7 +723,7 @@ export function sessionContainerTopologyProjectionV2(
   return {
     schemaVersion: 2,
     createContract: {
-      user: SESSION_CONTAINER_USER,
+      user: sessionContainerTemplateUser(template),
       init: sessionContainerTemplateInit(template),
       stopSignal: SESSION_CONTAINER_STOP_SIGNAL,
       createdStopped: true,

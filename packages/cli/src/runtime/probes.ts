@@ -24,7 +24,7 @@ import {
   judgeDroppedProbeExit,
   type DenyProbeSpec,
 } from "./deny-probe-batch.ts";
-import { AGENT_UID_GID } from "./constants.ts";
+import { agentUser } from "../agent-user.ts";
 import { dockerClientEnvOptions, } from "./docker.ts";
 import { createDockerClient } from "./docker-client.ts";
 import { nftRulesetShapeSha256, type ProvedDenials } from "./proved-denials.ts";
@@ -180,7 +180,7 @@ export function startMcpCallbackBridgeInContainer(
       params.allowedPeerIp,
       SESSION_MCP_CALLBACK_PORT_FILE,
     ],
-    { detach: true, user: AGENT_UID_GID },
+    { detach: true, user: agentUser() },
   );
 }
 

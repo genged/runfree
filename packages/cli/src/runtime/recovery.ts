@@ -20,7 +20,7 @@ import {
   type CodexMatchInput,
   type CodexThread,
 } from "./codex-rollouts.ts";
-import { AGENT_UID_GID } from "./constants.ts";
+import { agentUser } from "../agent-user.ts";
 import { dockerClientEnvOptions } from "./docker.ts";
 import { createDockerClient, type DockerCallOptions } from "./docker-client.ts";
 import { composeProjectName } from "./env.ts";
@@ -1801,7 +1801,7 @@ function probeClaudeRegistryInContainer(
       ].join(""),
       String(registry.pid),
     ],
-    { interactive: true, user: AGENT_UID_GID },
+    { interactive: true, user: agentUser() },
     CONTAINER_PROBE_CALL_OPTIONS,
   );
   if (probe.status === 2) return "gone";
@@ -1876,7 +1876,7 @@ function probeHostContainerSession(
   const probe = createDockerClient(io, dockerClientEnvOptions(context)).exec(
     containerId,
     ["sh", "-s"],
-    { interactive: true, user: AGENT_UID_GID },
+    { interactive: true, user: agentUser() },
     { ...CONTAINER_PROBE_CALL_OPTIONS, input: inspector },
   );
   if (probe.status !== 0) return "unknown";

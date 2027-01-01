@@ -119,6 +119,8 @@ describe("ephemeral helper run arguments", () => {
 
   test.each([
     [{ image: "" }, /exact image reference/u],
+    [{ user: "0:1500" as never }, /user is invalid/u],
+    [{ user: "root" as never }, /user is invalid/u],
     [{ image: "img with space" }, /exact image reference/u],
     [{ networkId: "abc" }, /exact 64-hex network id/u],
     [{ ip: "172.30.0.19" }, /static address requires a network/u],

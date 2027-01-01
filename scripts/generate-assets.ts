@@ -29,6 +29,7 @@ export type RuntimeAssetContent = Readonly<{
 export type RuntimeComponentDigests = Readonly<{
   schemaVersion: 1;
   agentImageInputDigest: string;
+  agentUserImageInputDigest: string;
   proxyImageInputDigest: string;
   composeTemplateDigest: string;
   hostHelperDigest: string;
@@ -98,6 +99,7 @@ export function computeRuntimeComponentDigests(
   return {
     schemaVersion: 1,
     agentImageInputDigest: componentDigest("agent-image", assets, buildArguments["agent-image"]),
+    agentUserImageInputDigest: componentDigest("agent-user-image", assets),
     proxyImageInputDigest: componentDigest("proxy-image", assets, buildArguments["proxy-image"]),
     composeTemplateDigest: componentDigest("compose-template", assets),
     hostHelperDigest: componentDigest("host-helper", assets),

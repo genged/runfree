@@ -35,7 +35,7 @@ import { BUILTIN_AGENT_DESCRIPTORS } from "../agents.ts";
 import { CliError } from "../errors.ts";
 import type { VmAccelerator } from "./accel.ts";
 import { KVM_DEVICE } from "./accel.ts";
-import { SESSION_CONTAINER_USER } from "../runtime/session-container-contract.ts";
+import { DEFAULT_AGENT_USER } from "../agent-user.ts";
 
 /**
  * One planned share (D31): host folder `hostPath` bound by rfconfine at
@@ -82,8 +82,8 @@ export type ConfineProfile = Readonly<{
   scratch?: string;
 }>;
 
-/** The session user, `1000:1000`, as Docker runs it (`--user`). */
-const [SESSION_UID, SESSION_GID] = SESSION_CONTAINER_USER.split(":").map(Number) as [number, number];
+/** The guest's session user: always `1000:1000`, which `innerId` maps to the host user. */
+const [SESSION_UID, SESSION_GID] = DEFAULT_AGENT_USER.split(":").map(Number) as [number, number];
 const SESSION_IDS = Object.freeze({ uid: SESSION_UID, gid: SESSION_GID });
 
 /** The project's folders that hold authority sockets. */

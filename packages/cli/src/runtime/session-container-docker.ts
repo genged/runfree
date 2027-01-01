@@ -6,12 +6,12 @@ import {
   SESSION_CONTAINER_SECURITY_OPTIONS,
   SESSION_CONTAINER_STOP_SIGNAL,
   SESSION_CONTAINER_STOP_SECONDS,
-  SESSION_CONTAINER_USER,
   type SessionContainerMount,
 } from "./session-container-contract.ts";
 import {
   assertSessionContainerCreatePlan,
   sessionContainerTemplateInit,
+  sessionContainerTemplateUser,
   type SessionContainerCreatePlan,
 } from "./session-container-template.ts";
 import {
@@ -34,7 +34,6 @@ export {
   SESSION_CONTAINER_SECURITY_OPTIONS,
   SESSION_CONTAINER_STOP_SIGNAL,
   SESSION_CONTAINER_STOP_SECONDS,
-  SESSION_CONTAINER_USER,
 };
 export type { SessionContainerCreatePlan, SessionContainerMount };
 
@@ -201,7 +200,7 @@ export function sessionContainerCreateCommand(
       "--ip",
       plan.record.sourceIp,
       "--user",
-      SESSION_CONTAINER_USER,
+      sessionContainerTemplateUser(plan.template),
       "--workdir",
       plan.template.workingDirectory,
       "--restart",

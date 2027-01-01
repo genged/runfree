@@ -9,7 +9,7 @@ import { atomicReplaceFile } from "../safe-fs.ts";
 import { flushWarnings, runfreeLog, warn } from "../warnings.ts";
 import { projectPhysicalRoot, runDockerExecRoot } from "./attach.ts";
 import type { RuntimeComposeMount } from "./compose.ts";
-import { AGENT_UID_GID } from "./constants.ts";
+import { agentUser, type AgentUser } from "../agent-user.ts";
 import { dependencyArtifactKindForRelativePath } from "./dependency-artifacts.ts";
 import {
   dependencyStoreEnvironmentNames,
@@ -1071,10 +1071,9 @@ type DependencyVolumeOwnershipOptions = {
   helperImage?: string;
 };
 
-const AGENT_UID = AGENT_UID_GID.split(":")[0];
 const DEPENDENCY_VOLUME_MISSING_STATUS = 21;
 const DEPENDENCY_VOLUME_NOT_MOUNTPOINT_STATUS = 22;
-const DEPENDENCY_VOLUME_CHECK_SCRIPT = [
+const dependencyVolumeCheckScript = (user: AgentUser): string => [
   "set -eu",
   "target=$1",
   "probe=$2",
@@ -1082,11 +1081,11 @@ const DEPENDENCY_VOLUME_CHECK_SCRIPT = [
   "if ! mountpoint -q -- \"$target\"; then printf 'not-mountpoint\\n' >&2; exit 22; fi",
   "owner=$(stat -c '%u:%g' -- \"$target\")",
   "printf 'owner=%s\\n' \"$owner\"",
-  `if [ "$owner" != "${AGENT_UID_GID}" ]; then`,
+  `if [ "$owner" != "${user}" ]; then`,
   "  printf 'fixedOwner=%s\\n' \"$owner\"",
-  `  chown ${AGENT_UID_GID} -- "$target"`,
+  `  chown ${user} -- "$target"`,
   "fi",
-  `sudo -u "#${AGENT_UID}" -- sh -c 'touch -- "$1" && rm -f -- "$1"' runfree-dependency-volume-write-probe "$probe"`,
+  `sudo -u "#${user.split(":")[0]}" -- sh -c 'touch -- "$1" && rm -f -- "$1"' runfree-dependency-volume-write-probe "$probe"`,
 ].join("\n");
 
 function dependencyVolumeVerbose(options: DependencyVolumeOwnershipOptions | undefined, message: string): void {
@@ -1164,7 +1163,7 @@ export function ensureDependencyVolumeOwnership(
     const check = runDockerExecRoot(context, io, agentId, [
       "sh",
       "-c",
-      DEPENDENCY_VOLUME_CHECK_SCRIPT,
+      dependencyVolumeCheckScript(agentUser()),
       "runfree-dependency-volume-check",
       target,
       probe,
@@ -1218,7 +1217,7 @@ const DEPENDENCY_PREP_FAILED_INDEX_PATTERN = /(?:^|\n)(?:missing|not-mountpoint|
  * *no* capabilities, not that a sudo-wielding root could. Any per-volume
  * failure exits nonzero so no partial "prepared" result can escape.
  */
-export function dependencyPrepFixScript(count: number): string {
+export function dependencyPrepFixScript(count: number, user: AgentUser = agentUser()): string {
   if (!Number.isInteger(count) || count < 1) throw new Error("dependency prep requires at least one volume");
   const lines: string[] = [
     "set -u",
@@ -1229,9 +1228,9 @@ export function dependencyPrepFixScript(count: number): string {
     "  if ! mountpoint -q -- \"$runfree_target\"; then printf 'not-mountpoint %s\\n' \"$runfree_index\" >&2; exit 22; fi",
     "  runfree_owner=$(stat -c '%u:%g' -- \"$runfree_target\") || exit 23",
     "  runfree_fixed=0",
-    `  if [ "$runfree_owner" != "${AGENT_UID_GID}" ]; then`,
+    `  if [ "$runfree_owner" != "${user}" ]; then`,
     "    runfree_fixed=1",
-    `    chown ${AGENT_UID_GID} -- "$runfree_target" || exit 24`,
+    `    chown ${user} -- "$runfree_target" || exit 24`,
     "  fi",
     "  printf 'RUNFREE_DEP_PREP %s owner=%s fixed=%s\\n' \"$runfree_index\" \"$runfree_owner\" \"$runfree_fixed\"",
     "}",
@@ -1450,7 +1449,7 @@ function ensureDependencyVolumeOwnershipWithoutAgent(
     purpose: "dependency-prep",
     projectId,
     image,
-    user: AGENT_UID_GID,
+    user: agentUser(),
     volumes: prepVolumes,
     command: ["sh", "-c", dependencyPrepProbeScript(volumes.length, `.runfree-write-test-${process.pid}`), "runfree-dependency-volume-write-probe"],
   }, fence);

@@ -328,7 +328,7 @@ export default defineConfig({
           isolate: isolateEveryFile,
           // Gives each file the clean process-wide product state a module
           // cache of its own gave it.
-          setupFiles: ["tests/support/shared-worker-setup.ts"],
+          setupFiles: ["tests/support/shared-worker-setup.ts", "tests/support/agent-user-setup.ts"],
           // Prebuilds the CLI and proxy-server bundles the spawn harnesses run
           // (tests/support/prebuilt-entry.ts). Historically the raw tsx spawns
           // took ~1.5s each, and the installable-cli files had to run
@@ -349,6 +349,7 @@ export default defineConfig({
           extends: true as const,
           test: {
             name: "parallel-isolated", env: UNIT_ENV,
+            setupFiles: ["tests/support/agent-user-setup.ts"],
             include: moduleReplacingTests,
             exclude: [...commonExclude, ...repoMutatingTests, ...binWrapperTests],
             // Same bundles and same sequence group as `parallel`: the two
@@ -363,6 +364,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "bin-wrapper", env: UNIT_ENV,
+          setupFiles: ["tests/support/agent-user-setup.ts"],
           include: binWrapperTests,
           globalSetup: [pinnedGitSetup],
           sequence: { groupOrder: 1 },
@@ -372,6 +374,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "repo-serial", env: UNIT_ENV,
+          setupFiles: ["tests/support/agent-user-setup.ts"],
           include: repoMutatingTests,
           globalSetup: [pinnedGitSetup],
           maxWorkers: 1,

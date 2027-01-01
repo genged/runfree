@@ -1242,8 +1242,8 @@ Tests: [oauth-protocol-read.test.ts](../packages/proxy/src/oauth-protocol-read.t
 ```text
  session container
  +---------------------------------------------------+
- | PID 1: Docker init, uid 1000            (AGENT-4) |
- |   +-- agent CLI, uid 1000               (AGENT-1) |
+ | PID 1: Docker init, agent user          (AGENT-4) |
+ |   +-- agent CLI, agent user             (AGENT-1) |
  |         no-new-privileges                         |
  |         NET_ADMIN and NET_RAW dropped             |
  |         the CLI's own sandbox is off    (AGENT-3) |
@@ -1252,16 +1252,28 @@ Tests: [oauth-protocol-read.test.ts](../packages/proxy/src/oauth-protocol-read.t
  +---------------------------------------------------+
 ```
 
-### AGENT-1. The agent runs as uid 1000 with no extra privileges.
+### AGENT-1. The agent runs as an ordinary user with no extra privileges.
 
+- The agent user is uid 1000, gid 1000. On Linux, when the host user's uid is
+  not 1000, it is the host user's uid and primary gid instead.
+- It is never root. On Linux, Runfree refuses to start for a host user with
+  uid 0, or with gid 0 and a uid other than 1000. The refusal comes before
+  any Docker call.
+- Each session records its agent user, and the inspection proof requires
+  exactly that user.
+- The agent user can be uid 1001, the request proxy's uid (`NET-9`). That
+  gives the agent nothing: the two run in separate containers, neither sees
+  the other's processes or firewall, and the only mount they share is the
+  proxy's public CA certificate, which is read-only for the agent.
 - The session container sets `no-new-privileges`.
 - The session container drops `NET_ADMIN` and `NET_RAW`.
 
 Why: without these capabilities, the agent cannot change the firewall or
-send raw packets.
+send raw packets. Docker Engine on Linux does not translate ids, so another
+uid could not use the project files of the host user.
 
-Enforced: [session-container-contract.ts](../packages/cli/src/runtime/session-container-contract.ts) `SESSION_CONTAINER_CAPABILITY_DROPS`, checked by [session-container-proof.ts](../packages/cli/src/runtime/session-container-proof.ts)  
-Tests: [session-container-template.test.ts](../packages/cli/src/runtime/session-container-template.test.ts)
+Enforced: [agent-user.ts](../packages/cli/src/agent-user.ts) `agentUser`, `assertAgentUserSupported`, [session-container-contract.ts](../packages/cli/src/runtime/session-container-contract.ts) `SESSION_CONTAINER_CAPABILITY_DROPS`, checked by [session-container-proof.ts](../packages/cli/src/runtime/session-container-proof.ts)  
+Tests: [agent-user.test.ts](../packages/cli/src/agent-user.test.ts), [session-container-template.test.ts](../packages/cli/src/runtime/session-container-template.test.ts), [session-container-proof.test.ts](../packages/cli/src/runtime/session-container-proof.test.ts), [runtime-topology.live.test.ts](../tests/runtime/live/runtime-topology.live.test.ts)
 
 ### AGENT-2. Localhost inside the agent is not a trust boundary.
 
@@ -1285,7 +1297,7 @@ Enforced: [agents.ts](../packages/cli/src/agents.ts)
 ### AGENT-4. Docker's init is PID 1, but it is not a boundary.
 
 - Session containers run with `--init`.
-- The init runs as uid 1000, with the same capabilities and
+- The init runs as the agent user, with the same capabilities and
   `no-new-privileges`. So the agent gains nothing when it reaches the init.
 - The daemon adds the bind mount of the init. The inspection proof does not
   cover that mount.
