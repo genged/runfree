@@ -40,7 +40,7 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-function run(args: string[], exitStatus = 0) {
+function run(args: string[], exitStatus = 0, extraEnv: Record<string, string> = {}) {
   return childProcess.spawnSync(helper, args, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -52,6 +52,7 @@ function run(args: string[], exitStatus = 0) {
       RUNFREE_CLAUDE_MCP_CONFIG: path.join(tmp, "claude.json"),
       RUNFREE_TEST_RECORD: recordPath,
       RUNFREE_TEST_EXIT_STATUS: String(exitStatus),
+      ...extraEnv,
     },
   });
 }
@@ -63,6 +64,17 @@ describe("mcp-login helper", () => {
     const result = run(["codex", "docs"]);
     expect(result.status, result.stderr).toBe(0);
     expect(record()).toMatchObject({ argv: ["mcp", "login", "docs"], browser: "/bin/true", home });
+  });
+
+  test("codex: the real launcher keeps the helper's BROWSER, so Codex finds no browser in the image", () => {
+    fs.copyFileSync(path.resolve("packages/agent-runtime/agent/codex-runfree.sh"), path.join(tmp, "codex"));
+    fs.chmodSync(path.join(tmp, "codex"), 0o755);
+    fs.writeFileSync(path.join(tmp, "codex-real"), LAUNCHER, { mode: 0o755 });
+    const portFile = path.join(tmp, "callback-port");
+    fs.writeFileSync(portFile, "47612\n");
+    const result = run(["codex", "docs"], 0, { RUNFREE_MCP_OAUTH_CALLBACK_PORT_FILE: portFile });
+    expect(result.status, result.stderr).toBe(0);
+    expect(record()).toMatchObject({ argv: ["-c", "mcp_oauth_callback_port=47612", "mcp", "login", "docs"], browser: "/bin/true" });
   });
 
   // The helper runs only in the Linux image; `script` takes other flags on macOS.
