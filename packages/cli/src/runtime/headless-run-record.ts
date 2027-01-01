@@ -52,6 +52,8 @@ export type HeadlessRunJson = Readonly<{
   /** This session's `headless-denied` writes, or `null` when they could not be counted. */
   headlessDenials: number | null;
   acceptDeniedWrites: boolean;
+  /** The credentials the run selected (`--credential`); empty for none. */
+  credentials: readonly string[];
   /** `null` when the run ended before the listing was made. */
   uncheckedAuthority: HeadlessUncheckedAuthority | null;
   /** Every way a write could resolve to ask at launch; `null` when the run ended before the check. */

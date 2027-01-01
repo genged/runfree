@@ -100,7 +100,10 @@ describe("proxy session identity contract", () => {
       } as Partial<StableIdentity>);
       expect(sameProxySessionStableIdentity(base, changed), field).toBe(false);
     }
-    // Field-separated, so no reshuffling of adjacent values collides.
-    expect(proxySessionStableIdentity(base).split(String.fromCharCode(0))).toHaveLength(Object.keys(base).length);
+    const headless = identity({ launchMode: "headless", credentials: ["github"] });
+    expect(sameProxySessionStableIdentity(headless, { ...headless, credentials: ["gemini", "github"] })).toBe(false);
+    // Field-separated, so no reshuffling of adjacent values collides. The
+    // credential selection always has its own field, empty when absent.
+    expect(proxySessionStableIdentity(base).split(String.fromCharCode(0))).toHaveLength(Object.keys(base).length + 1);
   });
 });

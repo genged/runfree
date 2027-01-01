@@ -766,6 +766,11 @@ in [Headless runs](cli.md#headless-runs).
   life: nothing prompts, a confirmation answers no, the approvals heartbeat
   never starts, and the host's own TTYs are ignored even in a tmux pane. A
   step that needs an answer refuses before the launch.
+- **Uses only named credentials.** The command names the credentials the run
+  may use; the default is none. The host skips the others, and the session
+  file carries the selection, so the proxy never adds another one for that
+  session even when it holds it for an interactive session
+  ([`CRED-9`](security-rules.md#credentials)).
 - **Never asks for a credential.** The run holds a never-ask rule for its
   whole life, and its credential watcher is started with the same rule. The
   run refuses any credential binding that may ask a person before it

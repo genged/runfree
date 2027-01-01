@@ -384,10 +384,11 @@ export type SessionAdmissionLaunchOptions = Readonly<{
    * at `promptContainerPath` as the agent's stdin, with neither stdin nor a
    * TTY on the container. The lifecycle record (and so the session file the
    * proxy reads) is marked `launchMode: "headless"`, and host evidence carries
-   * the mark and no terminal identity. Refused with `resume` and for the
+   * the mark and no terminal identity. `credentials` is the run's selection:
+   * the proxy uses no other credential for the session. Refused with `resume` and for the
    * shell, before any effect.
    */
-  headless?: Readonly<{ promptContainerPath: string; observer?: HeadlessLaunchObserver }>;
+  headless?: Readonly<{ promptContainerPath: string; credentials: readonly string[]; observer?: HeadlessLaunchObserver }>;
   /**
    * Cancels the launch (headless-run spec §3.5 "Stop routine").
    *
@@ -1856,6 +1857,7 @@ class InternalBuiltinAdmissionProbeSteps implements SessionAdmissionProbeSteps {
       // The request's mark, never derived from the target's terminal flags
       // (spec §3.5); the preflight refuses a mark its target disagrees with.
       launchMode: this.#launch?.headless ? "headless" : "interactive",
+      ...(this.#launch?.headless ? { credentials: this.#launch.headless.credentials } : {}),
     });
     writeSessionContainerRecordV2(this.#input.plan.paths.stateDir, preflight.expectedProject, record);
     this.#record = record;

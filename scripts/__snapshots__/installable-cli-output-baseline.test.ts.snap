@@ -219,6 +219,15 @@ This block is enforced by the Runfree proxy outside the agent container.
 The person operating Runfree can inspect recent denials by running
 \`runfree doctor\` on the host machine.
 ",
+  "credential-not-selected": "Runfree blocked this request.
+
+  host:   api.example.com
+  reason: this unattended run was started without the credential this host needs
+
+This block is enforced by the Runfree proxy outside the agent container.
+The person operating Runfree can inspect recent denials by running
+\`runfree doctor\` on the host machine.
+",
   "git-push-denied": "Runfree blocked this request.
 
   host:   api.example.com

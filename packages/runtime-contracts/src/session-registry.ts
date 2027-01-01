@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { isTokenName } from "./network-policy.js";
 import { isRecord } from "./primitives.js";
 
 // The source-IP session identity both runtimes share: the directory the proxy
@@ -38,6 +39,30 @@ export function isSessionLaunchMode(value: unknown): value is SessionLaunchMode 
   return typeof value === "string" && (SESSION_LAUNCH_MODES as readonly string[]).includes(value);
 }
 
+/** How many credentials one headless run may select. Keeps a full list well inside the session file's size limit. */
+export const SESSION_CREDENTIALS_MAX = 32;
+
+/** A headless session's credential selection: unique credential names in ascending order, possibly none. */
+export function isSessionCredentials(value: unknown): value is readonly string[] {
+  return Array.isArray(value)
+    && value.length <= SESSION_CREDENTIALS_MAX
+    && value.every((name, index) => typeof name === "string"
+      && isTokenName(name)
+      && (index === 0 || (value[index - 1] as string) < name));
+}
+
+/**
+ * Whether the proxy may use a credential for this session. An interactive
+ * session has no selection and may use every credential its policy allows; a
+ * headless session may use only the ones its run named.
+ */
+export function sessionMayUseCredential(
+  session: Readonly<{ launchMode: SessionLaunchMode; credentials?: readonly string[] }>,
+  name: string,
+): boolean {
+  return session.launchMode === "interactive" || session.credentials?.includes(name) === true;
+}
+
 /**
  * The identity a session keeps for as long as it is the same session.
  *
@@ -57,6 +82,8 @@ export type ProxySessionStableIdentity = {
   controlPlaneGenerationDigest: string;
   admissionContractEpoch: number;
   launchMode: SessionLaunchMode;
+  /** Present exactly when `launchMode` is `headless`. */
+  credentials?: readonly string[];
 };
 
 export function proxySessionStableIdentity(record: ProxySessionStableIdentity): string {
@@ -71,6 +98,7 @@ export function proxySessionStableIdentity(record: ProxySessionStableIdentity): 
     record.controlPlaneGenerationDigest,
     record.admissionContractEpoch,
     record.launchMode,
+    (record.credentials ?? []).join(","),
   ].join("\0");
 }
 

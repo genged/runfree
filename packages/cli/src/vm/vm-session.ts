@@ -100,6 +100,8 @@ export type VmSessionLaunchInput = Readonly<{
   io: RuntimeIO;
   target: VmSessionTarget;
   launchMode: "interactive" | "headless";
+  /** A headless run's credential selection; absent for an interactive session. */
+  credentials?: readonly string[];
   stdio: Readonly<{ kind: "terminal"; terminal: ExecTerminal }> | Readonly<{ kind: "pipes"; stdout: ExecSink; stderr: ExecSink }>;
   signals: VmSessionSignalSource;
   cancellation?: VmSessionRunInput["cancellation"];
@@ -217,6 +219,7 @@ export async function launchVmSession(input: VmSessionLaunchInput, deps: VmSessi
     selectedAgentImageId: prepared.image.id,
     ...prepared.identity,
     launchMode: input.launchMode,
+    ...(input.credentials !== undefined ? { credentials: input.credentials } : {}),
     name: `${command} ${startedAt.toISOString().slice(11, 16)}`,
     command,
     startedAt: startedAt.toISOString(),

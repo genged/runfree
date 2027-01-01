@@ -78,12 +78,12 @@ describe("schema-v2 runtime upgrade planner", () => {
       .toEqual({ kind: "block-incompatible", reason: "control-plane-topology" });
   });
 
-  test("the launchMode session file is admission epoch 5, which an epoch-4 control plane cannot serve", () => {
-    // Epoch 4 proxies refuse a session file that carries launchMode, so a
-    // live epoch-4 proxy must not be kept beside lifecycle records, and is
+  test("the session file with a credential selection is admission epoch 6, which an epoch-5 control plane cannot serve", () => {
+    // Epoch 5 proxies refuse a session file that carries `credentials`, so a
+    // live epoch-5 proxy must not be kept beside lifecycle records, and is
     // replaced once no session depends on it.
-    expect(RUNTIME_ADMISSION_CONTRACT_EPOCH).toBe(5);
-    const current = state(target({ epoch: 4 }));
+    expect(RUNTIME_ADMISSION_CONTRACT_EPOCH).toBe(6);
+    const current = state(target({ epoch: 5 }));
     const desired = target({ epoch: RUNTIME_ADMISSION_CONTRACT_EPOCH });
     expect(planRuntimeUpgradeV2({ desired, ...current, lifecycleRecords: [sessionContainerRecordFixture()] }))
       .toEqual({ kind: "block-incompatible", reason: "admission-epoch" });

@@ -192,6 +192,7 @@ export function vmHeadlessRunDeps(deps: VmSessionBackendDeps, verbose: boolean):
           io: input.io,
           target: { kind: "headless", agent, promptPath, ...(launchConversationId ? { launchConversationId } : {}) },
           launchMode: "headless",
+          credentials: input.headless.credentials,
           stdio: {
             kind: "pipes",
             stdout: { write: (chunk: Buffer) => { sinks.stdout(chunk); return true; } },

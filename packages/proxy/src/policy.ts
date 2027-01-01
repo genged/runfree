@@ -77,6 +77,10 @@ export type PolicyOptions = {
   writeApproval?: WriteAction;
   tokenDir?: string;
   tokenReader?: (tokenName: string) => string | null;
+  // Whether this request's session may use the credential. An unselected
+  // credential is never read: the request goes out without it when the
+  // mapping allows that, and is denied otherwise. Absent means every one.
+  credentialSelected?: (tokenName: string) => boolean;
   log?: (line: string) => void;
   observeCredentialMutation?: (summary: CredentialMutationSummary) => void;
   preserveCredentialHeader?: (headerName: string, value: string | string[] | undefined) => boolean;
@@ -1052,6 +1056,14 @@ export function assertAllowedWebSocketRequest(admission: AdmissionRecord, req: P
   });
 }
 
+export const UNSELECTED_CREDENTIAL_PREFIX = "credential not selected for this run";
+
+/** The refusal for a credential a headless run did not name, with the flag that adds it. */
+export function unselectedCredentialMessage(names: readonly string[]): string {
+  const list = names.join(",");
+  return `${UNSELECTED_CREDENTIAL_PREFIX}: ${list}; to use it, start the run with --credential ${list}`;
+}
+
 // Policy state comes from the caller (the server's hot `currentPolicy`);
 // there is no lazy policy-file fallback. An omitted allowlist means deny-all.
 export function beforeAllowedRequest(admission: AdmissionRecord, req: ProxyRequest, options: PolicyOptions = {}): RequestMutation {
@@ -1132,12 +1144,14 @@ export function beforeAllowedRequest(admission: AdmissionRecord, req: ProxyReque
       preservedCredential = true;
       continue;
     }
-    const token = tokenReader(mapping.tokenName);
+    const selected = options.credentialSelected?.(mapping.tokenName) !== false;
+    const token = selected ? tokenReader(mapping.tokenName) : null;
     if (!token) {
       if (mapping.allowAnonymous === true) {
         anonymousCredential = true;
         continue;
       }
+      if (!selected) throw new ProxyPolicyDenialError(unselectedCredentialMessage([mapping.tokenName]));
       throw new ProxyPolicyDenialError([
         `missing required proxy token: ${mapping.tokenName}`,
         `configure it with: runfree credential set-source ${mapping.tokenName} --from-env ${mapping.tokenName.toUpperCase().replaceAll("-", "_")}_TOKEN`,
