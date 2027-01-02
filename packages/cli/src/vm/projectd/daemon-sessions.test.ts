@@ -140,6 +140,7 @@ const ADD = {
   admissionContractEpoch: 1,
   launchMode: "headless",
   credentials: [],
+  mcpServers: [],
   name: "run",
   command: "codex",
   startedAt: "2026-11-23T10:00:00.000Z",

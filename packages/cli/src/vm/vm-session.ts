@@ -23,7 +23,7 @@
 // live session: refused without --force, ended with it). So no VM helper of
 // this launch starts while destroy proves that none lives.
 
-import type { SessionCredentials } from "@runfree/runtime-contracts/session-registry";
+import type { SessionCredentials, SessionMcpServers } from "@runfree/runtime-contracts/session-registry";
 import { builtinAgent } from "../agents.ts";
 import { resolveAgentCommand } from "../config.ts";
 import type { ControlActivationResult } from "../control/activation.ts";
@@ -70,7 +70,7 @@ export type VmPreparedSession = Readonly<{
 
 export type VmSessionTarget =
   | Readonly<{ kind: "agent"; agent: string; launchConversationId?: string }>
-  | Readonly<{ kind: "headless"; agent: string; launchConversationId?: string; promptPath: string }>
+  | Readonly<{ kind: "headless"; agent: string; launchConversationId?: string; mcpArgs: readonly string[]; promptPath: string }>
   | Readonly<{ kind: "resume"; agent: string; conversationId?: string }>
   | Readonly<{ kind: "mcp-login"; agent: string; server: string }>
   | Readonly<{ kind: "shell" }>;
@@ -105,6 +105,8 @@ export type VmSessionLaunchInput = Readonly<{
   launchMode: "interactive" | "headless";
   /** A headless session's credential selection; absent for an interactive session. */
   credentials?: SessionCredentials;
+  /** A headless session's MCP server selection; absent for an interactive session. */
+  mcpServers?: SessionMcpServers;
   stdio: Readonly<{ kind: "terminal"; terminal: ExecTerminal }> | Readonly<{ kind: "pipes"; stdout: ExecSink; stderr: ExecSink }>;
   signals: VmSessionSignalSource;
   cancellation?: VmSessionRunInput["cancellation"];
@@ -134,6 +136,7 @@ export function vmLaunchTarget(context: RuntimeContext, target: VmSessionTarget)
       agentId: target.agent,
       configuredCommand,
       promptPath: target.promptPath,
+      mcpArgs: target.mcpArgs,
       ...(target.launchConversationId ? { launchConversationId: target.launchConversationId } : {}),
     });
   }
@@ -224,6 +227,7 @@ export async function launchVmSession(input: VmSessionLaunchInput, deps: VmSessi
     ...prepared.identity,
     launchMode: input.launchMode,
     ...(input.credentials !== undefined ? { credentials: input.credentials } : {}),
+    ...(input.mcpServers !== undefined ? { mcpServers: input.mcpServers } : {}),
     name: `${command} ${startedAt.toISOString().slice(11, 16)}`,
     command,
     startedAt: startedAt.toISOString(),

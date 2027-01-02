@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import { createSessionAdmissionEligibility, type SessionAdmissionEligibility } from "./session-admission.ts";
-import { sameProxySessionStableIdentity, sessionMayUseCredential } from "./session-registry.ts";
+import { sameProxySessionStableIdentity, sessionMayUseCredential, sessionMayUseMcpServers } from "./session-registry.ts";
 import {
   isSessionFileEligible,
   mintSessionFileNonce,
@@ -112,12 +112,12 @@ describe("session file contract", () => {
     for (const launchMode of ["batch", "", "Headless", null, true, 1]) {
       expect(parseSessionFileV1(`${JSON.stringify({ ...base, launchMode })}\n`, SESSION_KEY)).toBeUndefined();
     }
-    const headless = { ...base, launchMode: "headless" as const, credentials: [] };
+    const headless = { ...base, launchMode: "headless" as const, credentials: [], mcpServers: [] };
     expect(parseSessionFileV1(serializeSessionFileV1(headless), SESSION_KEY)).toEqual(headless);
   });
 
   test("a headless file needs its exact credential selection; an interactive one cannot carry any", () => {
-    const headless: SessionFileV1 = { ...base, launchMode: "headless", credentials: ["gemini", "github"] };
+    const headless: SessionFileV1 = { ...base, launchMode: "headless", credentials: ["gemini", "github"], mcpServers: [] };
     expect(parseSessionFileV1(serializeSessionFileV1(headless), SESSION_KEY)).toEqual(headless);
     const parse = (value: unknown) => parseSessionFileV1(`${JSON.stringify(value)}\n`, SESSION_KEY);
     expect(parse({ ...base, launchMode: "headless" })).toBeUndefined();
@@ -130,14 +130,15 @@ describe("session file contract", () => {
     for (const credentials of [[], ["github"], "all"]) expect(parse({ ...base, credentials })).toBeUndefined();
   });
 
-  test("the largest credential selection fits the session file", () => {
+  test("the largest credential and MCP server selections fit the session file", () => {
     const credentials = Array.from({ length: 32 }, (_, index) => `c${String(index).padStart(2, "0")}${"x".repeat(61)}`);
-    const file: SessionFileV1 = { ...base, launchMode: "headless", credentials, name: "n".repeat(64) };
+    const mcpServers = Array.from({ length: 16 }, (_, index) => `s${String(index).padStart(2, "0")}${"x".repeat(125)}`);
+    const file: SessionFileV1 = { ...base, launchMode: "headless", credentials, mcpServers, name: "n".repeat(64) };
     expect(Buffer.byteLength(serializeSessionFileV1(file))).toBeLessThan(SESSION_FILE_MAX_BYTES);
   });
 
   test("the credential selection is part of the stable identity and decides what a session may use", () => {
-    const some: SessionFileV1 = { ...base, launchMode: "headless", credentials: ["github"] };
+    const some: SessionFileV1 = { ...base, launchMode: "headless", credentials: ["github"], mcpServers: ["claude:user:github"] };
     const rewritten: SessionFileV1 = { ...some, nonce: "1".repeat(32) };
     expect(sameProxySessionStableIdentity(some, rewritten)).toBe(true);
     expect(sameProxySessionStableIdentity(some, { ...some, credentials: [] })).toBe(false);
@@ -154,6 +155,33 @@ describe("session file contract", () => {
     expect(sessionMayUseCredential({ launchMode: "headless" }, "github")).toBe(false);
   });
 
+  test("a headless file needs its exact MCP server selection; an interactive one cannot carry any", () => {
+    const headless: SessionFileV1 = { ...base, launchMode: "headless", credentials: [], mcpServers: ["claude:user:github", "claude:user:linear"] };
+    expect(parseSessionFileV1(serializeSessionFileV1(headless), SESSION_KEY)).toEqual(headless);
+    const parse = (value: unknown) => parseSessionFileV1(`${JSON.stringify(value)}\n`, SESSION_KEY);
+    const { mcpServers: _mcpServers, ...missing } = headless;
+    expect(parse(missing)).toBeUndefined();
+    for (const mcpServers of [
+      null, "claude:user:github", "All", ["b", "a"], ["a", "a"], ["two words"], [""], [1],
+      Array.from({ length: 17 }, (_, index) => `s${String(index).padStart(2, "0")}`),
+    ]) {
+      expect(parse({ ...headless, mcpServers }), JSON.stringify(mcpServers)).toBeUndefined();
+    }
+    for (const mcpServers of [[], ["claude:user:github"], "all"]) expect(parse({ ...base, mcpServers })).toBeUndefined();
+  });
+
+  test("the MCP server selection is part of the stable identity and decides which endpoint a session may reach", () => {
+    const some: SessionFileV1 = { ...base, launchMode: "headless", credentials: [], mcpServers: ["claude:user:github"] };
+    expect(sameProxySessionStableIdentity(some, { ...some, mcpServers: [] })).toBe(false);
+    // One selected server of a shared endpoint is enough.
+    expect(sessionMayUseMcpServers(some, ["claude:user:github", "codex:user:github"])).toBe(true);
+    expect(sessionMayUseMcpServers(some, ["codex:user:github"])).toBe(false);
+    expect(sessionMayUseMcpServers(some, [])).toBe(false);
+    expect(sessionMayUseMcpServers(base, ["codex:user:github"])).toBe(true);
+    expect(sessionMayUseMcpServers({ ...some, mcpServers: "all" }, ["codex:user:github"])).toBe(true);
+    expect(sessionMayUseMcpServers({ launchMode: "headless" }, ["claude:user:github"])).toBe(false);
+  });
+
   test("a parser from before launchMode refuses a current file", () => {
     // The exact key set at 549828a0. That parser refuses any key outside it,
     // so a proxy that predates launchMode fails closed on a current file
@@ -166,8 +194,8 @@ describe("session file contract", () => {
     ];
     expect(PRE_LAUNCH_MODE_KEYS).toHaveLength(21);
     for (const launchMode of ["interactive", "headless"] as const) {
-      const keys = Object.keys(JSON.parse(serializeSessionFileV1({ ...base, launchMode, ...(launchMode === "headless" ? { credentials: [] } : {}) })));
-      expect(keys.filter((key) => !PRE_LAUNCH_MODE_KEYS.includes(key))).toEqual(launchMode === "headless" ? ["launchMode", "credentials"] : ["launchMode"]);
+      const keys = Object.keys(JSON.parse(serializeSessionFileV1({ ...base, launchMode, ...(launchMode === "headless" ? { credentials: [], mcpServers: [] } : {}) })));
+      expect(keys.filter((key) => !PRE_LAUNCH_MODE_KEYS.includes(key))).toEqual(launchMode === "headless" ? ["launchMode", "credentials", "mcpServers"] : ["launchMode"]);
     }
   });
 
