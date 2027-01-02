@@ -26,7 +26,7 @@ export function isUnitFile(file: string): boolean {
 const IGNORED = [
   /\.md$/u, /^(docs|e2e|\.github|\.agents|\.claude|\.runfree)\//u, /^packages\/vm-runtime\//u,
   /^tests\/(git-matrix|fixtures|runtime\/vm|support)\//u, /^tests\/runtime\/[^/]+\.sh$/u, /^scripts\//u,
-  /^(LICENSE|NOTICE|Makefile|\.gitignore|\.dockerignore|biome\.json|stryker\.config\.mjs|vitest\.mutation\.config\.ts)$/u,
+  /^(LICENSE|NOTICE|Makefile|\.gitignore|\.dockerignore|stryker\.config\.mjs|vitest\.mutation\.config\.ts)$/u,
   // Fixtures of the VM runtime's unit tests.
   /^packages\/runtime-contracts\/fixtures\//u,
 ];

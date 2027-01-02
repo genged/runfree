@@ -223,7 +223,7 @@ function inheritedFdFromEnv(rawFd: string | undefined): number | undefined {
 function readStartupTokenResolutionReceipts(): TokenResolutionReceipt[] {
   const fd = inheritedFdFromEnv(childEnv().RUNFREE_TOKEN_SYNC_RECEIPT_FD);
   if (fd === undefined) return [];
-  let raw = "";
+  let raw: string;
   try {
     raw = fs.readFileSync(fd, "utf8");
   } catch {

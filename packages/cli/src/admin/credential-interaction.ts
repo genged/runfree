@@ -68,7 +68,8 @@ export function unattendedReadVerdict(source: TokenSource, registry: SourceRegis
       }
       return NEVER_ASKS;
     }
-    default:
+    case "cmd":
+    case "file":
       return NEVER_ASKS;
   }
 }

@@ -11,12 +11,11 @@
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,
     "noEmit": true,
-    "baseUrl": ".",
     "paths": {
-      "@runfree/proxy/firewall/nftables": ["packages/proxy/src/firewall/nftables.ts"],
-      "@runfree/proxy/policy": ["packages/proxy/src/policy.ts"],
-      "@runfree/runtime-contracts/*": ["packages/runtime-contracts/src/*"],
-      "@runfree/proxy/*": ["packages/proxy/src/*"]
+      "@runfree/proxy/firewall/nftables": ["./packages/proxy/src/firewall/nftables.ts"],
+      "@runfree/proxy/policy": ["./packages/proxy/src/policy.ts"],
+      "@runfree/runtime-contracts/*": ["./packages/runtime-contracts/src/*"],
+      "@runfree/proxy/*": ["./packages/proxy/src/*"]
     }
   },
   "include": [

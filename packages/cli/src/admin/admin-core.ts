@@ -6025,7 +6025,7 @@ type ProxyPolicyAck =
 function awaitProxyPolicyAck(proxyId: string, expectedGeneration: string): ProxyPolicyAck {
   const timeoutMs = convergeAckTimeoutMs();
   const deadline = Date.now() + timeoutMs;
-  let lastReason = "no status observed";
+  let lastReason: string;
   while (true) {
     const statusFiles = readProxyPolicyStatusFiles(proxyId);
     if (statusFiles === undefined) {

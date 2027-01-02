@@ -65,7 +65,7 @@ function writeMockFetch(): string {
     const tagIndex = nameAndTag.lastIndexOf(":");
     const tag = nameAndTag.slice(tagIndex + 1);
     const imageName = nameAndTag.slice(0, tagIndex);
-    let repository = imageName;
+    let repository: string;
     let registry = "registry-1.docker.io";
     if (imageName.includes("/")) {
       const [first, ...rest] = imageName.split("/");

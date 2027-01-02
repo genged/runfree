@@ -1,0 +1,37 @@
+# `bun lint` replaces Biome; `bun check` replaces `tsc --noEmit`.
+# Errors gate every change. The size rules are warnings capped by
+# `--max-warnings` in package.json: the cap may only go down.
+
+[lint]
+ignorePatterns = ["packages/cli/src/embedded-assets.generated.ts", "**/dist/**", "local/**"]
+
+[lint.rules]
+# AI-code rules: no escape hatches, every union handled.
+"@typescript-eslint/no-explicit-any" = "error"
+"@typescript-eslint/no-non-null-assertion" = "error"
+"@typescript-eslint/switch-exhaustiveness-check" = "error"
+"@typescript-eslint/no-unused-vars" = ["error", { args = "none", caughtErrors = "none" }]
+"prefer-const" = ["error", { ignoreReadBeforeAssign = true }]
+"no-useless-assignment" = "error"
+"no-empty" = "error"
+
+# Size rules: the ratchet for the simplification work.
+"complexity" = ["warn", 8]
+"max-depth" = ["warn", 4]
+"max-lines-per-function" = ["warn", { max = 80, skipBlankLines = true, skipComments = true }]
+
+# Kept off, as in the Biome config: regexes here match control bytes and
+# literal spaces on purpose, and escapes document intent.
+"no-control-regex" = "off"
+"no-regex-spaces" = "off"
+"no-useless-escape" = "off"
+"no-useless-catch" = "off"
+# Off: a `cause` chain prints the inner error, and inner errors here can
+# carry credential-command output.
+"preserve-caught-error" = "off"
+
+# Tests corrupt parsed fixtures on purpose (`lock.images.bun.ref = "bad"`) to
+# prove rejection; a strict type would forbid the bad value under test.
+[[lint.overrides]]
+files = ["**/*.test.ts"]
+rules = { "@typescript-eslint/no-explicit-any" = "off" }

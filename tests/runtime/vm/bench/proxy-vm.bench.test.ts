@@ -143,7 +143,7 @@ function bootMilestones(fromIso: string): Record<string, number> {
   const from = Date.parse(fromIso);
   const out: Record<string, number> = {};
   const scan = (file: string, pick: RegExp, name: (m: RegExpExecArray) => string): void => {
-    let text = "";
+    let text: string;
     try {
       text = fs.readFileSync(file, "utf8");
     } catch {

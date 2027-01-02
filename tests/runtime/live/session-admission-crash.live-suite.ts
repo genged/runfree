@@ -1084,8 +1084,8 @@ if (part === 0) describe(`per-session admission survives a crash at every transi
     const point = "after-failed-file-delete" as const;
     const owner = startHeldLaunchOwner(fixture, ["--launch-hold-at", point, "--fail-session-file-delete"]);
     let killed = false;
-    let sessionId = "";
-    let containerId = "";
+    let sessionId: string;
+    let containerId: string;
     try {
       const attached = await owner.awaitReason("attached", HELD_LAUNCH_WAIT_TIMEOUT_MS);
       const [record] = attached.records;

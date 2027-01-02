@@ -470,7 +470,7 @@ export function credentialSourceArgs(input: ServiceEnableInput): string | undefi
       return `--from-1password ${input.tokenSource.ref}${viaArg(input.tokenSource.via)}`;
     case "stdin":
       return "--from-stdin";
-    default:
+    case "none":
       return undefined;
   }
 }

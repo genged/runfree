@@ -29,11 +29,11 @@
     "package:homebrew": "scripts/package-homebrew-artifacts.sh",
     "smoke:bin": "./dist/runfree help",
     "install:bin": "pnpm install --frozen-lockfile && pnpm run build:bin && install -d -m 0755 \"${RUNFREE_INSTALL_DIR:-$HOME/.local/bin}\" && install -m 0755 dist/runfree \"${RUNFREE_INSTALL_DIR:-$HOME/.local/bin}/runfree\" && printf 'installed runfree to %s\\n' \"${RUNFREE_INSTALL_DIR:-$HOME/.local/bin}/runfree\"",
-    "check": "biome check .",
+    "lint": "./bunw lint --no-script --quiet --max-warnings 2054",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "./bunw check --no-script"
   },
   "dependencies": {
     "@clack/prompts": "^1.6.0",
@@ -46,7 +46,6 @@
     "yargs": "^17.7.3"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.4.16",
     "@stryker-mutator/core": "10.1.1",
     "@stryker-mutator/vitest-runner": "10.1.1",
     "@types/node": "^22.0.0",

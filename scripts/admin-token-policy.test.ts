@@ -6223,7 +6223,9 @@ describe("1password connection sources", () => {
           return spawnResult({ status: 1, stderr: "execution error" });
         case "garbage":
           return spawnResult({ stdout: "maybe\n" });
-        default:
+        case "locked":
+        case "unlocked":
+        case undefined:
           return spawnResult({ stdout: `${options.lockCheck ?? "unknown"}\n` });
       }
     });

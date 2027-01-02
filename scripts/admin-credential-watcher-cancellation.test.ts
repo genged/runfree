@@ -830,8 +830,9 @@ describe("credential watcher cancellation (F08)", () => {
   }
 
   // The session exits while its watcher sleeps: a clean exit and a crash, under
-  // both runtimes. Under Node the pipe's end of file wakes the watcher; under
-  // Bun the parent poll does, within about a second. The proof is causal, not
+  // both runtimes. The pipe's end of file or the parent poll (within about a
+  // second) wakes the watcher; Bun before 1.5 gave no end of file, so only the
+  // poll could. The proof is causal, not
   // a wall-clock bound (which failed on a loaded host): the watcher sleeps
   // 120 s between passes, so stopping with a stop cause and no new provider
   // read shows the session's end woke it. The 60 s wait only guards a hang.
@@ -858,8 +859,7 @@ describe("credential watcher cancellation (F08)", () => {
           reads: op.events().filter((event) => event.kind === "start" && event.ppid === parent.watcherPid).length,
           writes: tokenWriteCount(fakeDocker.dockerLog, "github") - writesBefore,
         }).toEqual({ gone: true, reads: readsAtEnd, writes: 1 });
-        // Under Bun the pipe wakes nothing, so only the parent check can stop it.
-        const stopCauses = runtime === "bun" ? ["parent-gone"] : ["parent-gone", "lifetime-closed"];
+        const stopCauses = ["parent-gone", "lifetime-closed"];
         expect(stopCauses.map((cause) => `credential sync watch stopped: ${cause}`)).toContain(watcherLogLines().at(-1));
       }, 120_000);
     }
