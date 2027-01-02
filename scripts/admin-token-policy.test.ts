@@ -92,6 +92,7 @@ import {
 } from "../packages/cli/src/admin/admin-core.ts";
 import { signGoogleServiceAccountJwt } from "../packages/cli/src/admin/google-service-account.ts";
 import { credentialInteractionForbidden, forbidCredentialInteraction } from "../packages/cli/src/admin/credential-interaction.ts";
+import { heldCredentialSelection, holdCredentialSelection } from "../packages/cli/src/admin/credential-selection.ts";
 import { CREDENTIAL_OBSERVATION_BATCH_HEADER } from "../packages/cli/src/admin/credential-observation.ts";
 import { createAdminState } from "../packages/cli/src/admin/context.ts";
 import {
@@ -7376,6 +7377,83 @@ describe("1password connection sources", () => {
       expectNoSentinel(result.stdout, result.stderr, fs.readFileSync(tokenStatusFilePath(), "utf8"));
     });
 
+    describe("a run's credential selection", () => {
+      async function withSelection<T>(names: readonly string[], action: () => Promise<T>): Promise<T> {
+        const release = holdCredentialSelection(names);
+        try {
+          return await action();
+        } finally {
+          release();
+        }
+      }
+
+      function selectionFixture(): void {
+        writeFixtureRepo(exampleTokenPolicy(["github", "openai", "stripe"]));
+        writeSourceRegistry({ automation: CONNECTION_ENTRY });
+        // stripe has no source at all: required, and unselected.
+        writeTokenConfig({
+          github: { source: "1password", ref: "op://Private/github/token", refreshEverySeconds: 1 },
+          openai: { source: "1password-via", ref: "op://Automation/openai/key", via: "automation", refreshEverySeconds: 1 },
+        });
+      }
+
+      test("the preflight ignores an unselected may-ask binding and refuses a selected one", async () => {
+        selectionFixture();
+        const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+        const check = (names: readonly string[], policySelected = true) => withSelection(names, () => underRule(() => runAdmin(
+          () => unattendedCredentialCheckIntent({ policySelected }), connectionEnv(fake))));
+        const none = await check([]);
+        expect(none.status, none.stderr).toBe(0);
+        expect(fake.calls).toEqual([]);
+        const openai = await check(["openai"]);
+        expect(openai.status, openai.stderr).toBe(0);
+        const github = await check(["github", "openai"]);
+        expect(github.status).toBe(65);
+        expect(github.stderr).toContain(APP_REFUSAL);
+
+        const unknown = await check(["githb"]);
+        expect(unknown.status).toBe(65);
+        expect(unknown.stderr).toContain("--credential githb: the project's approved policy has no such credential");
+        expect(unknown.stderr).toContain("credentials: github, openai, stripe");
+        // Before the launch selects its policy, the name may still be a pending change.
+        expect((await check(["githb"], false)).status).toBe(0);
+      });
+
+      test("sync and the watcher read only the selected credentials and leave the others' held values alone", async () => {
+        selectionFixture();
+        const docker = installTokenSyncDockerFake();
+        docker.heldTokens.add("github");
+        docker.heldTokens.add("stripe");
+        const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
+        const none = await withSelection([], () => underRule(() => runAdmin(sync, ruleEnv(fake, docker))));
+        expect(none.status, none.stderr).toBe(0);
+        expect(fake.calls).toEqual([]);
+
+        const some = await withSelection(["openai"], () => underRule(() => runAdmin(sync, ruleEnv(fake, docker))));
+        expect(some.status, some.stderr).toBe(0);
+        const watch = await runAdmin(
+          () => credentialSyncIntent({ verbose: false, watch: true, quiet: false, delayFirstSync: false, cacheSourceSecrets: true, unattended: true, onlyCredentials: ["openai"] }),
+          ruleEnv(fake, docker, { RUNFREE_TEST_TOKEN_SYNC_WATCH_ITERATIONS: "2", RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "1" }),
+        );
+        expect(watch.stdout + watch.stderr).not.toContain("run refused");
+        expect(opCalls(fake).length).toBeGreaterThanOrEqual(1);
+        for (const call of opCalls(fake)) expect(call.args).toEqual(["read", "op://Automation/openai/key"]);
+        for (const name of ["github", "stripe"]) {
+          expect(docker.heldTokens.has(name)).toBe(true);
+          expect(proxyTokenRemovalIndexes(docker.dockerLog, name)).toEqual([]);
+          expect(readTokenStatus()[name]).toBeUndefined();
+        }
+        expect(heldCredentialSelection()).toBeUndefined();
+      });
+
+      test("the hidden watcher flag needs --watch", async () => {
+        writeFixtureRepo(exampleTokenPolicy(["github"]));
+        const result = await runAdminCli(["credential", "sync", "--only-credentials="]);
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain("--only-credentials only applies with --watch");
+      });
+    });
+
     test("a --watch --unattended pass never runs an app op read; --unattended without --watch is refused", async () => {
       writeFixtureRepo(exampleTokenPolicy(["github", "openai"]));
       writeSourceRegistry({ automation: CONNECTION_ENTRY });
@@ -7413,7 +7491,7 @@ describe("1password connection sources", () => {
       const docker = installTokenSyncDockerFake();
       const options: Parameters<typeof installFakeKeychainAndOp>[0] = { stored: new Map([["automation", SA_TOKEN]]) };
       const fake = installFakeKeychainAndOp(options);
-      const preflight = await underRule(() => runAdmin(() => unattendedCredentialCheckIntent(), ruleEnv(fake, docker)));
+      const preflight = await underRule(() => runAdmin(() => unattendedCredentialCheckIntent({ policySelected: true }), ruleEnv(fake, docker)));
       expect(preflight.status, preflight.stderr).toBe(0);
       const populated = await underRule(() => runAdmin(sync, ruleEnv(fake, docker)));
       expect(populated.status, populated.stderr).toBe(0);
@@ -7466,7 +7544,7 @@ describe("1password connection sources", () => {
       // Settle the test's own control fixture first, so the snapshot sees only the preflight.
       expect((await runAdmin(() => {})).status).toBe(0);
       const before = { config: fs.readFileSync(tokenConfigPath(), "utf8"), registry: sourceRegistryText(), state: fs.existsSync(adminStateDir()) ? fs.readdirSync(adminStateDir()).sort() : [] };
-      const result = await runAdmin(() => unattendedCredentialCheckIntent(), connectionEnv(fake));
+      const result = await runAdmin(() => unattendedCredentialCheckIntent({ policySelected: true }), connectionEnv(fake));
       expect(result.status).toBe(65);
       expect(result.stderr).toContain(APP_REFUSAL);
       expect(result.stderr).toContain("run refused (65): stripe runs a command source, which runfree cannot keep from asking");
@@ -7493,7 +7571,7 @@ describe("1password connection sources", () => {
         "env-token": { source: "env", env: "ENV_TOKEN" },
       });
       const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
-      const result = await runAdmin(() => unattendedCredentialCheckIntent(), connectionEnv(fake));
+      const result = await runAdmin(() => unattendedCredentialCheckIntent({ policySelected: true }), connectionEnv(fake));
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout + result.stderr).toBe("");
       expect(fake.calls.map((call) => `${call.command} ${call.args.join(" ")}`)).toEqual([
@@ -7518,7 +7596,7 @@ describe("1password connection sources", () => {
       // The run holds the never-ask rule while its preflight runs: the
       // service-account check must pass the executor guard.
       async function preflightUnderRule(env: NodeJS.ProcessEnv): Promise<AdminRunResult> {
-        return underRule(() => runAdmin(() => unattendedCredentialCheckIntent(), env));
+        return underRule(() => runAdmin(() => unattendedCredentialCheckIntent({ policySelected: true }), env));
       }
 
       function dockerLogText(docker: { dockerLog: string }): string {
@@ -7627,7 +7705,7 @@ describe("1password connection sources", () => {
       ): Promise<void> {
         const docker = { log: fs.existsSync(env.FAKE_DOCKER_LOG ?? "") ? fs.readFileSync(env.FAKE_DOCKER_LOG ?? "", "utf8") : "" };
         const callsBefore = fake.calls.length;
-        const result = await runAdmin(() => unattendedCredentialCheckIntent(), env);
+        const result = await runAdmin(() => unattendedCredentialCheckIntent({ policySelected: true }), env);
         expect(result.status).toBe(65);
         // One refusal for the shared connection, however many bindings use it.
         expect(result.stderr.split("\n").filter((line) => line.includes("run refused (65)")).map((line) => line.slice(line.indexOf("run refused")))).toEqual([headline]);
@@ -7665,7 +7743,7 @@ describe("1password connection sources", () => {
       ] as const)("a lock check that answers %s lets the read and the login check run", async (_label, lockCheck) => {
         connectionRunFixture();
         const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]), lockCheck });
-        const result = await underRule(() => runAdmin(() => unattendedCredentialCheckIntent(), connectionEnv(fake)));
+        const result = await underRule(() => runAdmin(() => unattendedCredentialCheckIntent({ policySelected: true }), connectionEnv(fake)));
         expect(result.status, result.stderr).toBe(0);
         expect(fake.calls.map((call) => `${call.command} ${call.args[0]}`)).toEqual(["osascript -l", "security find-generic-password", "op whoami"]);
       });
@@ -7700,7 +7778,7 @@ describe("1password connection sources", () => {
       test("a host without the macOS Keychain refuses the run before any read", async () => {
         connectionRunFixture();
         const fake = installFakeKeychainAndOp({ stored: new Map([["automation", SA_TOKEN]]) });
-        const result = await runAdmin(() => unattendedCredentialCheckIntent(), { ...connectionEnv(fake), RUNFREE_TEST_KEYCHAIN_PLATFORM: "linux" });
+        const result = await runAdmin(() => unattendedCredentialCheckIntent({ policySelected: true }), { ...connectionEnv(fake), RUNFREE_TEST_KEYCHAIN_PLATFORM: "linux" });
         expect(result.status).toBe(65);
         expect(result.stderr).toContain('run refused (65): source "automation": 1password connection sources need the macOS login Keychain');
         expect(fake.calls).toEqual([]);
@@ -7714,7 +7792,7 @@ describe("1password connection sources", () => {
           openai: { source: "1password-via", ref: "op://Automation/openai/key", via: "automation" },
         });
         const fake = installFakeKeychainAndOp({ readStatus: 36, readStderr: "User interaction is not allowed." });
-        const result = await runAdmin(() => unattendedCredentialCheckIntent(), connectionEnv(fake));
+        const result = await runAdmin(() => unattendedCredentialCheckIntent({ policySelected: true }), connectionEnv(fake));
         expect(result.status).toBe(65);
         expect(result.stderr).toContain(APP_REFUSAL);
         expect(result.stderr).not.toContain("source login");
@@ -7724,7 +7802,7 @@ describe("1password connection sources", () => {
       test("the refusal's fix parses as a command and names the generation families correctly", async () => {
         connectionRunFixture();
         const fake = installFakeKeychainAndOp({ readStatus: 44 });
-        const result = await runAdmin(() => unattendedCredentialCheckIntent(), connectionEnv(fake));
+        const result = await runAdmin(() => unattendedCredentialCheckIntent({ policySelected: true }), connectionEnv(fake));
         expect(result.status).toBe(65);
         const fixes = result.stderr.split("\n").filter((line) => line.trimStart().startsWith("fix: runfree ")).map((line) => line.trim());
         expect(fixes).toEqual([LOGIN_FIX.trim()]);
@@ -7740,7 +7818,7 @@ describe("1password connection sources", () => {
       const fake = installFakeKeychainAndOp();
       expect((await runAdmin(() => {})).status).toBe(0);
       fs.writeFileSync(path.join(tmp, ".runfree/network-policy.json"), "{ not json\n");
-      const result = await runAdmin(() => unattendedCredentialCheckIntent(), connectionEnv(fake));
+      const result = await runAdmin(() => unattendedCredentialCheckIntent({ policySelected: true }), connectionEnv(fake));
       expect(result.status).toBe(65);
       expect(result.stderr).toContain(APP_REFUSAL);
       expect(fake.calls).toEqual([]);

@@ -58,6 +58,8 @@ export const COMMAND_EXAMPLES = {
   ],
   run: [
     { cmd: "runfree run claude --prompt-file task.md", blurb: "Run one headless Claude turn with task.md as its prompt" },
+    { cmd: "runfree run claude --prompt-file task.md --credential github,gemini", blurb: "Let the run use these two credentials; without the flag it uses none" },
+    { cmd: "runfree run claude --prompt-file task.md --mcp linear", blurb: "Let the run use this MCP server and its credential; without the flag it uses none" },
     { cmd: "runfree run claude --prompt-file task.md --timeout 30m", blurb: "Stop the run after 30 minutes (exit 67)" },
     { cmd: "runfree run claude --prompt-file task.md --accept-denied-writes", blurb: "Exit 0 even if writes that would ask were denied" },
     { cmd: "runfree --workspace ~/proj run claude --prompt-file task.md", blurb: "Run in another project folder, as a scheduler does" },
@@ -172,13 +174,18 @@ export const COMMAND_EXAMPLES = {
     { cmd: "runfree mcp enable claude my-server", blurb: "Approve a server, its OAuth hosts, and its login in one review" },
     { cmd: "runfree mcp enable claude my-server --no-discover --oauth-host auth.example.com", blurb: "Allow an extra OAuth host; no network call; its token endpoints are mediated once the server's metadata names them" },
     { cmd: "runfree mcp enable claude my-server --source project --from-source op-token", blurb: "Enable a static-header project server with a saved credential source" },
-    { cmd: "runfree mcp auth claude my-server", blurb: "Run MCP OAuth login inside the validated runtime" },
+    { cmd: "runfree mcp auth claude my-server", blurb: "Log in to an OAuth MCP server: prints the sign-in URL and waits" },
     { cmd: "runfree mcp rules claude my-server --tool create_issue --write ask", blurb: "Hold one side-effecting tool for approval" },
     { cmd: "runfree mcp revoke claude my-server", blurb: "Remove the approval and the OAuth hosts mcp enable added" },
+  ],
+  policy: [
+    { cmd: "runfree policy apply --from-file ~/policies/app.json", blurb: "Replace the project policy with the file, in one change" },
+    { cmd: "runfree policy apply --from-file ~/policies/app.json --json", blurb: "Do the same and print the result as JSON" },
   ],
   doctor: [
     { cmd: "runfree doctor", blurb: "Diagnose blocked proxy hosts from recent proxy logs" },
     { cmd: "runfree doctor --tail 500", blurb: "Scan more proxy log lines" },
+    { cmd: "runfree doctor --json", blurb: "List every refusal in the scanned lines as JSON" },
     { cmd: "runfree doctor --post-failure", blurb: "Quiet mode for end-of-session hooks" },
   ],
 } satisfies Record<string, readonly CommandExample[]>;

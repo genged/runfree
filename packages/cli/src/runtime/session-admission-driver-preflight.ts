@@ -25,6 +25,7 @@ import { inspectReusableManagedImage, type ManagedImageExpectation } from "./ima
 import type { ActiveRuntimePlan } from "./plan.ts";
 import {
   createBuiltinSessionHeadlessLaunchTarget,
+  createMcpLoginSessionLaunchTarget,
   createBuiltinSessionLaunchTarget,
   createBuiltinSessionResumeLaunchTarget,
   createBuiltinSessionShellLaunchTarget,
@@ -46,7 +47,7 @@ import {
   createSessionImageDeclarationProof,
   type SessionImageDeclarationProof,
 } from "./session-image-declarations.ts";
-import { createSessionLaunchTarget, SESSION_ENTRY_STDIN_FILE_FLAG, type SessionLaunchTarget } from "./session-launch.ts";
+import { createSessionLaunchTarget, isHeadlessSessionEntryArgv, type SessionLaunchTarget } from "./session-launch.ts";
 import type { ProjectLifecycleLock } from "./sessions.ts";
 import { stableJson } from "../strict-primitives.ts";
 import { CliError } from "../errors.ts";
@@ -258,8 +259,10 @@ export type SessionAdmissionPreflightLaunch =
        * agent's stdin, with neither stdin nor a TTY on the container. Never
        * present together with `resume`; the driver refuses that first.
        */
-      headless?: Readonly<{ promptContainerPath: string }>;
+      headless?: Readonly<{ promptContainerPath: string; mcpArgs: readonly string[] }>;
     }>
+  /** `runfree mcp auth`: the image's login helper, marked headless. */
+  | Readonly<{ kind: "mcp-login"; agentId: string; server: string }>
   | Readonly<{ kind: "shell" }>;
 
 export function createSessionAdmissionDriverPreflight(input: Readonly<{
@@ -323,6 +326,8 @@ export function createSessionAdmissionDriverPreflight(input: Readonly<{
   const template = bindSessionContainerTemplateGenerationV2(templateArtifact.template, target);
   const launch = input.launch.kind === "shell"
     ? createBuiltinSessionShellLaunchTarget()
+    : input.launch.kind === "mcp-login"
+      ? createMcpLoginSessionLaunchTarget({ agentId: input.launch.agentId, server: input.launch.server })
     : input.launch.resume
       ? createBuiltinSessionResumeLaunchTarget({
           agentId: input.launch.agentId,
@@ -336,6 +341,7 @@ export function createSessionAdmissionDriverPreflight(input: Readonly<{
             agentId: input.launch.agentId,
             configuredCommand: input.launch.configuredCommand,
             promptPath: input.launch.headless.promptContainerPath,
+            mcpArgs: input.launch.headless.mcpArgs,
             ...(input.launch.launchConversationId !== undefined
               ? { launchConversationId: input.launch.launchConversationId }
               : {}),
@@ -510,7 +516,7 @@ export function createAllocatedSessionContainerRecordFromPreflight(
   // minted: a headless target recorded as interactive would have its `ask`
   // writes held for an approver who never comes rather than denied, and an
   // interactive target marked headless would deny a person at a terminal.
-  const targetMode = binding.launch.args[0] === SESSION_ENTRY_STDIN_FILE_FLAG ? "headless" : "interactive";
+  const targetMode = isHeadlessSessionEntryArgv(binding.launch.args) ? "headless" : "interactive";
   if (input.launchMode !== targetMode) {
     throw new Error(
       `allocated session-container launch mode ${String(input.launchMode)} does not match its ${targetMode} launch target`,

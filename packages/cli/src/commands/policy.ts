@@ -7,6 +7,8 @@ import {
   inspectControlStatus,
   inspectNetworkPolicyReview,
   inspectPolicyHost,
+  type ControlStatus,
+  type NetworkLayerControlStatus,
   type NetworkPolicyDiff,
   type PolicyHostView,
 } from "../control/status.ts";
@@ -17,10 +19,13 @@ import {
 import { desiredPolicyReviewLines } from "../control/review-render.ts";
 import { runtimeBackend } from "../runtime/backend.ts";
 import { CliError } from "../errors.ts";
+import { plainMessage, printJsonResult, withJsonFailure } from "../json-output.ts";
 import { formatTerminalTable } from "../terminal-table.ts";
 import type { AdmittedHostServiceOwners } from "../control/host-service-approval-admission.ts";
 import type { DesiredPolicyCandidate } from "../control/candidates.ts";
 import type { ControlSubject } from "../control/subjects.ts";
+import { withExamples } from "./examples.ts";
+import { policyApplyCommand } from "./policy-apply.ts";
 import type { CommandModule } from "./types.ts";
 import type { RunfreeCommandContext } from "./context.ts";
 import type { RuntimeContext, RuntimeIO } from "../runtime/types.ts";
@@ -45,6 +50,44 @@ function scopeOptions(cmd: Argv): Argv {
 
 function shortDigest(value: string | undefined): string {
   return value ? `${value.slice(0, 15)}…${value.slice(-6)}` : "none";
+}
+
+/** The `policy status --json` result: plain states, and what the proxy runs now. */
+export function policyStatusJson(status: ControlStatus): Record<string, unknown> {
+  const layer = (
+    value: NetworkLayerControlStatus,
+    subjectType: "image-build" | "network-local" | "network-project" | "runtime-isolation",
+  ) => ({
+    state: value.drift,
+    desiredDigest: value.desiredDigest ?? null,
+    approvedDigest: value.approvedDigest ?? null,
+    // The approved content is part of the selected generation.
+    selected: value.approvedDigest !== undefined && status.active?.selectedSubjects[subjectType] === value.approvedDigest,
+    ...(value.error === undefined ? {} : { error: plainMessage(value.error) }),
+  });
+  const problems = {
+    ...(Object.values(status.layers).some((value) => value.drift === "unknown") && status.desiredError
+      ? { desired: plainMessage(status.desiredError) } : {}),
+    ...(status.approvalError ? { approvals: plainMessage(status.approvalError) } : {}),
+    ...(status.activeError ? { effective: plainMessage(status.activeError) } : {}),
+  };
+  return {
+    layers: {
+      project: layer(status.layers.project, "network-project"),
+      local: layer(status.layers.local, "network-local"),
+      runtime: layer(status.subjects.runtimeIsolation, "runtime-isolation"),
+      image: layer(status.subjects.imageBuild, "image-build"),
+    },
+    approvalRecord: status.approvalRead,
+    selectedGeneration: status.active?.controlGeneration ?? null,
+    proxy: {
+      running: status.proxy.running ?? null,
+      live: status.proxy.live,
+      requestProxyGeneration: status.proxy.requestProxyGeneration ?? null,
+      firewallGeneration: status.proxy.firewallGeneration ?? null,
+    },
+    problems,
+  };
 }
 
 export type PolicyStatusRow = {
@@ -138,9 +181,13 @@ export const policyCommand: CommandModule = {
         .command(
           "status",
           "Show desired, approved, and effective control identities",
-          (cmd) => cmd,
-          handler(async () => {
+          (cmd) => cmd.option("json", { type: "boolean", describe: "Print machine-readable JSON" }),
+          handler((argv: ArgumentsCamelCase<{ json?: boolean }>) => withJsonFailure(argv.json === true, async () => {
             const status = await inspectControlStatus(context.runtimeContext(), nodeRuntimeIO);
+            if (argv.json) {
+              printJsonResult(policyStatusJson(status));
+              return;
+            }
             console.log("Network policy");
             const statusRows: PolicyStatusRow[] = [];
             for (const [scope, layer] of Object.entries(status.layers) as Array<["local" | "project", typeof status.layers.project]>) {
@@ -184,7 +231,7 @@ export const policyCommand: CommandModule = {
             if (status.approvalError) console.log(`approval error: ${status.approvalError}`);
             if (status.activeError) console.log(`effective error: ${status.activeError}`);
             if (status.convergenceError) console.log(`convergence error: ${status.convergenceError}`);
-          }),
+          })),
         )
         .command(
           "explain <host>",
@@ -269,6 +316,23 @@ export const policyCommand: CommandModule = {
             const subjectType = intent.scope === "project" ? "network-project" : "network-local";
             console.log(`approved ${subjectType}: ${selection.subjects[subjectType]?.digest}`);
           }),
+        )
+        .command(
+          "apply",
+          "Replace the whole project policy layer with a host file, in one change",
+          (cmd) => withExamples(
+            cmd
+              .option("from-file", {
+                type: "string",
+                requiresArg: true,
+                demandOption: true,
+                describe: "Policy file, outside the project directory; whatever it leaves out is removed",
+              })
+              .option("json", { type: "boolean", describe: "Print machine-readable JSON" }),
+            "policy",
+          ),
+          handler((argv: ArgumentsCamelCase<{ "from-file": string; json?: boolean }>) =>
+            policyApplyCommand(context, { file: argv["from-file"], json: argv.json === true })),
         )
         .command(
           "use-approved",

@@ -1,3 +1,4 @@
+import { assertAgentUserSupported } from "../agent-user.ts";
 import { LIFECYCLE_OPERATION_BUDGET_MS, withLifecycleOperationBudget } from "./lifecycle-operation-budget.ts";
 import { LAUNCH_HANDOFF_STARTUP_SPAN_MAX_MS, launchHandoffSpanFits } from "./launch-lock-hold.ts";
 import { captureRebindTrustReceipt } from "./rebind-trust-receipt.ts";
@@ -1382,6 +1383,7 @@ export async function startRuntime(
   removeExisting = false,
   rebuildOptions: RebuildOptions = {},
 ): Promise<RuntimeStartResult> {
+  assertAgentUserSupported();
   const verbose = rebuildOptions.verbose === true;
   reportRuntimeStart(removeExisting ? "rebuilding runtime" : "starting runtime");
   const timings = createRuntimeTimings(context.env);

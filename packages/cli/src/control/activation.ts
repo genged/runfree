@@ -140,6 +140,11 @@ export function discoverLiveProxyId(context: RuntimeContext, io: RuntimeIO): str
   return ids[0];
 }
 
+/** What the running proxy and its firewall report now, for status. */
+export function readLiveProxyReceipts(context: RuntimeContext, io: RuntimeIO, proxyId: string): EffectiveConsumerReceipts | undefined {
+  return readProxyControlReceipts(context, io, proxyId);
+}
+
 /**
  * The IO for a receipt read under the lifecycle lock: each capture, sync or
  * async, is short and bounded, and needs the lock both before it starts and

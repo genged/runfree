@@ -43,6 +43,14 @@ and torn down first, and a second signal shortens the stop grace to none.
 `runfree run` stops its session first and exits 67 (see
 [Headless runs](#headless-runs)).
 
+`runfree doctor --json`, `runfree policy status --json`, and
+`runfree policy apply --from-file <file> --json` print one JSON object on stdout, also when they
+fail. It holds `version` (now `1`) and `ok`. When `ok` is `false`,
+`error.code` is a fixed code and `error.message` is the text for people. The
+`runfree error:` line and the exit status stay the same as without `--json`.
+A wrong flag or a missing argument is refused before the command starts and
+prints no JSON.
+
 `RUNFREE_TIMINGS=1` adds `timing:` lines on stderr: one per lifecycle phase,
 and one `startup-ops` line per subprocess category with its count and total
 time. A category is the command name plus, for Docker, its subcommand; never
@@ -116,6 +124,29 @@ The agent commands run the agent's configured command and pass it no extra
 arguments. An unknown flag, such as `runfree claude --resume`, is refused with
 `Unknown argument` before any project or Docker work; use `runfree resume` to
 resume a conversation.
+
+### What the agent knows about the sandbox
+
+The agent image holds a `runfree` skill that Claude Code, Codex, Pi, and
+Antigravity find on their own. It tells the agent how network access works
+here: what a proxy refusal looks like (most tools show it as a certificate
+error for `blocked.invalid`), that a retry does not get past it, that tokens in its environment are placeholders, and how to ask you for access.
+
+So when a host is refused, expect the agent to name the exact host, say what it
+needs it for, and wait. Allow the host, then tell the agent:
+
+```bash
+runfree service enable node --read-only
+runfree host add <host>
+```
+
+Use `service enable` when a [service](#services) covers the host, and
+`host add` for a single host. Both apply to a running session, so the agent
+continues in the same conversation.
+
+The skill is information only. It grants nothing, holds no project policy,
+credentials, or host paths, and an agent can ignore it. The file is root-owned
+and read-only in the image.
 
 ### Find and stop sessions
 
@@ -196,6 +227,8 @@ Session Recovery](architecture.md#interrupted-session-recovery).
 
 ```bash
 runfree --workspace ~/proj run claude --prompt-file task.md
+runfree run claude --prompt-file task.md --credential github,gemini
+runfree run claude --prompt-file task.md --mcp linear
 runfree run claude --prompt-file task.md --timeout 30m
 runfree run claude --prompt-file task.md --accept-denied-writes
 runfree run codex --prompt-file task.md
@@ -237,6 +270,8 @@ the stop is still the agent's own failure. `run.json` records
 | Option | Use |
 | --- | --- |
 | `--prompt-file <file>` | Required. The prompt, given to the agent as its stdin. The path is resolved from the directory you run `runfree` in, not from `--workspace`. It must be a regular file, not a symlink, and at most 1 MiB. |
+| `--credential <name>` | A credential the run may use: one name, or several separated by commas. Repeatable. Without it the run uses none. |
+| `--mcp <name>` | An MCP server the run may use, with its credential: one name, or several separated by commas. Repeatable. Without it the run uses none. |
 | `--timeout <duration>` | Stop the run after this long, from `1s` to `24h` (for example `30m` or `2h`). The run exits 67. |
 | `--accept-denied-writes` | Exit 0 even if the proxy denied writes that would ask for approval. Without it, a run that succeeds with denied writes exits 68. |
 | `--verbose`, `-v` | Print extra startup diagnostics. |
@@ -253,6 +288,60 @@ new authority that `runfree policy approve` or `runfree control approve` must
 approve, a service review, and a host credential source that may ask a person
 or that cannot be read.
 
+**A run uses only the credentials you name.** Without `--credential`, a run
+uses none of the project's credentials, also when the policy marks one as
+required. Name the ones the prompt needs:
+
+```bash
+runfree run claude --prompt-file task.md --credential github --credential gemini
+```
+
+- The names are the ones `runfree credential status` lists. A
+  service's OAuth values are credentials too, so a prompt that uses such a
+  service needs their names. An MCP server's header token comes with `--mcp`. An agent's own login (Claude,
+  Codex) is not one of them. A Pi run that uses a service for its model needs
+  that service's credential.
+- Runfree does not check or read the source of a credential that is left out,
+  so a source that may ask does not refuse the run.
+- The proxy uses only the named credentials for the run's session, even when
+  it holds others for an interactive session of the project. A request that
+  needs another one gets a 403 that names the flag to add. A credential that allows anonymous requests, such as a public
+  git read, goes out without the token. For a service with several OAuth
+  values, name all of them.
+- When credentials are left out, the run prints one line before the launch:
+  `credentials: none (not used: gemini, github; add --credential <name>)`.
+  `run.json` records the selection under `credentials`.
+- A name that is not a valid credential name is a usage error (64). A name the
+  effective policy does not have refuses the run (65) and lists the names it
+  has.
+
+**A run uses only the MCP servers you name.** Without `--mcp`, a run uses
+none of the project's MCP servers. Name the ones the prompt needs:
+
+```bash
+runfree run claude --prompt-file task.md --mcp linear,docs
+```
+
+- The names are the ones `runfree mcp list` shows for that agent. A server
+  that the agent does not have, or a project server that is not enabled,
+  refuses the run (65).
+- The agent starts with only the named servers. Runfree does this with launch
+  arguments, so an interactive session of the project keeps its full list.
+- The proxy refuses the other remote servers for the run's session, and their
+  stored logins too. The 403 names the flag to add.
+- Naming a server also selects the credential that the proxy adds for it.
+  You do not need `--credential` for that one.
+- A local server (stdio or loopback) runs inside the container and does not
+  pass the proxy. Runfree leaves it out of the agent's list, but nothing stops
+  the agent from starting the same program itself.
+- When servers are left out, the run prints one line before the launch:
+  `MCP servers: none (not used: docs, linear; add --mcp <name>)`. `run.json`
+  records the selection under `mcpServers`.
+
+Up to 0.8.0 a run used every credential and MCP server of the project. A
+scheduled run from that time needs `--credential` and `--mcp` for the ones its
+prompt uses.
+
 **Credential sources that may ask are refused.** A run reads only sources
 that cannot ask a person: environment variables, and `op://` references or
 `jwt` and `google-service-account` keys read through a
@@ -263,8 +352,8 @@ wait, but it cannot stop a dialog. A host `OP_SERVICE_ACCOUNT_TOKEN` changes
 nothing; only a binding's `--via` counts.
 
 - After the run lock and the run record, and before the prompt copy, Docker,
-  or any credential read, `run` checks every binding the project's policy
-  uses (every configured binding when the policy cannot be read). It checks
+  or any credential read, `run` checks the binding of every credential you
+  named. It checks
   again right after the launch selects the effective policy generation it
   will run on, still before the prompt copy and Docker. Each binding that
   may ask prints one refusal with the fix, and the run exits 65. When no
@@ -340,8 +429,8 @@ confirmed. A second signal only shortens the container stop.
 | --- | --- |
 | 0 | Success: the agent reported a final success, and it exited 0 or Runfree stopped it after that event. |
 | 1–63 | The agent failed (its own code; a code above 63 becomes 1), or the result is unverified (1): no final success, a lost status, an incomplete output stream, or denied writes that could not be counted. |
-| 64 | Usage error: a bad flag, agent, timeout, or prompt file. Nothing was started. |
-| 65 | Refused before the launch: an invalid project config or network policy, approval, service review, login, or a credential source that may ask or cannot be read. |
+| 64 | Usage error: a bad flag, agent, timeout, credential or MCP server name, or prompt file. Nothing was started. |
+| 65 | Refused before the launch: an invalid project config or network policy, approval, service review, login, a `--credential` name the policy does not have, an `--mcp` name the agent does not have, or a credential source that may ask or cannot be read. |
 | 66 | Skipped: another run holds the project lock. |
 | 67 | Timeout or signal, whatever the agent returned. |
 | 68 | The agent succeeded, but writes were denied and `--accept-denied-writes` was not given. |
@@ -359,7 +448,8 @@ runs/<run-id>/
   stderr.log         the agent's and Runfree's stderr
   result.md          the agent's final message
   run.json           agent, agentStatus, outcome, exitCode, times, teardown,
-                     headlessDenials, uncheckedAuthority,
+                     credentials, mcpServers, headlessDenials,
+                     uncheckedAuthority,
                      stoppedAfterFinalEvent
 ```
 
@@ -483,6 +573,7 @@ approval for the same content.
 
 ```bash
 runfree policy status
+runfree policy status --json
 runfree policy diff --project
 runfree policy diff --local --json
 runfree policy review --project
@@ -497,6 +588,105 @@ Interactive approval shows the canonical subject before confirmation.
 Non-interactive approval requires the full exact subject digest. `--yes`, short
 digests, approval-set digests, control-generation digests, and policy-generation
 digests are not approval substitutes.
+
+`policy status` only reads. It approves and selects nothing, and it also works
+beside live sessions. `--json` prints these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `layers.project`, `layers.local`, `layers.runtime`, `layers.image` | One object per layer, with the fields below. |
+| `state` | `approved`; `pending` (the file differs from what was approved, or was never approved); `invalid` (the file cannot be read as a policy); `absent` (the project has no such layer); or `unknown` (another Runfree command holds the project lock; try again). |
+| `desiredDigest`, `approvedDigest` | The file's digest and the approved digest, or `null`. |
+| `selected` | `true` when the approved content is in the selected effective policy generation. |
+| `error` | Why the layer is `invalid`. |
+| `approvalRecord` | The state of the saved approvals: `valid`, `missing`, or why they cannot be used. |
+| `selectedGeneration` | The selected effective policy generation, or `null`. |
+| `proxy.running` | Whether the proxy runs; `null` when Docker could not say. |
+| `proxy.live` | `true` when the running proxy and its firewall both report the selected effective policy generation. |
+| `proxy.requestProxyGeneration`, `proxy.firewallGeneration` | The effective policy generation each one reports, or `null`. |
+| `problems` | Errors that kept a part from being read: `desired`, `approvals`, `effective`. |
+
+`policy diff`, `policy review`, and `policy approve` still refuse while a
+session runs. So `policy status` shows an agent's edit at once, but you can
+approve it only after the session ends.
+
+### Apply a whole project policy from a file
+
+```bash
+runfree policy apply --from-file <file>
+runfree policy apply --from-file <file> --json
+```
+
+`policy apply` replaces the whole project layer with what the file says, in
+one change: one write, one approval, one activation. If any entry is refused,
+nothing changes. **What the file leaves out is removed**, including services
+such as `agent-claude` or `github`, so list every service and host you want to
+keep. The result names everything that was removed.
+
+```json
+{
+  "version": 1,
+  "services": {
+    "github": { "hostRules": { "github.com": { "gitPush": "deny" } } },
+    "node": { "writeMode": "read-only", "skippedHosts": [] }
+  },
+  "hosts": {
+    "pypi.org": {},
+    "api.example.com": { "rules": { "methods": ["GET"], "pathPrefixes": ["/v1"] } }
+  }
+}
+```
+
+- `services` and `hosts` are both required. `{}` removes every entry.
+- A service takes `writeMode` (`read-only` or `allow-write`), `skippedHosts`,
+  and `hostRules`. Each is optional, and leaving one out resets it.
+- A rule takes `methods`, `pathPrefixes`, `writeAction` (`allow`, `ask`, or
+  `deny`), and `gitPush` (only `"deny"`). Set the rule for a service's host
+  under that service, not under `hosts`.
+- A listed service moves to this CLI's current definition, as
+  `service enable` does.
+- The file cannot name credentials, host services, or the project's default
+  write action. They stay as they are, and `kept` lists them. So do the
+  fields of an older direct rule that only classify requests, such as
+  `graphql`.
+- A service keeps its credential source. An OAuth service that has none is
+  refused: run `runfree service enable <id>` for it once.
+- The command never edits the checkout-local layer. It warns when that layer
+  still allows something you removed.
+
+The file must be outside the project directory, outside Runfree's state
+directory, and outside the shared Git directory of a linked worktree, because
+the agent can write those. It must be a regular file with one link, at most
+1 MiB.
+
+The command is safe to run again with the same file. It activates again each
+time, so a second run also completes a change that the proxy did not take up.
+
+| `outcome` | Exit status | Meaning |
+| --- | --- | --- |
+| `live` | 0 | The running proxy uses the policy. |
+| `saved` | 0 | Approved, and used from the next start: no proxy runs, or the startup approvals are not complete (`reason` says so). |
+| `not-applied` | 2 | Approved, but the running proxy does not use it. `error.message` says why. Run the command again. |
+| `refused` | 1 | Nothing changed. `error.code` says why. |
+| `failed` | 1 | The change failed and undoing it failed too. Check `runfree policy status`. |
+
+Except for `refused` and `failed`, the JSON also holds `changed`,
+`projectDigest`, `services` and `hosts` (each with `added`, `updated`, and
+`removed`), `kept`, `notices`, and `warnings`. `live` and `saved` add
+`generation`, the effective policy generation, or `null`.
+
+| `error.code` | Cause |
+| --- | --- |
+| `input-location` | The file is in a place that the agent can write. |
+| `invalid-input` | The file is missing, malformed, or does not give a usable policy. |
+| `unknown-service` | No service has that id. |
+| `credential-required` | An OAuth service has no credential source. |
+| `policy-drift` | The project policy file was changed outside Runfree, before or during the command. Review it with `runfree policy status` and `runfree policy diff --project`. |
+| `policy-unreadable` | A desired policy file is not a valid policy. |
+| `approval-missing`, `approval-unusable` | The project layer has no approval, or the saved approvals cannot be used. |
+| `busy` | Another Runfree command is changing this project. Try again. |
+| `not-applied`, `rollback-failed` | See `not-applied` and `failed` above. |
+| `refused`, `failed` | Any other refusal or error; read the message. |
 
 ### Manage hosts
 
@@ -617,9 +807,30 @@ Audit mode is for trusted onboarding. It permits and logs non-allowlisted HTTPS 
 runfree doctor
 runfree doctor --tail 500
 runfree doctor --post-failure
+runfree doctor --json
 ```
 
 `doctor` summarizes structured proxy denial events and suggests exact host add or rule-widening commands.
+
+The text form names the five latest hosts. `--json` lists every distinct
+refusal in the log lines it reads, most recent first:
+
+| Field | Meaning |
+| --- | --- |
+| `log.tail`, `log.lines` | The line limit (`--tail`) and the lines read. |
+| `log.truncated` | `true` when the limit was reached, so older lines may exist. Use a larger `--tail`. |
+| `suppressed` | How many denials the proxy counted in summary lines and did not log one by one. |
+| `unreadableHosts` | Denied requests whose hostname is not a valid hostname. They are counted and never printed. |
+| `refusals[].host` | The hostname. |
+| `refusals[].status` | `missing` (not allowed), `allowlisted` (allowed now), `request-shape` (a host rule refused the request), `request-body`, `oauth-endpoint`, or `host-service`. |
+| `refusals[].reason` | The proxy's reason code. |
+| `refusals[].method`, `refusals[].port` | The method for `request-shape`, and the port for `host-service`, where known. |
+| `refusals[].count`, `refusals[].suppressed` | How many requests, and how many of them come from summary lines. |
+| `refusals[].lastSeen` | The time of the last one, or `null`. |
+| `protocolDenials[]` | `reason` and `count` for refusals with no host. |
+
+Counts are minimums: the proxy drops a pending summary when its policy
+changes. Logs that cannot be read give the code `logs-unavailable`.
 
 ## Host Services
 
@@ -1406,12 +1617,32 @@ endpoint must name a hostname, not an IP address, and an OAuth metadata URL or
 token endpoint must itself use `https:`.
 `runfree mcp list` shows a refused entry as `unsupported`, target `excluded`.
 
-OAuth login works in any session. When an approved MCP server can use OAuth,
+To log in to an OAuth server, run `runfree mcp auth <agent> <server>`:
+
+```text
+$ runfree mcp auth codex my-server
+Sign in to my-server at auth.example.com:
+
+https://auth.example.com/authorize?...
+
+Waiting for sign-in... (Ctrl-C to cancel)
+Login finished. codex sessions you start now can use my-server.
+```
+
+The command starts a short session that runs only the agent's own login, and
+prints the sign-in URL on one line. Open it in a browser on the same computer.
+Runfree does not open it, and it does not check that the site belongs to the
+server: read the site name before you sign in. The command ends when the login
+ends, after 10 minutes, or on Ctrl-C. Its exit code is 0 only if the agent's
+login reported success. Writes that need approval are refused in this session.
+
+OAuth login also works in any session. When an approved MCP server can use OAuth,
 each `runfree claude`, `codex`, `pi`, or `shell` session gets its own loopback
 callback port. In Claude, type `/mcp` and select the server; in Codex or a
 shell, run `codex mcp login <server>`. Then open the URL the client prints.
-Two sessions can log in at the same time. `runfree mcp auth` launches a
-session and prints these steps. A provider that accepts only one
+In the Codex UI, `/mcp login <server>` also works; if it fails, see
+[A Codex MCP login says `Address in use`](troubleshooting.md#a-codex-mcp-login-says-address-in-use).
+Two sessions can log in at the same time. A provider that accepts only one
 pre-registered callback port works only while its session holds the project's
 first port. Each session tries up to 32 callback ports; when all are taken,
 the launch fails with a retry instruction.
@@ -1447,7 +1678,7 @@ set to `deny` stays denied. The rules are in [security-rules.md](security-rules.
 | `--source user\|local\|project` | Choose the entry when more than one matches. User and local entries need no approval; `enable` records only their OAuth hosts. |
 | `--oauth-host <host>` | Also allow this exact host for the server (repeatable). It is allowed as given, like `runfree host add`, and it must pass the [host rule](#oauth-hosts-on-another-host). The proxy mediates a token or registration endpoint there that the server's OAuth metadata names. While only MCP records allow the host, the proxy refuses any other OAuth token or registration request to it, and any request with a body it cannot check (see below). |
 | `--no-discover` | Make no network call. Use only `--oauth-host` hosts. |
-| `--login` | Run the OAuth login (`runfree mcp auth`) after enabling. It starts an agent session and needs a terminal. Without it, `enable` prints the login command. |
+| `--login` | Run the OAuth login (`runfree mcp auth`) after enabling. It needs a terminal. Without it, `enable` prints the login command. |
 | `--from-env`, `--from-1password`, `--from-source`, `--from-stdin` | Bind a project entry's static header to a host-owned credential source. Choose one. |
 | `--via <connection>` | Read the `--from-1password` reference, or the `--from-source` signing key, through a [1Password connection source](#1password-connection-sources). |
 | `--replace-source` | Replace an existing credential source for this server. |
@@ -1630,6 +1861,8 @@ runfree rebuild
 ```
 
 Project Dockerfiles extend `RUNFREE_BASE_IMAGE`. Full image overrides are not supported. Wide build contexts require explicit host-state approval.
+
+Name the agent user `agent` in the Dockerfile (`USER agent`, `COPY --chown=agent:agent`), never the number 1000. On Linux the agent has your uid and primary gid, so the number differs between users.
 
 The image is rebuilt when its inputs change. For a narrow build context (the `.runfree/image/` directory) every file in the context counts as an input. For a wide build context (the project root) only the Dockerfile counts: the project tree is too large to fingerprint on every launch, so a change to a file the Dockerfile copies in does not trigger a rebuild on its own. Run `runfree rebuild` after changing such a file.
 

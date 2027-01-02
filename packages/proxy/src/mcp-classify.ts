@@ -229,7 +229,7 @@ export function parseJsonStrict(raw: string): { value?: unknown; reason?: "dupli
   }
 }
 
-function decodeToFixedPoint(value: string): string {
+export function decodeToFixedPoint(value: string): string {
   let current = value;
   for (let iteration = 0; iteration < MAX_PATH_DECODE_ITERATIONS; iteration += 1) {
     const next = decodeURIComponent(current);

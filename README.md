@@ -154,7 +154,8 @@ reading what an agent wrote. It narrows the default blast radius.
 Runfree publishes binaries for **Apple Silicon macOS**, supported with
 **Docker Desktop**, and for **Linux** on arm64 and x64, supported with native
 **Docker Engine** and Docker Compose. The Linux binaries are not signed and
-need glibc, so musl distributions such as Alpine must build from source. You
+need glibc, so musl distributions such as Alpine must build from source. On
+Linux, run Runfree as a normal user: it refuses to start an agent for root. You
 also need `git`: Git 2.48 or newer gives full worktree support. Older Git still works, with limits described in
 [Git worktrees](docs/cli.md#git-worktrees).
 

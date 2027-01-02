@@ -102,9 +102,11 @@ export type RuntimeAdminIntent =
    * The `runfree run` preflight of the never-ask rule: lists every binding
    * that may ask and exits 65; then reads and checks each connection login
    * once (`security`, one service-account `op whoami`). Reads no credential
-   * value and writes nothing.
+   * value and writes nothing. It covers the run's selected credentials.
+   * `policySelected`: the policy is the one the launch will run on, so a
+   * selected name it does not have refuses the run.
    */
-  | { kind: "unattended-credential-check" }
+  | { kind: "unattended-credential-check"; policySelected: boolean }
   | { kind: "prepare" };
 
 export type PiProviderChoice = "agent-codex" | "agent-claude" | "configure" | "custom";
@@ -132,8 +134,8 @@ export type RuntimeIO = {
   startTokenAutoRefresh?: (
     context: RuntimeContext,
     receipts?: TokenResolutionReceipt[],
-    /** `unattended`: the watcher holds the never-ask rule (a headless run's watcher). */
-    options?: Readonly<{ initialSourceTruth?: boolean; unattended?: boolean }>,
+    /** `unattended`: the watcher holds the never-ask rule (a headless run's watcher). `onlyCredentials`: the run's selection. */
+    options?: Readonly<{ initialSourceTruth?: boolean; unattended?: boolean; onlyCredentials?: readonly string[] }>,
   ) => { stop: () => void };
   takeTokenResolutionReceipts?: () => TokenResolutionReceipt[];
 };

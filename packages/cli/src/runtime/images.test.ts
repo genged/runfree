@@ -5,11 +5,13 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
+  agentImageInputDigest,
   agentRuntimeImageTag,
   projectAgentImageTag,
   proxyRuntimeImageTag,
   selectedAgentImageInput,
 } from "../agent-image.ts";
+import { setAgentUserHostForTest } from "../agent-user.ts";
 import { defaultConfig, projectControlPaths } from "../config.ts";
 import { RUNFREE_RUNTIME_COMPONENTS } from "../embedded-assets.generated.ts";
 import {
@@ -163,8 +165,8 @@ function defaultPlan(): RuntimePlan {
   writeRuntimeAssets(runtimeRoot);
   const renderedCompose = fs.readFileSync(path.join(runtimeRoot, "agent", "compose.yaml"), "utf8");
   const components = createRuntimeComponentState({
-    embeddedAgentImageInputDigest: RUNFREE_RUNTIME_COMPONENTS.agentImageInputDigest,
-    selectedAgentImageInputDigest: RUNFREE_RUNTIME_COMPONENTS.agentImageInputDigest,
+    embeddedAgentImageInputDigest: agentImageInputDigest(),
+    selectedAgentImageInputDigest: agentImageInputDigest(),
     selectedAgentImageKind: "embedded",
     proxyImageInputDigest: RUNFREE_RUNTIME_COMPONENTS.proxyImageInputDigest,
     topologyDigest: sha256Digest(renderedCompose),
@@ -207,7 +209,7 @@ function defaultPlan(): RuntimePlan {
         admissionContractEpoch: RUNTIME_ADMISSION_CONTRACT_EPOCH,
       }),
       sessionAgent: createSessionAgentGenerationInputsV2({
-        selectedAgentImageInputDigest: RUNFREE_RUNTIME_COMPONENTS.agentImageInputDigest,
+        selectedAgentImageInputDigest: agentImageInputDigest(),
         sessionTemplateDigest,
         admissionContractEpoch: RUNTIME_ADMISSION_CONTRACT_EPOCH,
       }),
@@ -867,6 +869,62 @@ test("contradictory embedded labels rebuild one dual-tagged agent image", () => 
     "--label",
     `io.runfree.image-input-digest=${RUNFREE_RUNTIME_COMPONENTS.agentImageInputDigest}`,
   ]));
+});
+
+describe("an agent image for a host user other than uid 1000", () => {
+  const standardTag = `runfree/agent-runtime:sha256-${RUNFREE_RUNTIME_COMPONENTS.agentImageInputDigest.slice(7)}`;
+  const agentBuilds = (docker: RuntimeImageDocker) => docker.builds.filter(
+    (args) => buildLabels(args)[RUNFREE_IMAGE_ROLE_LABEL] === AGENT_RUNTIME_IMAGE_ROLE,
+  );
+  const build = (docker: RuntimeImageDocker) =>
+    ensureRuntimeMaterialized(defaultPlan(), { docker: docker as never, io: { run: () => 0 } as never, force: false });
+  const hostUser = () => setAgentUserHostForTest({ platform: "linux", uid: 1500, gid: 1501, vmBackend: false });
+
+  test("is a layer on the standard image, which is not built again", () => {
+    const docker = new RuntimeImageDocker();
+    hostUser();
+    build(docker);
+
+    const builds = agentBuilds(docker);
+    expect(builds).toHaveLength(1);
+    expect(builds[0]).toEqual(expect.arrayContaining([
+      agentRuntimeImageTag(),
+      `io.runfree.image-input-digest=${agentImageInputDigest()}`,
+      `RUNFREE_AGENT_IMAGE=${standardTag}`,
+      "UID=1500",
+      "GID=1501",
+    ]));
+    expect(builds[0]?.at(-1)).toMatch(/\/agent-user$/u);
+    expect(agentRuntimeImageTag()).not.toBe(standardTag);
+
+    // Built once: the next start uses it, even without the standard image.
+    docker.images.delete(standardTag);
+    build(docker);
+    expect(agentBuilds(docker)).toHaveLength(1);
+  });
+
+  test("builds a missing standard image first, for uid 1000", () => {
+    const docker = new RuntimeImageDocker();
+    docker.images.clear();
+    hostUser();
+    build(docker);
+
+    const [standard, layer, ...rest] = agentBuilds(docker);
+    expect(rest).toEqual([]);
+    expect(standard).toContain(standardTag);
+    expect(standard?.at(-1)).toMatch(/\/agent$/u);
+    expect(standard?.some((argument) => /^[UG]ID=/u.test(argument))).toBe(false);
+    expect(layer).toContain(`RUNFREE_AGENT_IMAGE=${standardTag}`);
+  });
+
+  test("a failed standard build stops before the layer", () => {
+    const docker = new RuntimeImageDocker();
+    docker.images.clear();
+    docker.buildStatusForRole = () => 7;
+    hostUser();
+    expect(() => build(docker)).toThrow("runtime agent image build failed with status 7");
+    expect(agentBuilds(docker)).toHaveLength(1);
+  });
 });
 
 test("unapproved narrow project bytes fail before any Docker build", () => {

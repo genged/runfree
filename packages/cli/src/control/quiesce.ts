@@ -24,6 +24,16 @@ export class ProjectQuiesceError extends CliError {
   }
 }
 
+/** Another launch, teardown or control change holds the project lifecycle lock. */
+export class ProjectLockBusyError extends ProjectQuiesceError {
+  readonly code = "busy" as const;
+
+  constructor() {
+    super("another Runfree runtime lifecycle or control change is in progress");
+    this.name = "ProjectLockBusyError";
+  }
+}
+
 /**
  * The one quiesce refusal that names live per-session agents and nothing
  * else. A launch's control preparation tells it apart from every other
@@ -110,7 +120,7 @@ export async function withQuiescedProject<T>(
   } = {},
 ): Promise<T> {
   const lock = await tryAcquireProjectLifecycleLockWithRetry(context, options.lifecycleLockRetry);
-  if (!lock) throw new ProjectQuiesceError("another Runfree runtime lifecycle or control change is in progress");
+  if (!lock) throw new ProjectLockBusyError();
   try {
     await refuseLivePerSessionAgents(context, options.allowLiveSessions === true);
     // The one funnel every approvals writer crosses. Migration needs the

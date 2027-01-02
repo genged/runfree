@@ -43,6 +43,10 @@ function assertDockerAvailable(context: RuntimeContext, io: RuntimeIO): void {
   createRuntimeAdapters(context, io).docker.assertAvailable();
 }
 
+// A denial line stays under 1 KiB, so this holds `--tail`'s maximum of 99,999
+// lines; Node's 1 MiB default fails the read at about a thousand.
+const PROXY_LOG_READ_MAX_BYTES = 128 * 1024 * 1024;
+
 // `runfree doctor`'s read of recent proxy logs, inside the admin state.
 function readRecentProxyLogs(tail: number): ProxyLogRead {
   if (!dockerAvailable()) return { ok: false, message: "docker unavailable" };
@@ -51,7 +55,7 @@ function readRecentProxyLogs(tail: number): ProxyLogRead {
   const id = proxyContainerId(project);
   if (!id) return { ok: false, message: "no proxy container found; try 'runfree up' first" };
 
-  const logs = adminDockerClient().logs(id, { tail });
+  const logs = adminDockerClient().logs(id, { tail }, { maxBuffer: PROXY_LOG_READ_MAX_BYTES });
   if (logs.status !== 0) {
     return { ok: false, message: logs.stderr.trim() || "failed to read proxy logs" };
   }

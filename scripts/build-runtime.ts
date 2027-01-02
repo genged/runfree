@@ -30,6 +30,7 @@ const AGENT_RELAY_OUTPUT = path.join(repoRoot, "packages", "agent-runtime", "dis
 
 export const RUNTIME_ASSET_ROLES = [
   "agent-image",
+  "agent-user-image",
   "proxy-image",
   "compose-template",
   "host-helper",
@@ -61,10 +62,13 @@ export const RUNTIME_ASSET_DESCRIPTORS: readonly RuntimeAssetDescriptor[] = [
   agentImage("agent/claude-runfree.sh"),
   agentImage("agent/codex-runfree.sh"),
   agentImage("agent/host-service-relay.cjs"),
+  agentImage("agent/mcp-login.sh"),
   agentImage("agent/session-entry.sh"),
   agentImage("agent/session-ready-probe.cjs"),
+  agentImage("agent/skills/runfree/SKILL.md"),
   agentImage("agent/agent-tools/package-lock.json"),
   agentImage("agent/agent-tools/package.json"),
+  { path: "agent-user/Dockerfile", roles: ["agent-user-image"] as const },
   { path: "agent/compose.yaml", roles: ["compose-template"] as const },
   // Executed directly from host state, so it is the one asset that ships with
   // the execute bit. The agent image chmods its own copied scripts to 0755.
@@ -588,6 +592,7 @@ export function buildRuntime(): void {
   fs.mkdirSync(outputRoot, { recursive: true });
 
   copyTree(path.join(repoRoot, "packages", "agent-runtime", "agent"), path.join(outputRoot, "agent"));
+  copyTree(path.join(repoRoot, "packages", "agent-runtime", "agent-user"), path.join(outputRoot, "agent-user"));
   copyFile(AGENT_PROBE_OUTPUT, path.join(outputRoot, "agent", "session-ready-probe.cjs"));
   copyFile(AGENT_RELAY_OUTPUT, path.join(outputRoot, "agent", "host-service-relay.cjs"));
   copyFile(

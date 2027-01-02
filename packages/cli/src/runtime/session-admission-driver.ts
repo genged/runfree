@@ -384,10 +384,22 @@ export type SessionAdmissionLaunchOptions = Readonly<{
    * at `promptContainerPath` as the agent's stdin, with neither stdin nor a
    * TTY on the container. The lifecycle record (and so the session file the
    * proxy reads) is marked `launchMode: "headless"`, and host evidence carries
-   * the mark and no terminal identity. Refused with `resume` and for the
+   * the mark and no terminal identity. `credentials` is the run's selection:
+   * the proxy uses no other credential for the session. `mcpServers` are the
+   * ids of the remote MCP servers it selected, the only ones the proxy admits,
+   * and `mcpArgs` leave the agent only the selected servers. Refused with
+   * `resume` and for the shell, before any effect.
+   */
+  headless?: Readonly<{ promptContainerPath: string; credentials: readonly string[]; mcpServers: readonly string[]; mcpArgs: readonly string[]; observer?: HeadlessLaunchObserver }>;
+  /**
+   * `runfree mcp auth`: runs the agent's own `mcp login <server>` through the
+   * image's login helper instead of the agent. It has no stdin, no TTY and no
+   * conversation, so the session is marked `launchMode: "headless"` and its
+   * host evidence is removed however it ends: there is nothing to resume.
+   * Refused with `resume`, `headless`, and a conversation id, and for the
    * shell, before any effect.
    */
-  headless?: Readonly<{ promptContainerPath: string; observer?: HeadlessLaunchObserver }>;
+  mcpLogin?: Readonly<{ server: string }>;
   /**
    * Cancels the launch (headless-run spec §3.5 "Stop routine").
    *
@@ -1546,7 +1558,13 @@ class InternalBuiltinAdmissionProbeSteps implements SessionAdmissionProbeSteps {
       // Unreachable through `launchShell` today, which takes no options; kept
       // so a future caller cannot mark a login shell headless.
       if (this.#launch.headless) throw new Error("a shell session cannot be a headless run");
+      if (this.#launch.mcpLogin) throw new Error("a shell session cannot be an MCP login");
       launch = { kind: "shell" };
+    } else if (this.#launch?.mcpLogin) {
+      if (this.#launch.resume || this.#launch.headless || this.#launch.launchConversationId !== undefined) {
+        throw new Error("an MCP login takes no conversation and no prompt");
+      }
+      launch = { kind: "mcp-login", agentId: this.agent, server: this.#launch.mcpLogin.server };
     } else {
       const descriptor = builtinAgent(this.agent);
       if (!descriptor || descriptor.id !== this.agent) {
@@ -1593,7 +1611,7 @@ class InternalBuiltinAdmissionProbeSteps implements SessionAdmissionProbeSteps {
           ? { launchConversationId: this.#launch.launchConversationId }
           : {}),
         ...(this.#launch?.headless
-          ? { headless: Object.freeze({ promptContainerPath: this.#launch.headless.promptContainerPath }) }
+          ? { headless: Object.freeze({ promptContainerPath: this.#launch.headless.promptContainerPath, mcpArgs: this.#launch.headless.mcpArgs }) }
           : {}),
       };
     }
@@ -1802,6 +1820,13 @@ class InternalBuiltinAdmissionProbeSteps implements SessionAdmissionProbeSteps {
       return Object.freeze({ displayName: "Shell session", command: "shell", agentCommand: "zsh -il" });
     }
     const descriptor = this.#require(builtinAgent(this.agent), "built-in agent descriptor");
+    if (this.#launch?.mcpLogin) {
+      return Object.freeze({
+        displayName: `${descriptor.label} MCP login`,
+        command: descriptor.id,
+        agentCommand: `${descriptor.id} mcp login`,
+      });
+    }
     return Object.freeze({
       displayName: this.#launch?.headless
         ? `${descriptor.label} headless run`
@@ -1855,7 +1880,11 @@ class InternalBuiltinAdmissionProbeSteps implements SessionAdmissionProbeSteps {
       createdAt: new Date(createdAtMs).toISOString(),
       // The request's mark, never derived from the target's terminal flags
       // (spec §3.5); the preflight refuses a mark its target disagrees with.
-      launchMode: this.#launch?.headless ? "headless" : "interactive",
+      launchMode: this.#launch?.headless || this.#launch?.mcpLogin ? "headless" : "interactive",
+      ...(this.#launch?.headless ? { credentials: this.#launch.headless.credentials, mcpServers: this.#launch.headless.mcpServers } : {}),
+      // The login is the agent's own command, started and watched by a person,
+      // and its provider may share a host with a credential of the project.
+      ...(this.#launch?.mcpLogin ? { credentials: "all" as const, mcpServers: "all" as const } : {}),
     });
     writeSessionContainerRecordV2(this.#input.plan.paths.stateDir, preflight.expectedProject, record);
     this.#record = record;
@@ -1992,7 +2021,7 @@ class InternalBuiltinAdmissionProbeSteps implements SessionAdmissionProbeSteps {
           sessionContainerName: provisioningPlan.record.containerName,
           ...(resumeConversationId !== undefined ? { resumeConversationId } : {}),
           ...(launchConversationId !== undefined ? { launchConversationId } : {}),
-          ...(this.#launch.headless ? { headless: true as const } : {}),
+          ...(this.#launch.headless || this.#launch.mcpLogin ? { headless: true as const } : {}),
         },
       );
       writeSessionMetadata(this.#input.context, metadata);
@@ -2753,7 +2782,8 @@ class InternalBuiltinAdmissionProbeSteps implements SessionAdmissionProbeSteps {
     // Resume never offers it, and the next run prunes it after
     // `HEADLESS_SESSION_EVIDENCE_RETENTION_MS` (`headless-run-lock.ts`).
     const headlessSuccess = this.#launch?.headless !== undefined && outcome?.status === 0;
-    if (!headlessSuccess && (outcome?.status === 0 || (this.#launch?.resume !== undefined && !this.#attached))) {
+    // An MCP login held no conversation, so no ending of it is recoverable.
+    if (this.#launch?.mcpLogin || !headlessSuccess && (outcome?.status === 0 || (this.#launch?.resume !== undefined && !this.#attached))) {
       removeSessionMetadata(this.#input.context, metadata.id);
     } else {
       markSessionInterrupted(this.#input.context, metadata, outcome?.status ?? undefined);

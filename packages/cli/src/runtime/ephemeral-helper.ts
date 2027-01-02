@@ -20,6 +20,8 @@
 
 import { isExactSessionSourceIpv4 } from "@runfree/runtime-contracts/session-registry";
 
+import { isAgentUser, type AgentUser } from "../agent-user.ts";
+import { ROOT_UID_GID } from "./constants.ts";
 import {
   ephemeralHelperLabelArguments,
   type EphemeralHelperPurpose,
@@ -59,7 +61,8 @@ export type EphemeralHelperRequest = Readonly<{
   projectId: string;
   /** The exact image to run — normally the selected agent image. */
   image: string;
-  user: "0:0" | "1000:1000";
+  /** Root only with the closed capability set above; everything else runs as the agent (`agentUser`). */
+  user: typeof ROOT_UID_GID | AgentUser;
   /**
    * Exact network id to attach, for probes that must sit in the agent
    * position. Omitted means `--network none`: a helper gets no network unless
@@ -119,6 +122,9 @@ function ephemeralHelperRunRequest(input: EphemeralHelperRequest): EphemeralHelp
     if (!volume.target.startsWith("/") || volume.target.includes(":")) {
       throw new Error(`ephemeral helper volume target is invalid: ${volume.target}`);
     }
+  }
+  if (input.user !== ROOT_UID_GID && !isAgentUser(input.user)) {
+    throw new Error(`ephemeral helper user is invalid: ${input.user || "<empty>"}`);
   }
   if (input.command.length === 0) throw new Error("ephemeral helper requires a command");
   for (const capability of input.capabilities ?? []) {

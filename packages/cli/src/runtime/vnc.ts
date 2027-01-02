@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { die } from "../errors.ts";
 import { registeredHostServicePortRefusal } from "../host-service-registry.ts";
 import { resolveAgentExecTarget } from "./agent-exec-target.ts";
-import { AGENT_UID_GID } from "./constants.ts";
+import { agentUser } from "../agent-user.ts";
 import { createRuntimeDocker, dockerClientEnvOptions } from "./docker.ts";
 import { createDockerClient } from "./docker-client.ts";
 import { captureDockerListing, renderDockerListing } from "./docker-listing.ts";
@@ -245,7 +245,7 @@ async function ensureAgentVncServer(
   console.log(`starting x11vnc in ${agent} on port ${options.agentPort}`);
   const started = client.exec(agent, ["sh", "-c", X11VNC_SCRIPT], {
     detach: true,
-    user: AGENT_UID_GID,
+    user: agentUser(),
     env: [
       `VNC_PORT=${options.agentPort}`,
       `VNC_PASSWORD=${options.password}`,

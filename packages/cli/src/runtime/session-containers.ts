@@ -4,10 +4,14 @@ import path from "node:path";
 
 import {
   isExactSessionSourceIpv4,
+  isSessionCredentials,
   isSessionLaunchMode,
+  isSessionMcpServers,
   SESSION_ADMISSION_LEASE_MAX_DURATION_MS,
   SESSION_DISPLAY_COMMAND_MAX_CHARACTERS,
+  type SessionCredentials,
   type SessionLaunchMode,
+  type SessionMcpServers,
 } from "@runfree/runtime-contracts/session-registry";
 
 import { parseStrictJson } from "../control/strict-json.ts";
@@ -70,6 +74,12 @@ export type SessionContainerRecordV2 = {
   // Set once at allocation from the launch request, never derived from
   // `interactive` or `tty`, and projected into the session file.
   launchMode: SessionLaunchMode;
+  // A headless session's credential selection, projected into the session
+  // file. Absent on an interactive record, and on a headless record written
+  // before selections existed (readable, so its session can be cleaned up).
+  credentials?: SessionCredentials;
+  // A headless session's MCP server selection, under the same rules.
+  mcpServers?: SessionMcpServers;
   state: SessionContainerStateV2;
   containerName: string;
   containerId?: string;
@@ -118,6 +128,8 @@ export type AllocatedSessionContainerInputV2 = Pick<
   | "hostProcessStart"
   | "createdAt"
   | "launchMode"
+  | "credentials"
+  | "mcpServers"
 > & {
   materialization: SessionAgentMaterializationManifestV2;
   effectiveControlPlane: ControlPlaneEffectiveSelectionV2;
@@ -181,6 +193,8 @@ const REQUIRED_RECORD_KEYS = [
 ] as const;
 
 const OPTIONAL_RECORD_KEYS = [
+  "credentials",
+  "mcpServers",
   "containerId",
   "hostBootId",
   "hostProcessStart",
@@ -399,6 +413,10 @@ export function parseSessionContainerRecordV2(input: unknown): SessionContainerR
   if (!hasExactRecordKeys(value)) return undefined;
   if (value.schemaVersion !== SESSION_CONTAINER_RECORD_SCHEMA_VERSION) return undefined;
   if (!isSessionLaunchMode(value.launchMode)) return undefined;
+  if (Object.hasOwn(value, "credentials")
+    && (value.launchMode !== "headless" || !isSessionCredentials(value.credentials))) return undefined;
+  if (Object.hasOwn(value, "mcpServers")
+    && (value.launchMode !== "headless" || !isSessionMcpServers(value.mcpServers))) return undefined;
   if (typeof value.projectId !== "string" || !PROJECT_ID_PATTERN.test(value.projectId)) return undefined;
   if (value.composeProject !== `runfree-${value.projectId}`) return undefined;
   if (typeof value.sessionId !== "string" || !SESSION_ID_PATTERN.test(value.sessionId)) return undefined;
@@ -485,6 +503,10 @@ export function createAllocatedSessionContainerRecordV2(
   if (materialization.generation.admissionContractEpoch !== controlPlane.admissionContractEpoch) {
     throw new Error("allocated session-container authorities have incompatible admission epochs");
   }
+  if ((input.launchMode === "headless") !== (input.credentials !== undefined)
+    || (input.launchMode === "headless") !== (input.mcpServers !== undefined)) {
+    throw new Error("a headless session needs its credential and MCP server selections, and an interactive one cannot have any");
+  }
   const record: SessionContainerRecordV2 = {
     schemaVersion: SESSION_CONTAINER_RECORD_SCHEMA_VERSION,
     projectId: materialization.projectId,
@@ -499,6 +521,8 @@ export function createAllocatedSessionContainerRecordV2(
     interactive: input.launch.interactive,
     tty: input.launch.tty,
     launchMode: input.launchMode,
+    ...(input.credentials !== undefined ? { credentials: input.credentials === "all" ? input.credentials : Object.freeze([...input.credentials]) } : {}),
+    ...(input.mcpServers !== undefined ? { mcpServers: input.mcpServers === "all" ? input.mcpServers : Object.freeze([...input.mcpServers]) } : {}),
     state: "allocated",
     containerName: sessionContainerName(materialization.projectId, input.sessionId),
     sourceIp: input.sourceIp,
@@ -611,6 +635,11 @@ export function assertSessionContainerRecordProject(
   }
 }
 
+/** A reloaded record holds equal arrays, not the same ones, so this compares names. */
+function sameRecordSelection(left: SessionContainerRecordV2, right: SessionContainerRecordV2): boolean {
+  return JSON.stringify([left.credentials, left.mcpServers]) === JSON.stringify([right.credentials, right.mcpServers]);
+}
+
 export function assertSessionContainerTransitionV2(
   current: SessionContainerRecordV2,
   next: SessionContainerRecordV2,
@@ -623,6 +652,9 @@ export function assertSessionContainerTransitionV2(
   }
   for (const key of IMMUTABLE_RECORD_KEYS) {
     if (current[key] !== next[key]) throw new Error(`session-container lifecycle transition changed immutable ${key}`);
+  }
+  if (!sameRecordSelection(current, next)) {
+    throw new Error("session-container lifecycle transition changed immutable credentials or mcpServers");
   }
   if (current.launchArgs.length !== next.launchArgs.length
     || current.launchArgs.some((argument, index) => argument !== next.launchArgs[index])) {
@@ -898,6 +930,9 @@ export function assertAttachedSessionContainerControlPlaneRebindV2(
     if (current[key] !== next[key]) {
       throw new Error(`control-plane rebind changed immutable ${key}`);
     }
+  }
+  if (!sameRecordSelection(current, next)) {
+    throw new Error("control-plane rebind changed immutable credentials or mcpServers");
   }
   if (current.controlPlaneGenerationDigest === next.controlPlaneGenerationDigest
     || current.launchArgs.length !== next.launchArgs.length

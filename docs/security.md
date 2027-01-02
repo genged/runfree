@@ -263,6 +263,12 @@ the token to an allowed request.
 - A value revoked at its source is dropped at the next read. A short outage,
   such as a locked vault, keeps the last good value. A value read from
   1Password is not read again until its cache time ends (24 hours by default).
+- A headless run uses only the credentials its command names, and none by
+  default. The proxy refuses the others for that session, even while it holds
+  them for an interactive one.
+- The same holds for remote MCP servers and their stored logins. A local MCP
+  server does not pass the proxy, so for it the run only narrows the agent's
+  own list.
 - A headless run reads only sources that cannot ask a person: environment
   variables and 1Password connection sources. Any other source refuses the
   run before its provider starts.
@@ -489,12 +495,14 @@ The rules are in [MCP rules](security-rules.md#mcp) (`MCP-1` to `MCP-11`).
 
 This protects the host from the agent process. The container is the
 sandbox. The agent runs as an ordinary user, with no way to gain privileges.
+On Linux that is your own uid, so inside its mounts the agent has your access
+to the files. It never runs as root: Runfree refuses to start for uid 0.
 
 ```text
- agent CLI (uid 1000, own sandbox off)
+ agent CLI (ordinary user, own sandbox off)
    |  setuid binary          -> no-new-privileges: no gain
    |  raw socket, change net -> NET_ADMIN, NET_RAW dropped
-   |  reach PID 1            -> same uid 1000: no gain
+   |  reach PID 1            -> same user: no gain
    |  trust the proxy CA     -> read-only bundle; no root needed
    v
  nothing inside the container is a boundary; the mounts and proxy are
@@ -504,7 +512,7 @@ sandbox. The agent runs as an ordinary user, with no way to gain privileges.
 | --- | --- |
 | Gain root through a setuid binary | Fails: `no-new-privileges` |
 | Open a raw socket or change the network | Fails: `NET_ADMIN` and `NET_RAW` dropped |
-| Take over PID 1 | Gains nothing: it runs as the same uid 1000 |
+| Take over PID 1 | Gains nothing: it runs as the same user |
 | Connect to a helper on 127.0.0.1 | Open. The helper must authenticate its callers |
 
 You decide:
@@ -632,7 +640,7 @@ These are the 10 known risks with the most impact, worst first.
 | An allowed host gets what the agent sends. Runfree checks host, method, and path, not intent or content. | The agent does anything the token allows there. Data leaves, for example in a permitted `GET` query. | Use narrow tokens. Allow only the hosts that the work needs. Add method and path rules. |
 | A host-service tunnel is opaque, and it reaches whatever holds the approved port on your loopback. | The agent uses the host service freely, or reaches a process that took over the port. | Approve only services that you would let the agent use freely. When you stop a service, remove its approval with `runfree host-service remove <name>`. |
 | A loopback MCP entry reaches a host process when a host service holds its port, even one that you add later. | The agent's tool calls run outside the sandbox, with no write approval. | Before you approve, read the reach that `runfree mcp explain` shows. Review host-service ports before you add them. |
-| The OAuth callback page renders in your browser on `localhost`. | A compromised session sends data out through your browser, or reaches other localhost services. | Open callback URLs only for logins that you started. |
+| The sign-in URL of an MCP login comes from the session, also with `runfree mcp auth`, and its callback page renders in your browser on `localhost`. | A compromised session shows a false sign-in page, asks the real provider for more access, sends data out through your browser, or reaches other localhost services. | Open sign-in URLs only for logins that you started. Check the site name first, and the app name and permissions before you approve. |
 | A login on a broadly allowed host is not mediated when no MCP record names its token endpoint. | Real OAuth tokens reach the agent. | Keep OAuth hosts MCP-only. Allow broad hosts only on purpose. Record MCP servers with `runfree mcp enable`. |
 | An approved hostile MCP server claims another login at a broadly allowed issuer that is not curated. | That login gets a handle that works at the hostile server's MCP host. | Approve an `ALREADY ALLOWED` claim only if the address belongs to the same service. |
 | `--deny-git-push` blocks only the git push endpoint. | The agent pushes through the provider's REST or GraphQL API. | Add method rules on the API host. |

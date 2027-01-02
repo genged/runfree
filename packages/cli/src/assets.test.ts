@@ -53,8 +53,10 @@ describe("runtime asset materialization", () => {
     expect(containerPaths).toContain("runtime/agent/agent-tools/package-lock.json");
     expect(containerPaths).toContain("runtime/agent/claude-runfree.sh");
     expect(containerPaths).toContain("runtime/agent/codex-runfree.sh");
+    expect(containerPaths).toContain("runtime/agent/mcp-login.sh");
     expect(containerPaths).toContain("runtime/agent/session-entry.sh");
     expect(containerPaths).toContain("runtime/agent/session-ready-probe.cjs");
+    expect(containerPaths).toContain("runtime/agent/skills/runfree/SKILL.md");
     expect(containerPaths).toContain("runtime/agent/host-service-relay.cjs");
     expect(containerPaths).toContain("runtime/proxy/bun.lock");
     expect(containerPaths).toContain("runtime/proxy/server.js");

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import {
+  denialReport,
   diagnoseBlockedHosts,
   extractDenialEvents,
   sanitizeForTerminal,
@@ -308,5 +309,56 @@ describe("domain diagnostics", () => {
     expect(sanitizeForTerminal("evil\u001b[31mred\u001b[0mhost")).toBe("evilredhost");
     expect(sanitizeForTerminal("title\u001b]0;owned\u0007bar")).toBe("title0;ownedbar");
     expect(sanitizeForTerminal("tab\thost\r\nnewline\u0000null\u009cc1")).toBe("tabhostnewlinenullc1");
+  });
+});
+
+describe("denialReport", () => {
+  const denied = (host: unknown, fields: Record<string, unknown> = {}) =>
+    denialLine({ reason: "host-not-allowlisted", host, method: "GET", ...fields });
+
+  test("lists every distinct refusal, most recent first, with counts and last-seen times", () => {
+    const logs = [
+      ...Array.from({ length: 8 }, (_unused, index) => denied(`h${index}.example.com`)),
+      denied("h0.example.com", { ts: "2026-06-10T12:05:00.000Z" }),
+      denied("h0.example.com", { suppressed: 7, ts: "2026-06-10T12:06:00.000Z" }),
+    ].join("\n");
+    const report = denialReport(logs, policy);
+    expect(report.refusals).toHaveLength(8);
+    expect(report.refusals[0]).toEqual({
+      host: "h0.example.com",
+      status: "missing",
+      reason: "host-not-allowlisted",
+      count: 9,
+      suppressed: 7,
+      lastSeen: "2026-06-10T12:06:00.000Z",
+    });
+    expect(report.suppressed).toBe(7);
+    expect(diagnoseBlockedHosts(logs, policy)).toHaveLength(5);
+  });
+
+  test("keeps methods apart for a refusal about the request", () => {
+    const logs = ["POST", "PUT", "POST"]
+      .map((method) => denied("api.example.com", { method, reason: "method-not-allowed" })).join("\n");
+    expect(denialReport(logs, policy).refusals.map(({ count, method, status }) => ({ count, method, status }))).toEqual([
+      { count: 2, method: "POST", status: "request-shape" },
+      { count: 1, method: "PUT", status: "request-shape" },
+    ]);
+  });
+
+  test("hostile hostnames and fields never reach the report", () => {
+    const logs = [
+      denied("evil\u001b[31m.example.com"),
+      denied('x.example.com","ok":true,"y":"'),
+      denied("__proto__"),
+      denied(`${"a".repeat(400)}.example.com`),
+      denied({ nested: true }),
+      denied("ok.example.com", { reason: "\u001b]0;owned\u0007", method: "GET\nhost: fake", ts: "<script>" }),
+    ].join("\n");
+    const report = denialReport(logs, policy);
+    expect(report.refusals).toEqual([
+      { host: "ok.example.com", status: "missing", reason: "unknown", count: 1, suppressed: 0, lastSeen: null },
+    ]);
+    expect(report.unreadableHosts).toBe(5);
+    expect(JSON.stringify(report)).not.toMatch(/evil|owned|script|fake|__proto__/);
   });
 });

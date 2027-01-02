@@ -47,6 +47,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
+import { agentUser } from "../../../packages/cli/src/agent-user.ts";
 import { spawnSyncLinked } from "../../../packages/cli/src/runtime/docker-link.ts";
 import { servedSetReadScript } from "../../../packages/cli/src/runtime/session-file-publisher.ts";
 import { validateProxyNftablesTableJson } from "../../../packages/cli/src/proxy-nftables-proof.ts";
@@ -145,7 +146,7 @@ function sessionAgentPid(containerId: string): string {
     "sh",
     "-c",
     'for d in /proc/[0-9]*; do [ "$(awk \'/^PPid:/ { print $2 }\' "$d/status" 2>/dev/null)" = 1 ] && echo "${d#/proc/}"; done; true',
-  ], "1000:1000");
+  ], agentUser());
   const pids = listed.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
   if (listed.status !== 0 || pids.length !== 1) {
     throw new Error(`expected exactly one child of the session init: ${describeOutput(listed.output)}`);
@@ -352,7 +353,7 @@ test("a linked Docker call answers exactly what a one-shot client answers", () =
 describe("runtime topology and capability floor on real Docker", () => {
   test("worktrees created by sandbox Git remain usable on the host and vice versa", () => {
     const sandboxGit = (cwd: string, args: string[]) => {
-      const result = containerExec(sessionId, ["git", "-C", cwd, ...args], "1000:1000");
+      const result = containerExec(sessionId, ["git", "-C", cwd, ...args], agentUser());
       expect(result.status, describeOutput(result.output)).toBe(0);
       return result.stdout;
     };
@@ -470,8 +471,8 @@ describe("runtime topology and capability floor on real Docker", () => {
     }
   }, TEST_TIMEOUT_MS);
 
-  test("the session agent has no NET_ADMIN or NET_RAW, is uid 1000, and setuid stays 1000", () => {
-    expect(inspectField(sessionId, "{{.Config.User}}"), "session numeric user").toContain("1000:1000");
+  test("the session agent has no NET_ADMIN or NET_RAW, runs as the agent user, and setuid does not change that", () => {
+    expect(inspectField(sessionId, "{{.Config.User}}"), "session numeric user").toContain(agentUser());
     expect(inspectField(sessionId, "{{json .HostConfig.SecurityOpt}}"), "session no-new-privileges")
       .toContain("no-new-privileges:true");
     const capDrop = inspectField(sessionId, "{{json .HostConfig.CapDrop}}");
@@ -485,27 +486,28 @@ describe("runtime topology and capability floor on real Docker", () => {
     // init is the process a stop signal reaches first, the agent is the one
     // that does the work.
     const agentPid = sessionAgentPid(sessionId);
+    const [uid, gid] = agentUser().split(":") as [string, string];
     for (const [label, pid] of [["session PID 1 (init)", "1"], ["session agent (init's child)", agentPid]] as const) {
-      const status = containerExec(sessionId, ["awk", "/^(Uid|Gid|NoNewPrivs|CapBnd):/ { print }", `/proc/${pid}/status`], "1000:1000");
+      const status = containerExec(sessionId, ["awk", "/^(Uid|Gid|NoNewPrivs|CapBnd):/ { print }", `/proc/${pid}/status`], agentUser());
       expect(status.status, `could not read ${label} status: ${describeOutput(status.output)}`).toBe(0);
-      expect(procStatusField(status.stdout, "Uid").split(/\s+/)[0], `${label} UID is fixed`).toBe("1000");
-      expect(procStatusField(status.stdout, "Gid").split(/\s+/)[0], `${label} GID is fixed`).toBe("1000");
+      expect(procStatusField(status.stdout, "Uid").split(/\s+/)[0], `${label} UID is fixed`).toBe(uid);
+      expect(procStatusField(status.stdout, "Gid").split(/\s+/)[0], `${label} GID is fixed`).toBe(gid);
       expect(procStatusField(status.stdout, "NoNewPrivs"), `${label} no-new-privileges`).toBe("1");
       const capBnd = procStatusField(status.stdout, "CapBnd");
       expect(capBitSet(capBnd, CAP_NET_ADMIN), `NET_ADMIN remains in ${label} CapBnd`).toBe(false);
       expect(capBitSet(capBnd, CAP_NET_RAW), `NET_RAW remains in ${label} CapBnd`).toBe(false);
     }
 
-    const idProbe = containerExec(sessionId, ["sh", "-lc", 'printf "uid=%s gid=%s\\n" "$(id -u)" "$(id -g)"'], "1000:1000");
-    expect(idProbe.stdout.trim(), "session exec uid/gid fixed").toBe("uid=1000 gid=1000");
+    const idProbe = containerExec(sessionId, ["sh", "-lc", 'printf "uid=%s gid=%s\\n" "$(id -u)" "$(id -g)"'], agentUser());
+    expect(idProbe.stdout.trim(), "session exec uid/gid fixed").toBe(`uid=${agentUser().replace(":", " gid=")}`);
 
-    const setuid = containerExec(sessionId, ["/usr/local/bin/runfree-setuid-id", "-u"], "1000:1000");
+    const setuid = containerExec(sessionId, ["/usr/local/bin/runfree-setuid-id", "-u"], agentUser());
     expect(setuid.status, `setuid probe failed: ${describeOutput(setuid.output)}`).toBe(0);
-    expect(setuid.stdout.trim(), "a setuid helper still runs as uid 1000").toBe("1000");
+    expect(setuid.stdout.trim(), "a setuid helper still runs as the agent uid").toBe(uid);
   }, TEST_TIMEOUT_MS);
 
   test("every agent-home mount parent is an agent-owned directory and the mounts still land", () => {
-    const user = "1000:1000";
+    const user = agentUser();
     for (const dir of agentHomeMountParents()) {
       const stat = containerExec(sessionId, ["stat", "-c", "%F %U:%G %a", dir], user);
       expect(stat.status, `stat ${dir}: ${describeOutput(stat.output)}`).toBe(0);
@@ -528,9 +530,52 @@ describe("runtime topology and capability floor on real Docker", () => {
     expect(write.status, `agent cannot create XDG data dirs: ${describeOutput(write.output)}`).toBe(0);
   }, TEST_TIMEOUT_MS);
 
+  // The state mounts hide each CLI's own skill folder, so this asks the pinned
+  // CLIs themselves, in a session with those mounts. Claude names its skills in
+  // the first line of a headless run, which it prints before any request; the
+  // model address is a closed loopback port. Antigravity lists skills only
+  // after a login, so its link is checked but not its listing.
+  test("each agent CLI finds the runfree skill, and the agent cannot change the file", () => {
+    const user = agentUser();
+    for (const target of [".claude", ".codex", ".pi/agent", ".gemini"]) {
+      const mounted = containerExec(sessionId, ["mountpoint", "-q", `${AGENT_HOME}/${target}`], user);
+      expect(mounted.status, `${target} is not a mount point: ${describeOutput(mounted.output)}`).toBe(0);
+    }
+    const file = "/usr/local/share/runfree/skills/runfree/SKILL.md";
+    for (const link of [`${AGENT_HOME}/.agents/skills/runfree`, "/etc/claude-code/.claude/skills/runfree"]) {
+      const resolved = containerExec(sessionId, ["readlink", "-f", `${link}/SKILL.md`], user);
+      expect(resolved.stdout.trim(), link).toBe(file);
+    }
+    const stat = containerExec(sessionId, ["stat", "-c", "%F %U:%G %a", file], user);
+    expect(stat.stdout.trim()).toBe("regular file root:root 444");
+    const change = containerExec(sessionId, ["sh", "-c", `echo x >> ${file} || rm -f ${file} || mv ${path.posix.dirname(file)} /tmp/`], user);
+    expect(change.status, "the agent changed the skill file").not.toBe(0);
+
+    const listing = containerExec(sessionId, ["sh", "-c", `
+      bin=/opt/runfree-agent-tools/node_modules/.bin
+      cd "$(mktemp -d)"
+      ANTHROPIC_API_KEY=placeholder ANTHROPIC_BASE_URL=http://127.0.0.1:9 CLAUDE_CODE_MAX_RETRIES=0 \\
+        timeout 60 "$bin/claude" -p x --output-format stream-json --verbose </dev/null 2>&1 | head -n 1 > claude &
+      timeout 60 "$bin/codex" debug prompt-input x </dev/null > codex 2>&1 &
+      { echo '{"id":"1","type":"get_commands"}'; sleep 15; } \\
+        | PI_OFFLINE=1 timeout 60 "$bin/pi" --mode rpc 2>&1 | grep -m 1 get_commands > pi &
+      wait
+      for name in claude codex pi; do printf '%s ' "$name"; base64 -w 0 "$name"; echo; done
+    `], user);
+    expect(listing.status, describeOutput(listing.output)).toBe(0);
+    const printed = new Map(listing.stdout.trim().split("\n").map((line) => {
+      const [name = "", encoded = ""] = line.split(" ");
+      return [name, Buffer.from(encoded, "base64").toString("utf8")] as const;
+    }));
+    const shown = (name: string) => `${name} printed: ${describeOutput(printed.get(name) ?? "")}`;
+    expect(printed.get("claude"), shown("claude")).toMatch(/"skills":\[[^\]]*"runfree"/);
+    expect(printed.get("codex"), shown("codex")).toMatch(/- runfree: How network access works/);
+    expect(printed.get("pi"), shown("pi")).toContain(`"path":"${AGENT_HOME}/.agents/skills/runfree/SKILL.md"`);
+  }, TEST_TIMEOUT_MS);
+
   test("the session runs under Docker's init: Init is true and PID 1 is the daemon's init, not the entry", () => {
     expect(inspectField(sessionId, "{{json .HostConfig.Init}}"), "session HostConfig.Init").toBe("true");
-    const cmdline = containerExec(sessionId, ["cat", "/proc/1/cmdline"], "1000:1000");
+    const cmdline = containerExec(sessionId, ["cat", "/proc/1/cmdline"], agentUser());
     expect(cmdline.status, `could not read session PID 1 cmdline: ${describeOutput(cmdline.output)}`).toBe(0);
     const argv = cmdline.stdout.split("\0");
     expect(argv[0], "session PID 1 is Docker's init").toBe("/sbin/docker-init");
@@ -543,7 +588,7 @@ describe("runtime topology and capability floor on real Docker", () => {
     const top = dockerOrThrow("list the session processes", ["container", "top", sessionId, "-o", "pid,ppid,args"]);
     expect(parseSessionContainerTopHandoff(top, { anchorPid, init: true }), "the entry handed off under the init")
       .toBe("handed-off");
-    const agentCmdline = containerExec(sessionId, ["cat", `/proc/${sessionAgentPid(sessionId)}/cmdline`], "1000:1000");
+    const agentCmdline = containerExec(sessionId, ["cat", `/proc/${sessionAgentPid(sessionId)}/cmdline`], agentUser());
     expect(agentCmdline.stdout.split("\0").slice(0, 2), "the init's child is no longer the entry").not.toContain(SESSION_ENTRY_PATH);
   }, TEST_TIMEOUT_MS);
 
@@ -725,6 +770,21 @@ describe("egress containment inside a live per-session agent", () => {
     const probe = sessionExec(sessionId,
       "curl -sS -o /tmp/example-block.txt -w '\\n%{http_code}' --max-time 10 https://example.com");
     expect(probe.status, `curl to a non-allowlisted host unexpectedly succeeded: ${describeOutput(probe.output)}`).not.toBe(0);
+  }, TEST_TIMEOUT_MS);
+
+  // What the runfree skill tells the agent to expect, from a real client: a
+  // certificate error, and the reason only from the command that it names.
+  test("a refused host looks the way the runfree skill describes it", () => {
+    const skill = dockerOrThrow("read the skill", ["exec", sessionId, "cat", `${AGENT_HOME}/.agents/skills/runfree/SKILL.md`]);
+    const git = sessionExec(sessionId, "git ls-remote https://registry.npmjs.org/x.git");
+    expect(git.status).not.toBe(0);
+    expect(git.output).toContain("blocked.invalid");
+    expect(skill).toContain("`blocked.invalid`");
+    const command = /^curl .*https:\/\/<host>\/$/mu.exec(skill)?.[0] ?? "";
+    const sample = /```text\n([\s\S]*?)```/u.exec(skill)?.[1] ?? "";
+    expect(sample).toContain("registry.npmjs.org");
+    const reason = sessionExec(sessionId, command.replace("<host>", "registry.npmjs.org"));
+    expect(reason.stdout, describeOutput(reason.output)).toContain(sample);
   }, TEST_TIMEOUT_MS);
 
   test("a denied host receives an in-tunnel synthetic 403 with remediation and no credential", () => {

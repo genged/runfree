@@ -100,7 +100,12 @@ describe("proxy session identity contract", () => {
       } as Partial<StableIdentity>);
       expect(sameProxySessionStableIdentity(base, changed), field).toBe(false);
     }
-    // Field-separated, so no reshuffling of adjacent values collides.
-    expect(proxySessionStableIdentity(base).split(String.fromCharCode(0))).toHaveLength(Object.keys(base).length);
+    const headless = identity({ launchMode: "headless", credentials: ["github"], mcpServers: [] });
+    expect(sameProxySessionStableIdentity(headless, { ...headless, credentials: ["gemini", "github"] })).toBe(false);
+    expect(sameProxySessionStableIdentity(headless, { ...headless, mcpServers: ["claude:user:docs"] })).toBe(false);
+    // Field-separated, so no reshuffling of adjacent values collides. The
+    // credential and MCP server selections always have their own fields, empty
+    // when absent.
+    expect(proxySessionStableIdentity(base).split(String.fromCharCode(0))).toHaveLength(Object.keys(base).length + 2);
   });
 });

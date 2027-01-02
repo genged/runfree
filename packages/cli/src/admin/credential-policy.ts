@@ -90,6 +90,7 @@ import {
   unattendedReadVerdict,
   unattendedRefusalLines,
 } from "./credential-interaction.ts";
+import { credentialSelected, heldNamedCredentials, holdCredentialSelection, selectedTokens } from "./credential-selection.ts";
 import {
   ChildSignaledError,
   CredentialCancellationError,
@@ -277,7 +278,7 @@ function nextTokenSyncDelayMs(ledger: TokenResolutionLedger, snapshot?: TokenSyn
   const deadlines: number[] = [];
   let hasRefreshInterval = false;
   let hasOutstandingPopulation = false;
-  for (const tokenName of Object.keys(policy.tokens)) {
+  for (const tokenName of Object.keys(selectedTokens(policy.tokens))) {
     const source = config[tokenName];
     if (!source) continue;
     const refresh = effectiveTokenRefresh(source, sourceRegistry);
@@ -906,8 +907,11 @@ const RUN_REFUSED_EXIT = 65;
 /**
  * The run preflight of the never-ask rule: every binding the selected policy
  * references that may ask is listed with its fix, and the run refuses (65)
- * before the prompt copy, Docker, and any credential read. When the policy
- * cannot be read, every configured binding is checked. When no binding may
+ * before the prompt copy, Docker, and any credential read. Only the
+ * credentials the run selected are checked; a selected name that the
+ * policy the launch selected does not have refuses the run. When the
+ * policy cannot be read, every selected configured binding is checked.
+ * When no binding may
  * ask, it then checks each connection those bindings use, once per
  * connection: `security` reads the login and one service-account `op whoami`
  * checks it with 1Password. A login a run cannot read, that 1Password refuses
@@ -916,14 +920,27 @@ const RUN_REFUSED_EXIT = 65;
  * value from an earlier sync. It never runs the 1Password app and writes
  * nothing; a login read stays in this frame and never reaches output.
  */
-export function unattendedCredentialCheckIntent(): void {
+export function unattendedCredentialCheckIntent(input: Readonly<{ policySelected: boolean }>): void {
   const config = loadTokenConfig();
   let names: string[];
+  let policyRead = false;
   try {
     names = Object.keys(loadPolicy().tokens);
+    policyRead = true;
   } catch {
     names = Object.keys(config);
   }
+  const unknown = policyRead && input.policySelected ? heldNamedCredentials().filter((name) => !names.includes(name)) : [];
+  if (unknown.length > 0) {
+    runfreeError([
+      `run refused (65): --credential ${unknown.join(",")}: the project's approved policy has no such credential`,
+      `  credentials: ${[...names].sort().join(", ") || "none"}`,
+    ].join("\n"));
+    runfreeError("the headless run did not start");
+    process.exitCode = RUN_REFUSED_EXIT;
+    return;
+  }
+  names = names.filter(credentialSelected);
   let registry: ReturnType<typeof loadSourceRegistry> | undefined;
   try {
     registry = loadSourceRegistry();
@@ -1111,6 +1128,7 @@ export async function credentialSyncIntent(input: CredentialSyncInput): Promise<
   if (!input.watch && input.delayFirstSync) die("--delay-first-sync only applies with --watch");
   if (!input.watch && input.initialSourceTruth) die("--initial-source-truth only applies with --watch");
   if (!input.watch && input.unattended) die("--unattended only applies with --watch");
+  if (!input.watch && input.onlyCredentials) die("--only-credentials only applies with --watch");
   if (input.watch && input.mode) die(`a ${input.mode} sync is one-shot`);
   if (input.mode === "prepared-source-truth") {
     await preparedSourceTruthSync(input.verbose, input.holdDeadlineMonotonicMs);
@@ -1146,6 +1164,7 @@ export async function credentialSyncIntent(input: CredentialSyncInput): Promise<
   if (input.watch) {
     // A run's watcher reads only sources that never ask, on every pass.
     const releaseRule = input.unattended ? forbidCredentialInteraction() : () => {};
+    const releaseSelection = input.onlyCredentials ? holdCredentialSelection(input.onlyCredentials) : () => {};
     try {
       await syncTokensWatch({
         cacheSourceSecrets: input.cacheSourceSecrets,
@@ -1155,6 +1174,7 @@ export async function credentialSyncIntent(input: CredentialSyncInput): Promise<
         verbose: input.verbose,
       });
     } finally {
+      releaseSelection();
       releaseRule();
     }
     return;

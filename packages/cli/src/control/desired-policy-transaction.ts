@@ -18,7 +18,6 @@ import {
   canonicalDesiredNetworkPolicy,
   type DesiredNetworkPolicyJson,
 } from "@runfree/runtime-contracts/desired-network-policy";
-import { CliError } from "../errors.ts";
 import { projectRunfreePath } from "../runfree-consumer-registry.ts";
 import type { RuntimeContext, RuntimeIO } from "../runtime/types.ts";
 import { safeReadProjectFile, safeReplaceProjectFile } from "../safe-fs.ts";
@@ -32,6 +31,7 @@ import {
 import { captureDesiredPolicyCandidate, type DesiredPolicyCandidate } from "./candidates.ts";
 import { formatDesiredPolicyFile } from "./project-json.ts";
 import { withQuiescedProject } from "./quiesce.ts";
+import { DesiredPolicyRefusal } from "./refusals.ts";
 import { checkoutFingerprint, networkControlSubject, type ControlSubject } from "./subjects.ts";
 
 /** Which of the two desired-policy layers a transaction edits. */
@@ -83,18 +83,27 @@ export function assertApprovedDesiredBase(
     ? readOrApproveAuthorityFreeNetworkBase(context.projectRoot, context.project, candidate, subjectType)
     : readApprovedNetworkPolicy(context.projectRoot, context.project, subjectType);
   if (!approved) {
-    throw new CliError([
+    throw new DesiredPolicyRefusal("approval-missing", [
       `${subject.missingBaseSubject} has no approved base`,
       `review it with: runfree policy review --${subject.layer}`,
       `approve it with: runfree policy approve --${subject.layer}`,
     ].join("\n"));
   }
   if (canonicalDesiredNetworkPolicy(approved) !== canonicalDesiredNetworkPolicy(desiredLayerPolicy(candidate, subject.layer))) {
-    throw new CliError([
+    throw new DesiredPolicyRefusal("policy-drift", [
       `${subject.driftSubject} changed outside a trusted Runfree transaction`,
       `review it with: runfree policy diff --${subject.layer}`,
       `approve it with: runfree policy approve --${subject.layer}`,
     ].join("\n"));
+  }
+}
+
+/** The capture inside a transaction; a file the agent broke is a refusal, not a crash. */
+function captureForTransaction(context: RuntimeContext): DesiredPolicyCandidate {
+  try {
+    return captureDesiredPolicyCandidate(context.projectRoot, context.project.paths.controlCandidatesDir);
+  } catch (error) {
+    throw new DesiredPolicyRefusal("policy-unreadable", error instanceof Error ? error.message : String(error), { cause: error });
   }
 }
 
@@ -167,7 +176,7 @@ export async function withDesiredPolicyTransaction<TPlan extends DesiredPolicyPl
     transaction.prepare?.();
     const run = () => {
       const capturedCheckout = checkoutFingerprint(context.projectRoot);
-      const before = captureDesiredPolicyCandidate(context.projectRoot, context.project.paths.controlCandidatesDir);
+      const before = captureForTransaction(context);
       assertApprovedDesiredBase(context, before, transaction.approvalSubject, { approveAuthorityFreeBase: true });
       const planned = transaction.plan(before);
       if (checkoutFingerprint(context.projectRoot) !== capturedCheckout) {
@@ -181,7 +190,7 @@ export async function withDesiredPolicyTransaction<TPlan extends DesiredPolicyPl
           rollback = transaction.beforeWrite(before, planned);
           // Host-state preparation can overlap an agent edit. Recheck the
           // captured base before replacing its file.
-          const afterPreparation = captureDesiredPolicyCandidate(context.projectRoot, context.project.paths.controlCandidatesDir);
+          const afterPreparation = captureForTransaction(context);
           assertApprovedDesiredBase(context, afterPreparation, transaction.approvalSubject);
           if (checkoutFingerprint(context.projectRoot) !== capturedCheckout) {
             throw new Error(`project checkout identity changed before the typed ${transaction.transactionNoun} write`);
@@ -208,10 +217,10 @@ export async function withDesiredPolicyTransaction<TPlan extends DesiredPolicyPl
             }
           };
         }
-        const candidate = captureDesiredPolicyCandidate(context.projectRoot, context.project.paths.controlCandidatesDir);
+        const candidate = captureForTransaction(context);
         if (desiredLayerSubject(candidate, layer).digest !== networkControlSubject(subjectType, planned.policy).digest
           || canonicalDesiredNetworkPolicy(desiredLayerPolicy(candidate, layer)) !== canonicalDesiredNetworkPolicy(planned.policy)) {
-          throw new Error(`${transaction.writeSubject} did not produce the exact planned candidate`);
+          throw new DesiredPolicyRefusal("policy-drift", `${transaction.writeSubject} did not produce the exact planned candidate`);
         }
         if (checkoutFingerprint(context.projectRoot) !== capturedCheckout) {
           throw new Error(

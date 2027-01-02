@@ -225,6 +225,8 @@ function buildSessionFile(
     controlPlaneGenerationDigest: input.eligibilityBindings.controlPlaneGenerationDigest,
     admissionContractEpoch: input.eligibilityBindings.admissionContractEpoch,
     launchMode: input.record.launchMode,
+    ...(input.record.credentials !== undefined ? { credentials: input.record.credentials } : {}),
+    ...(input.record.mcpServers !== undefined ? { mcpServers: input.record.mcpServers } : {}),
     name: input.display.name,
     command: input.display.command,
     ...(input.display.agentCommand !== undefined ? { agentCommand: input.display.agentCommand } : {}),

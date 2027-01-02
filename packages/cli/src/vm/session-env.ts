@@ -39,7 +39,7 @@ import path from "node:path";
 
 import { CliError } from "../errors.ts";
 import { BASE_AGENT_ENVIRONMENT } from "../runtime/agent-env.ts";
-import { SESSION_CONTAINER_USER } from "../runtime/session-container-contract.ts";
+import { DEFAULT_AGENT_USER } from "../agent-user.ts";
 import { exactEnvironment } from "../runtime/session-image-declarations.ts";
 import type { ExecRequest } from "./exec-client.ts";
 
@@ -73,7 +73,7 @@ export const GUEST_BUSYBOX = `${GUEST_RF_DIR}/busybox`;
 export const GUEST_AGENT_INIT = `${GUEST_RF_DIR}/agent-init.sh`;
 export const GUEST_PROXY_CA_DIR = "/etc/proxy-ca";
 
-const [SESSION_UID, SESSION_GID] = SESSION_CONTAINER_USER.split(":").map(Number) as [number, number];
+const [SESSION_UID, SESSION_GID] = DEFAULT_AGENT_USER.split(":").map(Number) as [number, number];
 
 /** BASE_AGENT_ENVIRONMENT names whose Docker value is the proxy URL `http://<proxy ip>:8080`. */
 export const PROXY_URL_ENV_NAMES: readonly string[] = Object.freeze(

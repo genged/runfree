@@ -194,6 +194,8 @@ type DenialOccurrence = {
   port?: number;
   mcpOAuthIssuer?: McpOAuthIssuerDiagnostic;
   count: number;
+  // The event this came from; its fields are untrusted until re-checked.
+  event: ProxyDenialEvent;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -247,15 +249,16 @@ function denialOccurrencesFromEvents(events: ProxyDenialEvent[]): DenialOccurren
         hostServiceReason: event.reason,
         ...(port !== undefined ? { port } : {}),
         count: suppressed ?? 1,
+        event,
       });
       continue;
     }
     if (event.reason === OAUTH_ENDPOINT_DENIAL_REASON) {
-      occurrences.push({ host, key: `${host}\0${OAUTH_ENDPOINT_DENIAL_REASON}`, oauthEndpoint: true, count: suppressed ?? 1 });
+      occurrences.push({ host, key: `${host}\0${OAUTH_ENDPOINT_DENIAL_REASON}`, oauthEndpoint: true, count: suppressed ?? 1, event });
       continue;
     }
     if (event.reason === REQUEST_BODY_DENIAL_REASON) {
-      occurrences.push({ host, key: `${host}\0${REQUEST_BODY_DENIAL_REASON}`, requestBody: true, count: suppressed ?? 1 });
+      occurrences.push({ host, key: `${host}\0${REQUEST_BODY_DENIAL_REASON}`, requestBody: true, count: suppressed ?? 1, event });
       continue;
     }
     occurrences.push({
@@ -265,6 +268,7 @@ function denialOccurrencesFromEvents(events: ProxyDenialEvent[]): DenialOccurren
       method,
       ...(mcpOAuthIssuer !== undefined ? { mcpOAuthIssuer } : {}),
       count: suppressed ?? 1,
+      event,
     });
   }
   return occurrences;
@@ -378,4 +382,85 @@ export function diagnoseBlockedHosts(logs: string, policy: PolicyJson, limit = 5
       count,
     };
   });
+}
+
+export type DenialReportEntry = {
+  host: string;
+  status: BlockedHostStatus;
+  // The proxy's own reason code.
+  reason: string;
+  method?: string;
+  port?: number;
+  count: number;
+  // How many of `count` the proxy folded into summary events.
+  suppressed: number;
+  lastSeen: string | null;
+};
+
+export type DenialReport = {
+  refusals: DenialReportEntry[];
+  protocolDenials: ProtocolDenialSummary[];
+  suppressed: number;
+  // Denied requests whose hostname is not a valid hostname; never rendered.
+  unreadableHosts: number;
+};
+
+const REASON_CODE = /^[a-z][a-z0-9-]{0,63}$/;
+const EVENT_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+function reportStatus(occurrence: DenialOccurrence, reason: string, policy: PolicyJson): BlockedHostStatus {
+  if (occurrence.hostServiceReason !== undefined) return "host-service";
+  if (occurrence.oauthEndpoint) return "oauth-endpoint";
+  if (occurrence.requestBody) return "request-body";
+  // The proxy's write refusals are about the request, not the host.
+  if (occurrence.reason !== undefined || reason.startsWith("write-")) return "request-shape";
+  return policy.hosts.includes(occurrence.host) ? "allowlisted" : "missing";
+}
+
+/**
+ * Every distinct refusal in the logs, for programs: no cap, no remedy text,
+ * most recent first. Keyed by (host, reason, method, port). Each value comes
+ * from a closed or re-validated form, because the agent chooses the requests.
+ */
+export function denialReport(logs: string, policy: PolicyJson): DenialReport {
+  const events = extractDenialEvents(logs);
+  const occurrences = denialOccurrencesFromEvents(events);
+  const protocolDenials = summarizeProtocolDenials(logs);
+  const entries = new Map<string, DenialReportEntry>();
+  let suppressed = 0;
+  for (const occurrence of occurrences) {
+    const { event, host } = occurrence;
+    const reason = typeof event.reason === "string" && REASON_CODE.test(event.reason) ? event.reason : "unknown";
+    const status = reportStatus(occurrence, reason, policy);
+    const method = status === "request-shape" && typeof event.method === "string" && isHttpMethod(event.method.toUpperCase())
+      ? event.method.toUpperCase()
+      : undefined;
+    const folded = event.suppressed === undefined ? 0 : occurrence.count;
+    suppressed += folded;
+    const seen = typeof event.ts === "string" && EVENT_TIMESTAMP.test(event.ts) ? event.ts : null;
+    const key = [host, reason, method ?? "", occurrence.port ?? ""].join("\0");
+    const previous = entries.get(key);
+    // Re-inserted so the map's order is last-seen order.
+    entries.delete(key);
+    entries.set(key, {
+      host,
+      status,
+      reason,
+      ...(method !== undefined ? { method } : {}),
+      ...(occurrence.port !== undefined ? { port: occurrence.port } : {}),
+      count: (previous?.count ?? 0) + occurrence.count,
+      suppressed: (previous?.suppressed ?? 0) + folded,
+      lastSeen: seen ?? previous?.lastSeen ?? null,
+    });
+  }
+  const protocolReasons = new Set(protocolDenials.map((summary) => summary.reason));
+  const attributed = new Set(occurrences.map((occurrence) => occurrence.event));
+  const unreadable = events.filter((event) =>
+    !attributed.has(event) && !(typeof event.reason === "string" && protocolReasons.has(event.reason)));
+  return {
+    refusals: Array.from(entries.values()).reverse(),
+    protocolDenials,
+    suppressed,
+    unreadableHosts: unreadable.length,
+  };
 }

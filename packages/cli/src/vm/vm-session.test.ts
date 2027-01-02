@@ -15,7 +15,7 @@ import type { RuntimeContext, RuntimeIO } from "../runtime/types.ts";
 import type { ProjectdConnection } from "./projectd/client.ts";
 import type { VmSessionResult, VmSessionRunInput } from "./session-run.ts";
 import type { VmDaemon } from "./vm-backend.ts";
-import { launchVmSession, type VmPreparedSession, type VmSessionLaunchDeps, vmSessionId } from "./vm-session.ts";
+import { launchVmSession, type VmPreparedSession, type VmSessionLaunchDeps, type VmSessionLaunchInput, vmSessionId } from "./vm-session.ts";
 
 const DIGEST = `sha256:${"b".repeat(64)}`;
 const context = {
@@ -107,7 +107,7 @@ function deps(w: World): VmSessionLaunchDeps {
   };
 }
 
-function launch(w: World, over: Partial<VmSessionLaunchDeps> = {}) {
+function launch(w: World, over: Partial<VmSessionLaunchDeps> = {}, input: Partial<VmSessionLaunchInput> = {}) {
   return launchVmSession({
     prepared,
     io: {} as RuntimeIO,
@@ -116,6 +116,7 @@ function launch(w: World, over: Partial<VmSessionLaunchDeps> = {}) {
     stdio: { kind: "pipes", stdout: { write: () => true }, stderr: { write: () => true } },
     signals: { on: () => undefined, off: () => undefined },
     report: () => undefined,
+    ...input,
   }, { ...deps(w), ...over });
 }
 
@@ -147,6 +148,20 @@ describe("launchVmSession", () => {
       vm: { disk: prepared.disk, shares: [] },
     });
     expect(w.runs[0]?.callback).toBeUndefined();
+  });
+
+  test("an MCP login: the login helper, marked headless, with no stdin and this session's callback", async () => {
+    seams.callbackRequired = true;
+    const w = world();
+    await launch(w, {}, { target: { kind: "mcp-login", agent: "codex", server: "docs" }, launchMode: "headless", credentials: "all", mcpServers: "all" });
+    const run = w.runs[0];
+    expect(run?.body).toMatchObject({ agent: "codex", launchMode: "headless", credentials: "all", mcpServers: "all" });
+    expect(run?.entry).toMatchObject({ tty: false, interactive: false });
+    expect(run?.entry.request.argv.slice(-4)).toEqual([
+      "/usr/local/libexec/runfree/session-entry", "/usr/local/libexec/runfree/mcp-login", "codex", "docs",
+    ]);
+    expect(run?.io).toMatchObject({ kind: "pipes", stdin: null });
+    expect(run?.callback?.candidates.length).toBeGreaterThan(0);
   });
 
   test("an admission racing destroy: the proxy boot changed between the locks, so nothing is admitted", async () => {

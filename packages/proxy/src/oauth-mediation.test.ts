@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { validateOAuthMediationPolicy } from "@runfree/runtime-contracts/oauth-mediation-policy";
 import { OAuthMediator } from "./oauth-mediation.ts";
@@ -177,6 +177,117 @@ describe("OAuth mediator service providers", () => {
     expect(response?.body).toContain("blocked by OAuth proxy policy");
     expect(response?.body).toContain("service OAuth token response contained refresh_token");
     expect(fs.existsSync(path.join(tmp, "state", "handles.json"))).toBe(false);
+  });
+
+  test("refuses every handle of a provider seeded from an unselected credential, without reading it", async () => {
+    const policyPath = path.join(tmp, "oauth-policy.json");
+    const tokenDir = path.join(tmp, "secrets");
+    fs.mkdirSync(tokenDir, { recursive: true });
+    fs.writeFileSync(path.join(tokenDir, "ads-refresh"), "real-refresh-token\n");
+    fs.writeFileSync(path.join(tokenDir, "ads-secret"), "real-client-secret\n");
+    writeJson(policyPath, {
+      providers: {
+        "service:google-ads": {
+          kind: "service",
+          resourceHost: "googleads.googleapis.com",
+          tokenEndpoints: ["https://oauth2.googleapis.com/token"],
+          seeds: [
+            { field: "refresh_token", handle: SEEDED_REFRESH_HANDLE, secretRef: "ads-refresh" },
+            { field: "client_secret", handle: SEEDED_SECRET_HANDLE, secretRef: "ads-secret" },
+          ],
+        },
+      },
+    });
+    const mediator = new OAuthMediator({ log: () => {}, policyPath, projectId: "project-under-test", stateDir: path.join(tmp, "state"), tokenDir });
+    const exchange = (credentialSelected?: (name: string) => boolean) => mediator.beforeRequest({
+      body: { getText: async () => `grant_type=refresh_token&refresh_token=${SEEDED_REFRESH_HANDLE}&client_secret=${SEEDED_SECRET_HANDLE}` },
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      id: "exchange",
+      method: "POST",
+      url: "https://oauth2.googleapis.com/token",
+    }, credentialSelected ? { credentialSelected } : {});
+
+    // Another session of the project mints an access token first.
+    expect((await exchange())?.body).toContain("real-refresh-token");
+    const minted = await mediator.beforeResponse({
+      body: responseBody({ access_token: "real-access-token", expires_in: 3600, token_type: "Bearer" }),
+      statusCode: 200,
+    }, { id: "exchange", method: "POST", url: "https://oauth2.googleapis.com/token" });
+    const { access_token: accessHandle } = JSON.parse(minted?.body ?? "{}") as { access_token: string };
+    const resource = (credentialSelected: (name: string) => boolean) => mediator.beforeRequest({
+      headers: { authorization: `Bearer ${accessHandle}` },
+      method: "GET",
+      url: "https://googleads.googleapis.com/v19/customers:list",
+    }, { credentialSelected });
+
+    const reads = vi.spyOn(fs, "readFileSync");
+    try {
+      // One of the two is not enough, and a handle another session minted is refused too.
+      for (const refused of [
+        await exchange(() => false),
+        await exchange((name) => name === "ads-secret"),
+        await resource(() => false),
+      ]) {
+        expect(refused?.response?.statusCode).toBe(403);
+        expect(refused?.response?.body).toContain("--credential ads-refresh");
+        expect(refused?.body).toBeUndefined();
+        expect(refused?.headers).toBeUndefined();
+      }
+      expect(reads.mock.calls.filter(([file]) => String(file).startsWith(tokenDir))).toEqual([]);
+    } finally {
+      reads.mockRestore();
+    }
+
+    expect((await exchange(() => true))?.body).toContain("refresh_token=real-refresh-token");
+    expect((await resource(() => true))?.headers?.authorization).toBe("Bearer real-access-token");
+  });
+
+  test("a stored MCP login of a server the session did not select is refused, for its resource and its refresh", async () => {
+    const policyPath = path.join(tmp, "oauth-policy.json");
+    writeJson(policyPath, {
+      providers: {
+        "mcp:claude-docs": {
+          kind: "mcp",
+          resourceHost: "docs.example.com",
+          resourcePathPrefix: "/mcp",
+          tokenEndpoints: ["https://auth.example.com/token"],
+        },
+      },
+    });
+    const mediator = new OAuthMediator({ log: () => {}, policyPath, projectId: "project-under-test", stateDir: path.join(tmp, "state") });
+    const tokenRequest = { id: "login", method: "POST", url: "https://auth.example.com/token" };
+    await mediator.beforeRequest({
+      ...tokenRequest,
+      body: { getText: async () => "grant_type=authorization_code&code=abc" },
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+    });
+    const login = await mediator.beforeResponse({
+      body: responseBody({ access_token: "real-access", refresh_token: "real-refresh", expires_in: 3600, token_type: "Bearer" }),
+      statusCode: 200,
+    }, tokenRequest);
+    const handles = JSON.parse(login?.body ?? "{}") as { access_token: string; refresh_token: string };
+    const asked: string[] = [];
+    const use = async (selected: boolean) => {
+      const options = { mcpEndpointSelected: (host: string, endpoint: string) => { asked.push(`${host}${endpoint}`); return selected; } };
+      return [
+        await mediator.beforeRequest({ headers: { authorization: `Bearer ${handles.access_token}` }, method: "POST", url: "https://docs.example.com/mcp" }, options),
+        await mediator.beforeRequest({
+          body: { getText: async () => `grant_type=refresh_token&refresh_token=${handles.refresh_token}` },
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          id: "refresh", method: "POST", url: "https://auth.example.com/token",
+        }, options),
+      ];
+    };
+
+    for (const refused of await use(false)) {
+      expect(refused?.response?.statusCode).toBe(403);
+      expect(refused?.response?.body).toContain("--mcp");
+      expect(JSON.stringify(refused)).not.toContain("real-");
+    }
+    expect(new Set(asked)).toEqual(new Set(["docs.example.com/mcp"]));
+    const [resource, refresh] = await use(true);
+    expect(resource?.headers?.authorization).toBe("Bearer real-access");
+    expect(refresh?.body).toContain("real-refresh");
   });
 
   test("denies an unavailable seeded secret before forwarding a placeholder value", async () => {

@@ -5,12 +5,18 @@ import {
   isWriteAction,
   normalizeHostname,
   normalizePathPrefix,
+  pathMatchesPrefix,
   type WriteAction,
 } from "./network-policy.js";
 import { isRecord, sha256Digest } from "./primitives.js";
 
 const INLINE_POLICY_LABEL = "<inline MCP operation policy>";
 const MCP_SERVER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/;
+
+export function isMcpServerId(value: string): boolean {
+  return MCP_SERVER_ID_RE.test(value);
+}
+
 const MCP_NAME_MAX = 128;
 const MCP_TOOL_NAME_MAX = 128;
 
@@ -174,6 +180,23 @@ function normalizeTools(label: string, value: unknown, issues: string[]): Record
 
 export function mcpEndpointKey(host: string, path: string): string {
   return `${host}\0${path}`;
+}
+
+/**
+ * The servers whose endpoint covers a URL path: the exact path, or a path
+ * below it. The longest endpoint wins, so a server nested below another one
+ * is its own. A root endpoint covers only `/`, so a server at the root of a
+ * host never claims the rest of that host.
+ */
+export function mcpServersAtPath(
+  policy: Pick<LoadedMcpOperationPolicy, "servers">,
+  host: string,
+  path: string,
+): LoadedMcpOperationServer[] {
+  const covering = policy.servers.filter((server) => server.host === host
+    && (server.path === "/" ? path === "/" : pathMatchesPrefix(path, server.path)));
+  const longest = Math.max(0, ...covering.map((server) => server.path.length));
+  return covering.filter((server) => server.path.length === longest);
 }
 
 export function mcpMostRestrictiveWriteAction(actions: readonly WriteAction[]): WriteAction {

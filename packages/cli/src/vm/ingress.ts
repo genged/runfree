@@ -51,7 +51,7 @@ export const INGRESS_BIND_HOST = "127.0.0.1";
 export const INGRESS_OPEN_TIMEOUT_MS = 10_000;
 /** After the guest ends cleanly, how long the host client may go without write progress before it is destroyed. */
 export const INGRESS_DRAIN_IDLE_MS = 5_000;
-/** The agent user, as today's `AGENT_UID_GID`. */
+/** The guest's agent user (`DEFAULT_AGENT_USER`). */
 export const INGRESS_AGENT_UID = 1000;
 export const INGRESS_AGENT_GID = 1000;
 /**

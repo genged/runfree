@@ -746,6 +746,14 @@ host 127.0.0.1:P -> forwarder (bound to session S) -> S's address:P
 
 Sessions without an OAuth-capable server get no callback path.
 
+An `mcp auth` session runs only the agent's own login command, with no terminal
+and no open stdin. The host reads the sign-in URL from its output and prints
+it; the rest of the output is untrusted text, shown escaped and shortened only
+when the login fails. The host never opens the URL. The session is marked
+headless (see [Headless Runs](#headless-runs)), because nobody in it can answer
+a held write. The login is stored in the project's agent state, so later
+sessions find it.
+
 Before it admits a session beside a forwarder, the host checks again, under
 the lifecycle lock, that the forwarder has the expected shape, image, and
 networks. The network baseline keeps the forwarder's address out of use; it
@@ -766,6 +774,14 @@ in [Headless runs](cli.md#headless-runs).
   life: nothing prompts, a confirmation answers no, the approvals heartbeat
   never starts, and the host's own TTYs are ignored even in a tmux pane. A
   step that needs an answer refuses before the launch.
+- **Uses only named credentials.** The command names the credentials the run
+  may use; the default is none. The host skips the others, and the session
+  file carries the selection, so the proxy never adds another one for that
+  session even when it holds it for an interactive session
+  ([`CRED-9`](security-rules.md#credentials)).
+- **Uses only named MCP servers.** The default is none. The agent starts with
+  only the named servers, and the proxy refuses the other remote ones for that
+  session ([`MCP-12`](security-rules.md#mcp)).
 - **Never asks for a credential.** The run holds a never-ask rule for its
   whole life, and its credential watcher is started with the same rule. The
   run refuses any credential binding that may ask a person before it
@@ -1339,6 +1355,20 @@ The agent image creates the directories under the agent's home that lead to
 these mounts and to the per-project agent state, owned by the agent user. A
 tool can still write next to a mount, for example when pnpm installs a pinned
 pnpm version, instead of hitting a directory that Docker created as root.
+
+```text
+ host user                     agent user        agent image
+ macOS, or Linux uid 1000      1000:1000         the default one
+ Linux, any other uid          your uid:gid      a small layer on the default one
+ Linux root                    refused before any Docker call
+```
+
+Docker Engine on Linux does not translate ids. The project is the same files
+on the same disk, so the agent needs your uid to use them. The layer only moves
+the `agent` user to your ids. It is built without network access, on top of
+the finished default image and below the project's own Dockerfile. The ids are
+part of the image identity, so two users on one Docker daemon never replace
+each other's image.
 
 ## Project Image Customization
 

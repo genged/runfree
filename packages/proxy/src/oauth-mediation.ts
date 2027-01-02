@@ -11,7 +11,7 @@ import {
   type OAuthSeed,
   type OAuthTokenEndpoint,
 } from "@runfree/runtime-contracts/oauth-mediation-policy";
-import { normalizeHostname, normalizePathPrefix, pathMatchesPrefix, readTokenFile } from "./policy.js";
+import { normalizeHostname, normalizePathPrefix, pathMatchesPrefix, readTokenFile, unselectedCredentialMessage } from "./policy.js";
 import { isRecord } from "@runfree/runtime-contracts/primitives";
 import { classifyGrantShape, responseCarriesOAuthSecret, type GrantShapeFinding, type GrantShapeScope } from "./oauth-grant-shape.js";
 import { plainRequestPath, type ProtocolReadKind } from "./oauth-protocol-read.js";
@@ -163,7 +163,17 @@ export type OAuthBeforeRequestOptions = {
   // The protocol-read match the write classification relied on; re-checked
   // before any handle is swapped.
   protocolRead?: ProtocolReadMatch;
+  // Whether this request's session may use a credential. Every handle of a
+  // provider that is seeded from credentials (also an access token minted with
+  // them) is refused unless all of them are selected. Absent means every one.
+  credentialSelected?: (tokenName: string) => boolean;
+  // Whether this request's session may use the MCP server at an endpoint.
+  // Every stored login handle of an MCP provider whose server is not selected
+  // is refused. Absent means every server.
+  mcpEndpointSelected?: (host: string, path: string) => boolean;
 };
+
+type HandleSelection = Pick<OAuthBeforeRequestOptions, "credentialSelected" | "mcpEndpointSelected">;
 
 // Why the proxy refused an OAuth-shaped request that no provider mediates.
 // `target` says which rule applied: a host only MCP records allow, a host a
@@ -813,6 +823,26 @@ function seedTokenForHandle(
   return undefined;
 }
 
+/** A handle whose provider is seeded from a credential this session did not select. */
+class UnselectedCredentialHandleError extends Error {
+  constructor(names: readonly string[]) {
+    super(unselectedCredentialMessage(names));
+    this.name = "UnselectedCredentialHandleError";
+  }
+}
+
+/** A stored login handle of an MCP server this session did not select. */
+class UnselectedMcpServerHandleError extends Error {
+  constructor() {
+    super("this unattended run was started without the MCP server this login belongs to; start the run with --mcp and the server's name");
+    this.name = "UnselectedMcpServerHandleError";
+  }
+}
+
+function isUnselectedHandleError(error: unknown): error is Error {
+  return error instanceof UnselectedCredentialHandleError || error instanceof UnselectedMcpServerHandleError;
+}
+
 function tokenValue(token: StoredToken): string | undefined {
   return token.token;
 }
@@ -1123,13 +1153,24 @@ export class OAuthMediator {
     }
     const handle = bearerHandle(req.headers);
     if (handle) {
-      return this.authorizeBearerHandleRequest(req, url, state, handle, policy);
+      try {
+        return this.authorizeBearerHandleRequest(req, url, state, handle, policy, options);
+      } catch (error) {
+        if (isUnselectedHandleError(error)) return forbidden(error.message);
+        throw error;
+      }
     }
     if (policy.servers.length === 0) return undefined;
     if (!this.rememberSensitiveRequest(req, policy, state, url)) {
       return forbidden("too many OAuth exchanges in flight; retry it");
     }
-    const result = await this.replaceRefreshHandleRequest(req, url, policy, state);
+    let result: OAuthRequestResult | undefined;
+    try {
+      result = await this.replaceRefreshHandleRequest(req, url, policy, state, options);
+    } catch (error) {
+      if (!isUnselectedHandleError(error)) throw error;
+      result = forbidden(error.message);
+    }
     // A refused request never reaches the upstream: drop its entry, so
     // refused requests cannot fill the map and push out a real exchange.
     if (result?.response && typeof req.id === "string") this.pendingSensitiveRequests.delete(req.id);
@@ -1522,8 +1563,9 @@ export class OAuthMediator {
     state: StoredMcpOAuthState,
     handle: string,
     policy: LoadedMcpOAuthPolicy,
+    selection: HandleSelection,
   ): OAuthRequestResult | undefined {
-    const token = this.readHandle(state, handle, policy);
+    const token = this.readHandle(state, handle, policy, selection);
     if (!token) return forbidden("unknown OAuth token handle");
     if (token.type === "access") return this.authorizeResourceRequest(req, url, state, token, policy);
     if (token.type === "secret" && token.field === "registration_access_token") {
@@ -1580,6 +1622,7 @@ export class OAuthMediator {
     url: URL,
     policy: LoadedMcpOAuthPolicy,
     state: StoredMcpOAuthState,
+    selection: HandleSelection,
   ): Promise<OAuthRequestResult | undefined> {
     const server = matchingTokenServer(policy, state, url);
     if (!server) return undefined;
@@ -1589,7 +1632,7 @@ export class OAuthMediator {
     // A confidential client (client_secret_basic) carries the secret in the
     // Authorization header rather than the body; swap it independently so the
     // synthetic handle never leaks even when the body has nothing to rewrite.
-    const readHandle = (handle: string) => this.readHandle(state, handle, policy);
+    const readHandle = (handle: string) => this.readHandle(state, handle, policy, selection);
     const basicReplacement = replaceSecretHandleInBasicAuth(req.headers, readHandle, state, server, projectId, tokenEndpoint);
     if (basicReplacement.error) return forbidden(basicReplacement.error);
     const headers: Record<string, HeaderValue> = basicReplacement.headers ?? req.headers ?? {};
@@ -1601,7 +1644,7 @@ export class OAuthMediator {
     let body = text;
     let bodyChanged = false;
     if (refreshHandle) {
-      const token = this.readTypedHandle(state, refreshHandle, "refresh", policy);
+      const token = this.readTypedHandle(state, refreshHandle, "refresh", policy, selection);
       if (!token) return forbidden("unknown OAuth refresh handle");
       if (!tokenValue(token)) return forbidden("OAuth seed secret unavailable");
       if (token.projectId !== projectId || token.serverName !== server.name) {
@@ -1915,15 +1958,34 @@ export class OAuthMediator {
     return readState(this.stateFile());
   }
 
-  private readHandle(state: StoredMcpOAuthState, handle: string, policy: LoadedMcpOAuthPolicy): StoredToken | undefined {
+  private readHandle(
+    state: StoredMcpOAuthState,
+    handle: string,
+    policy: LoadedMcpOAuthPolicy,
+    selection: HandleSelection,
+  ): StoredToken | undefined {
     if (!isRunfreeHandle(handle)) return undefined;
-    const token = state.handles?.[handle];
-    if (token && token.handle === handle) return token;
+    const stored = state.handles?.[handle];
+    const token = stored && stored.handle === handle ? stored : undefined;
+    // Decided before a seed's token file is read.
+    const server = policy.servers.find((candidate) => token
+      ? candidate.name === token.serverName
+      : candidate.seeds.some((seed) => seed.handle === handle));
+    const { credentialSelected, mcpEndpointSelected } = selection;
+    if (server?.kind === "mcp" && mcpEndpointSelected
+      && !mcpEndpointSelected(server.resourceHost, server.resourcePathPrefix)) {
+      throw new UnselectedMcpServerHandleError();
+    }
+    if (server && credentialSelected) {
+      const unselected = server.seeds.map((seed) => seed.secretRef).filter((name) => !credentialSelected(name));
+      if (unselected.length > 0) throw new UnselectedCredentialHandleError([...new Set(unselected)].sort());
+    }
+    if (token) return token;
     return seedTokenForHandle(policy, this.projectId(), this.options.tokenDir, handle);
   }
 
-  private readTypedHandle(state: StoredMcpOAuthState, handle: string, type: "access" | "refresh", policy: LoadedMcpOAuthPolicy): StoredToken | undefined {
-    const token = this.readHandle(state, handle, policy);
+  private readTypedHandle(state: StoredMcpOAuthState, handle: string, type: "access" | "refresh", policy: LoadedMcpOAuthPolicy, selection: HandleSelection): StoredToken | undefined {
+    const token = this.readHandle(state, handle, policy, selection);
     return token?.type === type ? token : undefined;
   }
 

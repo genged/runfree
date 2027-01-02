@@ -40,6 +40,7 @@ import {
   writeUserServiceDefinition,
   type LoadedUserServiceDefinition,
 } from "../user-services.ts";
+import { JsonCommandError } from "../json-output.ts";
 import {
   warn,
 } from "../warnings.ts";
@@ -574,15 +575,16 @@ export function serviceParameterRefusal(
 
 // Bind and prune under both project locks, before approving the declaration.
 // Keep names still selected by either approved layer or another service.
-export function serviceHostState(idInput: string, bind: () => void) {
-  const id = idInput.toLowerCase();
+// Without an id, every selected service's names are candidates for pruning.
+export function serviceHostState(idInput: string | undefined, bind: () => void) {
+  const id = idInput?.toLowerCase();
   let removedEnvNames: string[] = [];
   return {
     get removedEnvNames(): readonly string[] { return removedEnvNames; },
     withWriteLock: <T>(action: () => T): T => withTokenStoreLock(action, { wait: false }),
     beforeWrite: (before: Pick<DesiredPolicyCandidate, "project" | "local">, next: Pick<DesiredPolicyCandidate, "project" | "local">) => {
-      const previous = compileDesiredPolicies(before).selectedServices[id];
-      const previousNames = previous ? recordedAgentEnvNamesForServiceEntry(previous) : [];
+      const previousNames = Object.entries(compileDesiredPolicies(before).selectedServices)
+        .flatMap(([selectedId, entry]) => id === undefined || selectedId === id ? recordedAgentEnvNamesForServiceEntry(entry) : []);
       const previousValues = readAgentEnv();
       const previousSources = loadTokenConfig();
       const previousHandles = readOAuthSeedHandleStore();
@@ -728,6 +730,60 @@ export function planDesiredServiceEnable(input: ServiceEnableInput): DesiredServ
     ...(itemRef ? { sourceItemRef: itemRef, sourceItemBindings } : {}),
     entry: desiredServiceEntry(svc, { skippedHosts, writeMode }, resolved.digest),
   };
+}
+
+/** One service a `policy apply` file lists, resolved against the current catalog. */
+export type AppliedServicePlan = {
+  entry: DesiredServiceEntry;
+  id: string;
+  parameterValues: Record<string, string>;
+};
+
+/**
+ * The entry for a service that `policy apply` lists. It never takes a
+ * credential source: a service keeps the source it has, and an OAuth service
+ * with none (`enabled` is false) is refused, as `service enable` refuses it.
+ */
+export function planAppliedService(
+  input: { id: string; skippedHosts: readonly string[]; writeMode?: ServiceWriteMode },
+  enabled: boolean,
+): AppliedServicePlan {
+  const resolved = resolveService(input.id);
+  if (!resolved) {
+    throw new JsonCommandError("unknown-service", `unknown service: ${input.id}; list every known service with: runfree service list --all`);
+  }
+  const svc = resolved.svc;
+  const field = `services.${svc.id}.skippedHosts`;
+  const hosts = new Set(serviceHostNames(svc));
+  const unskippable = unskippableServiceHosts(svc);
+  for (const host of input.skippedHosts) {
+    if (!hosts.has(host)) throw new JsonCommandError("invalid-input", `${field}: ${host} is not a host in service ${svc.id}`);
+    const reason = unskippable.get(host);
+    if (reason) throw new JsonCommandError("invalid-input", `${field}: ${host} cannot be skipped: ${reason}`);
+  }
+  if (!serviceHasOAuthCredential(svc)) {
+    const plan = planDesiredServiceEnable({
+      allowWrite: input.writeMode === "allow-write",
+      id: svc.id,
+      readOnly: input.writeMode === "read-only",
+      reloadProxy: true,
+      replaceSource: false,
+      skipBroad: false,
+      skipHosts: [...input.skippedHosts],
+      tokenSource: { kind: "none" },
+    });
+    return { entry: plan.entry, id: plan.id, parameterValues: plan.parameterValues };
+  }
+  if (!enabled) throw appliedServiceNeedsCredential(svc.id);
+  const selection = { skippedHosts: [...input.skippedHosts], writeMode: input.writeMode ?? svc.defaultWriteMode };
+  return { entry: desiredServiceEntry(svc, selection, resolved.digest), id: svc.id, parameterValues: planServiceParameterUpdate(svc) };
+}
+
+export function appliedServiceNeedsCredential(id: string): JsonCommandError {
+  return new JsonCommandError(
+    "credential-required",
+    `service ${id} needs a credential source that a policy file cannot give; enable it once with: ${remedy.serviceEnableFromItem(id)}`,
+  );
 }
 
 // Plan-time parameter resolution: every declared parameter must resolve here,

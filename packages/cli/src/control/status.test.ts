@@ -2,9 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { defaultConfig, projectInfo } from "../config.ts";
+import { policyStatusJson } from "../commands/policy.ts";
+import { writeLiveAttachedSessionContainerRecordFixture } from "../runtime/session-container.test-harness.ts";
+import { tryAcquireProjectLifecycleLockWithRetry } from "../runtime/sessions.ts";
 import type { RuntimeContext, RuntimeIO } from "../runtime/types.ts";
 import { approveNetworkCandidate, approveRuntimeIsolationControl } from "./approvals.ts";
 import { captureDesiredPolicyCandidate } from "./candidates.ts";
@@ -18,6 +21,25 @@ import {
   inspectPolicyHost,
 } from "./status.ts";
 
+// What the running proxy answers; nothing unless a test sets it.
+const receipts = vi.hoisted(() => ({ value: undefined as unknown }));
+vi.mock("../runtime/docker.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../runtime/docker.ts")>();
+  return {
+    ...actual,
+    readProxyControlReceipts: (...args: Parameters<typeof actual.readProxyControlReceipts>) =>
+      receipts.value ?? actual.readProxyControlReceipts(...args),
+  };
+});
+
+type LayerJson = { approvedDigest: string | null; desiredDigest: string | null; error?: string; selected: boolean; state: string };
+type StatusJson = {
+  layers: Record<"image" | "local" | "project" | "runtime", LayerJson>;
+  problems: Record<string, string>;
+  proxy: Record<string, unknown>;
+  selectedGeneration: string | null;
+};
+
 describe("control status", () => {
   let root: string;
   let stateHome: string;
@@ -28,6 +50,7 @@ describe("control status", () => {
   // generation change, and the generation no longer moves on a reboot.
   let liveProxyId: string;
   beforeEach(() => {
+    receipts.value = undefined;
     liveProxyId = `${"c".repeat(64)}`;
     root = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-control-status-"));
     stateHome = fs.mkdtempSync(path.join(os.tmpdir(), "runfree-control-status-state-"));
@@ -102,6 +125,76 @@ describe("control status", () => {
     expect(drifted.layers.project.drift).toBe("pending");
     expect(drifted.layers.project.approvedDigest).not.toBe(drifted.layers.project.desiredDigest);
     expect(drifted.active?.controlGeneration).toBe(generation.controlGeneration);
+  });
+
+  test("judges each layer beside a live session, with and without an agent edit, and writes nothing", async () => {
+    const candidate = captureDesiredPolicyCandidate(root, context.project.paths.controlCandidatesDir);
+    approveNetworkCandidate(root, context.project, candidate, "network-project", "interactive");
+    approveNetworkCandidate(root, context.project, candidate, "network-local", "interactive");
+    approveRuntimeIsolationControl(root, context.project, "interactive");
+    const generation = publishEffectivePolicyGeneration(root, context.project);
+    writeLiveAttachedSessionContainerRecordFixture({ stateDir: context.project.paths.stateDir, projectRoot: root, env: context.env });
+    const controlDir = context.project.paths.controlDir;
+    const snapshot = () => Object.fromEntries((fs.readdirSync(controlDir, { recursive: true }) as string[]).sort()
+      .filter((file) => fs.statSync(path.join(controlDir, file)).isFile())
+      .map((file) => [file, fs.readFileSync(path.join(controlDir, file), "utf8")]));
+    const before = snapshot();
+
+    const clean = policyStatusJson(await inspectControlStatus(context, io)) as StatusJson;
+    expect(clean.layers.project).toMatchObject({ state: "approved", selected: true });
+    expect(clean.layers.local.state).toBe("approved");
+    expect(clean.layers.runtime.state).toBe("approved");
+    expect(clean.selectedGeneration).toBe(generation.controlGeneration);
+    expect(clean.problems).toEqual({});
+    // A proxy runs, but it reported nothing: that is not "live".
+    expect(clean.proxy).toMatchObject({ running: true, live: false });
+
+    const policyPath = path.join(root, ".runfree", "network-policy.json");
+    fs.writeFileSync(policyPath, `{"version":2,"hosts":["agent.example.com"]}`);
+    const edited = policyStatusJson(await inspectControlStatus(context, io)) as StatusJson;
+    expect(edited.layers.project).toMatchObject({ state: "pending", approvedDigest: clean.layers.project.approvedDigest });
+    expect(edited.layers.project.desiredDigest).not.toBe(clean.layers.project.desiredDigest);
+    expect(edited.layers.local.state).toBe("approved");
+
+    // One broken file says nothing about the other layers.
+    fs.writeFileSync(policyPath, "{broken");
+    const broken = policyStatusJson(await inspectControlStatus(context, io)) as StatusJson;
+    expect(broken.layers.project).toMatchObject({ state: "invalid", error: expect.stringContaining("JSON") });
+    expect(broken.layers.local.state).toBe("approved");
+    expect(broken.selectedGeneration).toBe(generation.controlGeneration);
+
+    expect(snapshot()).toEqual(before);
+  });
+
+  test("a proxy is live only when it reports the selected generation itself", async () => {
+    const candidate = captureDesiredPolicyCandidate(root, context.project.paths.controlCandidatesDir);
+    approveNetworkCandidate(root, context.project, candidate, "network-project", "interactive");
+    approveNetworkCandidate(root, context.project, candidate, "network-local", "interactive");
+    approveRuntimeIsolationControl(root, context.project, "interactive");
+    const generation = publishEffectivePolicyGeneration(root, context.project);
+    const receipt = (controlGeneration: string) => ({
+      generation: generation.policyGeneration, controlGeneration, policyGeneration: generation.policyGeneration, rulesetVerified: true,
+    });
+    receipts.value = { requestProxy: receipt(generation.controlGeneration), firewall: receipt(generation.controlGeneration) };
+    expect((await inspectControlStatus(context, io)).proxy).toMatchObject({ live: true, running: true });
+    const older = `sha256:${"0".repeat(64)}`;
+    receipts.value = { requestProxy: receipt(generation.controlGeneration), firewall: receipt(older) };
+    expect((await inspectControlStatus(context, io)).proxy).toMatchObject({ live: false, firewallGeneration: older });
+    liveProxyId = "";
+    expect((await inspectControlStatus(context, io)).proxy).toEqual({ live: false, running: false });
+  });
+
+  test("while another command holds the lock the layers are unknown, not invalid", async () => {
+    const lock = await tryAcquireProjectLifecycleLockWithRetry(context);
+    expect(lock).toBeDefined();
+    try {
+      const status = await inspectControlStatus(context, io, { lockRetry: { attempts: 1 } });
+      expect(status.layers.project.drift).toBe("unknown");
+      expect((policyStatusJson(status) as StatusJson).problems.desired).toContain("in progress");
+    } finally {
+      lock?.release();
+    }
+    expect((await inspectControlStatus(context, io)).layers.project.drift).toBe("pending");
   });
 
   test("preserves effective status when desired input is invalid", async () => {

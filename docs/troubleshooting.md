@@ -136,6 +136,13 @@ Common cases:
   sessions, or pass `--force` once you know what it ends.
 - **Docker is not reachable.** Runfree needs Docker Desktop (macOS) or Docker
   Engine (Linux) running with Docker Compose. Check `docker version` first.
+- **`cannot start an agent for root`.** On Linux the agent runs with
+  your uid and gid, and it must not run as root. Run `runfree` as a normal user
+  that owns the project, without `sudo`. That user needs access to Docker. The
+  message can also name a user whose primary group is root (gid 0).
+- **Permission denied under `/workspace` on Linux.** The agent has your uid, so
+  it can use the files you own. Files that belong to root or to another user
+  stay closed to it. Change their owner on the host to your user.
 - **A warm launch asks for a retry.** `the session state changed during a warm
   launch; retry the command to validate the runtime fully` (or `a lifecycle
   record appeared during a warm launch; ...`) means another session changed
@@ -310,6 +317,32 @@ Run `runfree approvals --watch` to stay attached as the approver, and
 `runfree approvals --clear-deny` to bring back prompts you told Runfree to stop.
 The rest of the flow is in [Approve-On-Write](cli.md#approve-on-write).
 
+## A headless run's request fails with `credential not selected for this run`
+
+A run uses only the credentials that `--credential` names, and none without
+it. The 403 names the flag to add, for example:
+
+```bash
+runfree run claude --prompt-file task.md --credential github
+```
+
+## A headless run cannot use an MCP server
+
+A run uses only the MCP servers that `--mcp` names, and none without it. The
+agent does not list the others, and a request to one gets a 403 with
+`x-runfree-blocked: mcp-server-not-selected`. Name the server:
+
+```bash
+runfree run claude --prompt-file task.md --mcp linear
+```
+
+- `<agent> has no such MCP server in this project`: use a name from the list
+  it prints.
+- `the project's MCP servers or their credentials changed while the run
+  started`: start the run again. It then uses the new setup.
+- `the project's Codex config.toml could not be read`: fix or remove that
+  file, then start the run again.
+
 ## A headless run exits 65, 66, or 68
 
 `runfree run` never prompts, so a step that would ask refuses instead:
@@ -321,7 +354,10 @@ The rest of the flow is in [Approve-On-Write](cli.md#approve-on-write).
     reads 1Password only through a
     [connection source](cli.md#1password-connection-sources). Run the printed
     `runfree credential set-source ... --via <connection>` command. A command
-    source is refused the same way; use the printed `--from-env` fix.
+    source is refused the same way; use the printed `--from-env` fix. If the
+    prompt does not need that credential, leave it out of `--credential`.
+  - `--credential <name>: the project's approved policy has no such credential`:
+    use a name from the list it prints, or approve the policy that adds it.
   - A locked login Keychain: log in to the Mac, so that the login Keychain is
     unlocked, then run again.
   - A connection login that is missing or that 1Password refuses: run
@@ -398,6 +434,32 @@ the client sent a URL `client_id` other than the published Claude Code or
 Codex one. The issuer would fetch that URL, so the request counts as a write.
 The denial does not repeat the URL. Approve it with `runfree approve <id>` only
 if you expect that client. See [MCP](cli.md#mcp).
+
+## A Codex MCP login says `Address in use`
+
+```text
+mcpServer/oauth/login failed: failed to login to MCP server '<server>': Address in use (os error 98) (code -32603)
+```
+
+An earlier `/mcp login` in the same session is still waiting for your browser.
+Codex keeps the session's callback port for up to 5 minutes, and a second
+login does not replace the first.
+
+Exit Codex and run `runfree mcp auth codex <server>`. It prints the URL on one
+line. To log in from the Codex UI instead:
+
+1. Exit Codex and start a new `runfree codex` session, or wait 5 minutes.
+2. Type `/mcp login <server>` once.
+3. Codex prints `Failed to open browser for https://...`. This is expected:
+   the login is waiting. Copy the whole URL, across all its lines and without
+   the `: No valid browsers detected` ending, and open it in your host browser.
+
+If Codex prints no URL, it found a browser inside the container and sent the
+URL there. Runfree hides the `BROWSER` variable from Codex for this reason, and
+passes it on to the commands that Codex runs. It does not hide an
+`x-www-browser` or `xdg-open` command in your project image, or a `BROWSER`
+value that contains a single quote or a control character. In those cases, use
+`runfree mcp auth codex <server>`, which always prints the URL.
 
 ## An OAuth request was refused as not mediated
 

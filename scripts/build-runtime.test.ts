@@ -17,7 +17,7 @@ import {
   runtimeAssetMode,
   runtimeAssetsForRole,
 } from "./build-runtime.ts";
-import { SESSION_ENTRY_PATH } from "../packages/cli/src/runtime/session-launch.ts";
+import { MCP_LOGIN_PATH, SESSION_ENTRY_PATH } from "../packages/cli/src/runtime/session-launch.ts";
 import { runtimeInputBuildArgumentDescriptors } from "../packages/cli/src/runtime-inputs.ts";
 
 const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
@@ -72,10 +72,12 @@ describe("runtime bundle build", () => {
     expect(paths.some((entry) => entry.includes("node_modules"))).toBe(false);
     expect(paths).toContain("agent/compose.yaml");
     expect(paths).toContain("agent/Dockerfile");
+    expect(paths).toContain("agent-user/Dockerfile");
     expect(paths).toContain("agent/claude-runfree.sh");
     expect(paths).toContain("agent/codex-runfree.sh");
     expect(paths).toContain("agent/session-entry.sh");
     expect(paths).toContain("agent/session-ready-probe.cjs");
+    expect(paths).toContain("agent/skills/runfree/SKILL.md");
     expect(paths).toContain("agent/host-service-relay.cjs");
     expect(paths).not.toContain("agent/session-finalizer.Dockerfile");
     expect(paths).not.toContain("agent/session-supervisor.c");
@@ -249,6 +251,7 @@ describe("runtime bundle build", () => {
     // names as the container's `Path`, and the probe and the host-service
     // relay beside it where the entry resolves them.
     expect(agentDockerfile).toContain(`COPY session-entry.sh ${SESSION_ENTRY_PATH}`);
+    expect(agentDockerfile).toContain(`COPY mcp-login.sh ${MCP_LOGIN_PATH}`);
     expect(agentDockerfile).toContain(`COPY session-ready-probe.cjs ${path.posix.dirname(SESSION_ENTRY_PATH)}/session-ready-probe`);
     expect(agentDockerfile).toContain(`COPY host-service-relay.cjs ${path.posix.dirname(SESSION_ENTRY_PATH)}/host-service-relay`);
     expect(fs.existsSync(path.join(runtimeRoot, "agent", "session-entry.sh"))).toBe(true);

@@ -45,7 +45,7 @@ import {
   unlistedClientIdMetadataUrl,
   protocolReadGrantType,
 } from "./oauth-protocol-read.js";
-import { validateMcpOperationPolicy, type LoadedMcpOperationPolicy } from "@runfree/runtime-contracts/mcp-operation-policy";
+import { mcpServersAtPath, validateMcpOperationPolicy, type LoadedMcpOperationPolicy, type LoadedMcpOperationServer } from "@runfree/runtime-contracts/mcp-operation-policy";
 import {
   effectiveProxyRootFromEnv,
   loadEffectiveProxyControl,
@@ -74,7 +74,7 @@ import {
   runMockttpAdapterSelfTest,
   type RequestBodyRefusal,
 } from "./mockttp-adapter.js";
-import { classifyMcpRequestBody, MCP_BODY_CAP_BYTES, type McpClassification, type McpDisplayFields } from "./mcp-classify.js";
+import { classifyMcpRequestBody, decodeToFixedPoint, MCP_BODY_CAP_BYTES, type McpClassification, type McpDisplayFields } from "./mcp-classify.js";
 import {
   DEFAULT_WRITE_ACTION,
   ProxyAdmissionHostMismatchError,
@@ -82,6 +82,7 @@ import {
   assertAllowedWebSocketRequest,
   assertRequestMatchesAdmission,
   beforeAllowedRequest,
+  UNSELECTED_CREDENTIAL_PREFIX,
   configuredCredentialHeaderNames,
   evaluateRequestWriteAsk,
   gitHttpRequestKind,
@@ -111,6 +112,8 @@ import { SESSION_ADMISSION_PROVISIONING_REQUEST } from "@runfree/runtime-contrac
 import {
   isExactSessionSourceIpv4,
   sameProxySessionStableIdentity,
+  sessionMayUseCredential,
+  sessionMayUseMcpServers,
   type ApprovalRequestPrincipal,
 } from "@runfree/runtime-contracts/session-registry";
 import { GRAPHQL_BODY_CAP_BYTES, classifyGraphqlRequestBody } from "./graphql-classify.js";
@@ -392,6 +395,8 @@ function identityForPeer(address: string | undefined):
         controlPlaneGenerationDigest: result.file.controlPlaneGenerationDigest,
         admissionContractEpoch: result.file.admissionContractEpoch,
         launchMode: result.file.launchMode,
+        ...(result.file.credentials !== undefined ? { credentials: result.file.credentials } : {}),
+        ...(result.file.mcpServers !== undefined ? { mcpServers: result.file.mcpServers } : {}),
       },
     },
   };
@@ -407,6 +412,51 @@ function currentAdmissionPrincipal(admission: AdmissionRecord): ApprovalRequestP
   return sameProxySessionStableIdentity(current.file, binding)
     ? current.session
     : undefined;
+}
+
+/** Whether the admitted session may use a credential; an admission with no session may use none. */
+function credentialSelectedFor(admission: AdmissionRecord): (tokenName: string) => boolean {
+  const binding = admission.sessionBinding;
+  return (tokenName) => binding !== undefined && sessionMayUseCredential(binding, tokenName);
+}
+
+/**
+ * Whether the admitted session may use the MCP server at an endpoint. With no
+ * readable MCP policy the server cannot be identified, so a session that
+ * selects servers by name may use none.
+ */
+function mcpEndpointSelectedFor(admission: AdmissionRecord): (host: string, path: string) => boolean {
+  const binding = admission.sessionBinding;
+  return (host, path) => binding !== undefined && sessionMayUseMcpServers(
+    binding,
+    currentMcpOperationPolicy ? mcpServersAtPath(currentMcpOperationPolicy, host, path).map((server) => server.id) : [],
+  );
+}
+
+// The MCP servers a request URL reaches that its session did not select. The
+// path is also matched decoded and normalized, so another spelling of an
+// endpoint is the same endpoint.
+function unselectedMcpServers(admission: AdmissionRecord, req: ProxyRequest): readonly LoadedMcpOperationServer[] {
+  const policy = currentMcpOperationPolicy;
+  const binding = admission.sessionBinding;
+  if (!policy || binding === undefined) return [];
+  let url: URL;
+  try {
+    url = new URL(req.url);
+  } catch {
+    return [];
+  }
+  const spellings = new Set([url.pathname || "/"]);
+  try {
+    spellings.add(path.posix.normalize(decodeToFixedPoint(url.pathname || "/")));
+  } catch {
+    // Not decodable: only the literal path can match.
+  }
+  for (const spelling of spellings) {
+    const servers = mcpServersAtPath(policy, url.hostname.toLowerCase(), spelling);
+    if (servers.length > 0 && !sessionMayUseMcpServers(binding, servers.map((server) => server.id))) return servers;
+  }
+  return [];
 }
 
 function registerSessionSocket(identity: GuardIdentity, socket: net.Socket): void {
@@ -1216,7 +1266,12 @@ async function auditedRequestMutation(admission: AdmissionRecord, req: ProxyRequ
     ...req,
     headers: headers ?? req.headers,
   };
-  const oauthMutation = await oauthMediator.beforeRequest(nextReq, { allowlisted: false, responseMediated });
+  const oauthMutation = await oauthMediator.beforeRequest(nextReq, {
+    allowlisted: false,
+    responseMediated,
+    credentialSelected: credentialSelectedFor(admission),
+    mcpEndpointSelected: mcpEndpointSelectedFor(admission),
+  });
   return combineRequestMutations(headers ? { headers } : {}, oauthMutation);
 }
 
@@ -1241,6 +1296,20 @@ function auditedWebSocketHost(req: ProxyRequest): string | undefined {
 function blockedBody(host: string, reason: string, remedy?: string): string {
   const remedyLine = remedy !== undefined ? `${remedy}\n` : "";
   return `blocked by agent proxy policy\nreason: ${reason}\nhost: ${host}\n${remedyLine}`;
+}
+
+function unselectedMcpServerResponse(req: ProxyRequest, servers: readonly LoadedMcpOperationServer[]) {
+  const host = requestHost(req);
+  const names = [...new Set(servers.map((server) => server.name))].sort();
+  emitDenial({ reason: "mcp-server-not-selected", host, method: req.method ?? "<unknown>", path: req.url });
+  return {
+    response: {
+      statusCode: 403,
+      headers: { "content-type": "text/plain", "x-runfree-blocked": "mcp-server-not-selected" },
+      body: blockedBody(host, `this unattended run was started without the MCP server ${names.join(" or ")}`,
+        `start the run with --mcp ${names[0]}`),
+    },
+  };
 }
 
 // Defensive catch-all for a policy denial no earlier arm classified. The
@@ -1392,6 +1461,7 @@ function residualDenialReason(message: string): DenialReason | undefined {
   if (isNonHttpsUrlMessage(message)) return "non-https-url";
   if (isNonWssUrlMessage(message)) return "non-wss-url";
   if (isMissingTokenMessage(message)) return "missing-required-token";
+  if (message.startsWith(UNSELECTED_CREDENTIAL_PREFIX)) return "credential-not-selected";
   return undefined;
 }
 
@@ -1452,6 +1522,15 @@ function isAllowedWebSocket(admission: AdmissionRecord, req: ProxyRequest): bool
   if (principal === undefined) {
     emitDenial({
       reason: "unregistered-session-peer",
+      host: requestHost(req),
+      method: req.method ?? "GET",
+      path: req.url,
+    });
+    return false;
+  }
+  if (unselectedMcpServers(admission, req).length > 0) {
+    emitDenial({
+      reason: "mcp-server-not-selected",
       host: requestHost(req),
       method: req.method ?? "GET",
       path: req.url,
@@ -1797,6 +1876,10 @@ async function policedRequestMutation(
   let credential: CredentialMutationSummary | undefined;
   const principal = currentAdmissionPrincipal(admission);
   if (principal === undefined) return missingAdmissionResponse(req);
+  // An MCP server the run did not select is refused before every other step:
+  // no approval hold, no credential read, no upstream connection.
+  const unselectedServers = unselectedMcpServers(admission, req);
+  if (unselectedServers.length > 0) return unselectedMcpServerResponse(req, unselectedServers);
   // P1-a: an OAuth grant- or registration-shaped request that no provider
   // mediates, to a host or endpoint the OAuth policy guards, is refused
   // before write classification and the approval hold (no prompt, no pending
@@ -1816,6 +1899,7 @@ async function policedRequestMutation(
   const mutation = beforeAllowedRequest(admission, req, {
     allowedHosts: currentPolicy.allowedHosts,
     credentials: currentPolicy.credentials,
+    credentialSelected: credentialSelectedFor(admission),
     observeCredentialMutation: (summary) => {
       credential = summary;
     },
@@ -1850,6 +1934,8 @@ async function policedRequestMutation(
   }
   const oauthMutation = await oauthMediator.beforeRequest(nextReq, {
     responseMediated: options.responseMediated,
+    credentialSelected: credentialSelectedFor(admission),
+    mcpEndpointSelected: mcpEndpointSelectedFor(admission),
     ...(protocolRead ? { protocolRead: protocolRead.match } : {}),
   });
   logAllowedRequest(req, { credential });
@@ -1883,7 +1969,7 @@ function policyDenialResponse(req: ProxyRequest, error: Error) {
     return {
       response: {
         statusCode: 403,
-        headers: { "content-type": "text/plain" },
+        headers: { "content-type": "text/plain", "x-runfree-blocked": reason },
         body: blockedBody(host, error.message),
       },
     };

@@ -824,6 +824,11 @@ describe("dependency volume ownership without an agent container", () => {
     expect(fix).toContain("runfree_check 1 /mnt/runfree-dep-prep/1");
     expect(fix).toContain("mountpoint -q");
     expect(fix).toContain("stat -c '%u:%g'");
+    expect(fix).toContain("chown 1000:1000 --");
+    const mapped = dependencyPrepFixScript(1, "1500:1501");
+    expect(mapped).toContain('!= "1500:1501"');
+    expect(mapped).toContain("chown 1500:1501 --");
+    expect(mapped).not.toContain("1000");
     const probe = dependencyPrepProbeScript(2, ".runfree-write-test-123");
     // `set -C` (O_EXCL) is the cross-volume symlink guard: a pre-planted entry
     // at the predictable probe filename fails the probe instead of following.

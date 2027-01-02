@@ -74,9 +74,10 @@ export function headlessCallOptions(command: string, args: readonly string[], op
  * (`headlessCallOptions`). A synchronous call blocks the event loop, so with
  * a stalled daemon and no deadline neither the run timer nor a signal could
  * fire. Everything else is the base IO's. `captureAsync` is present exactly
- * when the base has one (`RuntimeIO.captureAsync`).
+ * when the base has one (`RuntimeIO.captureAsync`). `credentials` is the run's
+ * selection, which its watcher gets; none by default.
  */
-export function createHeadlessRuntimeIO(base: RuntimeIO): RuntimeIO {
+export function createHeadlessRuntimeIO(base: RuntimeIO, credentials: readonly string[] = []): RuntimeIO {
   const { captureAsync, startTokenAutoRefresh } = base;
   return {
     ...base,
@@ -87,10 +88,14 @@ export function createHeadlessRuntimeIO(base: RuntimeIO): RuntimeIO {
         captureAsync.call(base, command, args, headlessCallOptions(command, args, options))),
     } : {}),
     // Every watcher a run starts, whichever startup path starts it, holds the
-    // never-ask rule.
+    // never-ask rule and acts only on the run's selected credentials.
     ...(startTokenAutoRefresh ? {
       startTokenAutoRefresh: (...[context, receipts, options]: Parameters<NonNullable<RuntimeIO["startTokenAutoRefresh"]>>) => (
-        startTokenAutoRefresh.call(base, context, receipts, { ...options, unattended: true })),
+        startTokenAutoRefresh.call(base, context, receipts, {
+          ...options,
+          unattended: true,
+          onlyCredentials: credentials,
+        })),
     } : {}),
     confirm: () => false,
     choosePiProvider: () => undefined,

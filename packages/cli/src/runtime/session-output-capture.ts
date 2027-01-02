@@ -1,5 +1,5 @@
 // The output-capturing foreground spawner for a headless run (headless-run
-// spec §3.1 "drain", plan Task 9).
+// spec §3.1 "drain", plan Task 9) and an MCP login.
 //
 // It plugs into the admission driver as `foregroundSpawner`, so the start
 // (`docker start --attach`) and every re-attach (`docker attach --no-stdin`)

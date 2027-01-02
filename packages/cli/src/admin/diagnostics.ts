@@ -3,6 +3,7 @@
 
 import {
   countBlockedHostDiagnoses,
+  denialReport,
   diagnoseBlockedHosts,
   sanitizeForTerminal,
   summarizeProtocolDenials,
@@ -12,6 +13,7 @@ import {
   serviceSuggestionLines,
 } from "../../../../scripts/services.ts";
 import { projectInfo, resolveAgentCommand } from "../config.ts";
+import { JsonCommandError, printJsonResult } from "../json-output.ts";
 import { remedy } from "../remedies.ts";
 import { RUNFREE_RUNTIME_TARGETS } from "../runtime/mount-target-policy.ts";
 import { combinedServiceRegistry } from "../user-services.ts";
@@ -38,6 +40,27 @@ function claudeInboxGrantWarning(): string | undefined {
   const hasGrant = new RegExp(`(?:^|\\s)--add-dir(?:=|\\s+)["']?${escapedPath}(?:["']?(?:\\s|$))`).test(command);
   if (hasGrant) return undefined;
   return `doctor: agents.claude.command does not grant the Runfree inbox; add --add-dir ${RUNFREE_RUNTIME_TARGETS.inbox}`;
+}
+
+/**
+ * `runfree doctor --json`. Reads the same logs as the text form and reports
+ * every distinct refusal in them. Read-only.
+ */
+export function doctorJsonIntent(input: Pick<DoctorInput, "tail">): void {
+  const tail = parseTailOption(input.tail);
+  const policy = loadPolicy();
+  const logs = runtimeBackend().logs({ kind: "tail", tail });
+  if (!logs.ok) throw new JsonCommandError("logs-unavailable", logs.message);
+  const lines = logs.logs.split("\n").filter((line) => line !== "").length;
+  const report = denialReport(logs.logs, policy.raw);
+  printJsonResult({
+    // At the line limit there may be older lines that were not read.
+    log: { tail, lines, truncated: lines >= tail },
+    suppressed: report.suppressed,
+    unreadableHosts: report.unreadableHosts,
+    refusals: report.refusals,
+    protocolDenials: report.protocolDenials,
+  });
 }
 
 // Read-only diagnostic. Takes typed intent and re-validates `--tail` via

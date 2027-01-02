@@ -332,16 +332,17 @@ function buildFixture() {
           configuredCommand: string;
           resume: { conversationId?: string };
           launchConversationId: string;
-          headless: { promptContainerPath: string };
+          headless: { promptContainerPath: string; mcpArgs: readonly string[] };
         }>
-      | Readonly<{ kind: "shell" }> = {},
+      | Readonly<{ kind: "shell" }>
+      | Readonly<{ kind: "mcp-login"; agentId: string; server: string }> = {},
   ) =>
     createSessionAdmissionDriverPreflight({
       runtime: plan,
       lifecycleLock: lock,
       docker,
       launch: "kind" in launchOverrides
-        ? { kind: "shell" }
+        ? launchOverrides
         : {
             kind: "builtin",
             agentId: launchOverrides.agentId ?? "codex",
@@ -491,7 +492,7 @@ describe("session admission driver preflight", () => {
       agentId: "claude",
       configuredCommand: builtinAgent("claude")?.defaultCommand ?? "",
       launchConversationId: ID,
-      headless: { promptContainerPath: PROMPT },
+      headless: { promptContainerPath: PROMPT, mcpArgs: [] },
     });
 
     expect(preflight.launch).toMatchObject({ path: SESSION_ENTRY_PATH, interactive: false, tty: false });
@@ -513,9 +514,25 @@ describe("session admission driver preflight", () => {
       ...recordInput(),
       command: "claude",
       launchMode: "headless",
+      credentials: [],
+      mcpServers: [],
     });
     expect(record).toMatchObject({ launchMode: "headless", interactive: false, tty: false });
     expect(createSessionContainerCreatePlanFromPreflight(preflight, record).launch.args[0]).toBe("--stdin-file");
+  });
+
+  test("mints the MCP login target, binds it into a headless record, and refuses it without the mark", () => {
+    const preflight = fixture().build({ kind: "mcp-login", agentId: "codex", server: "docs" });
+    expect(preflight.launch).toMatchObject({
+      path: SESSION_ENTRY_PATH,
+      args: ["/usr/local/libexec/runfree/mcp-login", "codex", "docs"],
+      interactive: false,
+      tty: false,
+    });
+    expect(() => createAllocatedSessionContainerRecordFromPreflight(preflight, recordInput()))
+      .toThrow("launch mode interactive does not match its headless launch target");
+    expect(createAllocatedSessionContainerRecordFromPreflight(preflight, { ...recordInput(), launchMode: "headless", credentials: "all", mcpServers: "all" }))
+      .toMatchObject({ launchMode: "headless", interactive: false, tty: false });
   });
 
   test("refuses a headless target allocated without the headless mark, and the mark without the headless target", () => {
@@ -526,12 +543,12 @@ describe("session admission driver preflight", () => {
       agentId: "claude",
       configuredCommand: builtinAgent("claude")?.defaultCommand ?? "",
       launchConversationId: "0f8b1a2c-3d4e-4f5a-8b6c-7d8e9f0a1b2c",
-      headless: { promptContainerPath: "/runfree/inbox/run-20261025T101500Z-0a1b2c3d.prompt" },
+      headless: { promptContainerPath: "/runfree/inbox/run-20261025T101500Z-0a1b2c3d.prompt", mcpArgs: [] },
     });
     expect(() => createAllocatedSessionContainerRecordFromPreflight(headless, { ...recordInput(), command: "claude" }))
       .toThrow("launch mode interactive does not match its headless launch target");
     const interactive = value.build();
-    expect(() => createAllocatedSessionContainerRecordFromPreflight(interactive, { ...recordInput(), launchMode: "headless" }))
+    expect(() => createAllocatedSessionContainerRecordFromPreflight(interactive, { ...recordInput(), launchMode: "headless", credentials: [], mcpServers: [] }))
       .toThrow("launch mode headless does not match its interactive launch target");
   });
 
@@ -540,7 +557,7 @@ describe("session admission driver preflight", () => {
   // through this fixture; `session-builtin-launch.ts` keeps that guard.
   test("mints the codex headless target, with no conversation id, for a headless codex launch", () => {
     const value = fixture();
-    const preflight = value.build({ headless: { promptContainerPath: "/runfree/inbox/run-20261025T101500Z-0a1b2c3d.prompt" } });
+    const preflight = value.build({ headless: { promptContainerPath: "/runfree/inbox/run-20261025T101500Z-0a1b2c3d.prompt", mcpArgs: [] } });
     expect(preflight.launch).toMatchObject({ interactive: false, tty: false });
     expect(preflight.launch.args).toEqual([
       "--stdin-file",

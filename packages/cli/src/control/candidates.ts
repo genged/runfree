@@ -95,12 +95,22 @@ export function verifyDesiredPolicyCandidate(candidate: DesiredPolicyCandidate):
   // (written by older releases) is ignored rather than required.
 }
 
+/** Reads and validates one desired layer. Writes nothing. */
+export function readDesiredPolicyLayer(
+  projectRoot: string,
+  layer: "local" | "project",
+): { policy: DesiredNetworkPolicyJson; subject: ControlSubject } {
+  const read = layer === "project"
+    ? readBoundedProjectJson(projectRoot, PROJECT_RUNFREE_PATHS.networkPolicy)
+    : readBoundedProjectJson(projectRoot, PROJECT_RUNFREE_PATHS.networkPolicyLocal, { allowMissing: true });
+  if (!read && layer === "project") throw new Error("project network policy is required");
+  const policy = validateDesiredNetworkPolicy(read?.parsed ?? { version: 2, hosts: [] });
+  return { policy, subject: networkControlSubject(layer === "project" ? "network-project" : "network-local", policy) };
+}
+
 export function captureDesiredPolicyCandidate(projectRoot: string, candidateRoot: string): DesiredPolicyCandidate {
-  const projectRead = readBoundedProjectJson(projectRoot, PROJECT_RUNFREE_PATHS.networkPolicy);
-  if (!projectRead) throw new Error("project network policy is required");
-  const localRead = readBoundedProjectJson(projectRoot, PROJECT_RUNFREE_PATHS.networkPolicyLocal, { allowMissing: true });
-  const project = validateDesiredNetworkPolicy(projectRead.parsed);
-  const local = validateDesiredNetworkPolicy(localRead?.parsed ?? { version: 2, hosts: [] });
+  const { policy: project } = readDesiredPolicyLayer(projectRoot, "project");
+  const { policy: local } = readDesiredPolicyLayer(projectRoot, "local");
   const built = buildCandidate(project, local);
   const name = immutableDirectoryName(built.manifest.candidateDigest);
   const candidate = { ...built, directory: path.join(candidateRoot, name) };

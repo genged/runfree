@@ -1,6 +1,7 @@
 import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { assertAgentUserSupported } from "./agent-user.ts";
 import { currentRunfreeSelfInvocation, resolveRunfreeSelfInvocation, type RunfreeSelfInvocation } from "./self-invocation.ts";
 import { assertSessionDisruptionAuthorized } from "./runtime/session-disruption.ts";
 import { captureAsync } from "./runtime/async-capture.ts";
@@ -218,6 +219,8 @@ export function buildTokenAutoRefreshSpawnPlan(input: {
   initialSourceTruth?: boolean;
   /** A headless run's watcher: it reads only sources that never ask (`--unattended`). */
   unattended?: boolean;
+  /** A headless run's watcher: the only credentials it acts on (`--only-credentials`). */
+  onlyCredentials?: readonly string[];
 }): TokenAutoRefreshSpawnPlan {
   const receipts = input.receipts ?? [];
   // Build the stdio array once and derive each channel's fd from its slot, so
@@ -249,6 +252,7 @@ export function buildTokenAutoRefreshSpawnPlan(input: {
       "--quiet",
       input.initialSourceTruth ? "--initial-source-truth" : "--delay-first-sync",
       ...(input.unattended ? ["--unattended"] : []),
+      ...(input.onlyCredentials ? [`--only-credentials=${input.onlyCredentials.join(",")}`] : []),
     ],
     options: {
       // An interactive session's watcher keeps the session's controlling
@@ -312,7 +316,7 @@ function writeTokenResolutionReceipts(child: childProcess.ChildProcess, plan: To
 function startTokenAutoRefreshProcess(
   context: RuntimeContext,
   receipts: TokenResolutionReceipt[] = [],
-  options: Readonly<{ initialSourceTruth?: boolean; unattended?: boolean }> = {},
+  options: Readonly<{ initialSourceTruth?: boolean; unattended?: boolean; onlyCredentials?: readonly string[] }> = {},
 ): TokenAutoRefreshHandle {
   const stderrFd = openTokenAutoRefreshLog(context);
   const plan = buildTokenAutoRefreshSpawnPlan({
@@ -323,6 +327,7 @@ function startTokenAutoRefreshProcess(
     stderrFd,
     initialSourceTruth: options.initialSourceTruth === true,
     unattended: options.unattended === true,
+    ...(options.onlyCredentials ? { onlyCredentials: options.onlyCredentials } : {}),
   });
   let child: childProcess.ChildProcess;
   try {
@@ -666,6 +671,7 @@ async function runConfiguredAgent(
   // this only stops the CLI from building a whole runtime to reach a verdict
   // that depends on nothing the runtime produces.
   assertBuiltinLaunchAgent(agentName);
+  assertAgentUserSupported();
   // The reviews below read approved authority, so the gate runs before them:
   // a binding mismatch has to render a review here, not throw out of the
   // provider or service review with an unreadable-approval error.
@@ -785,6 +791,7 @@ export async function reviewHeadlessAgentLaunch(
   options: Readonly<{ verbose?: boolean }>,
 ): Promise<number | undefined> {
   assertBuiltinLaunchAgent(agentName);
+  assertAgentUserSupported();
   await requireUsableApprovalSelection(context, io);
   const providerReview = agentName === "pi"
     ? await reviewPiProvider(context, io, false)
@@ -897,7 +904,7 @@ async function dispatchRuntimeAdmin(intent: RuntimeAdminIntent, context: Runtime
       prepareRuntimeTokenSources(intent.mode ? { mode: intent.mode } : {});
       return;
     case "unattended-credential-check":
-      unattendedCredentialCheckIntent();
+      unattendedCredentialCheckIntent({ policySelected: intent.policySelected });
       return;
     case "token-sync":
       await credentialSyncIntent({
