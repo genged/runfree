@@ -11,7 +11,7 @@ Runfree separates tests by the boundary they prove.
 | Metamorphic classifier relations (in `pnpm test`) | The `M*` cases in the proxy `*.property.test.ts` files | One input and its rewrite in a part the classifier ignores (query, header, separators, batch order) | A decision that moves on an ignored part, which random generation rarely produces two inputs to show |
 | Mutation (by hand) | `make test-mutation` | Stryker over the terminal-session marks, write-approval holds, and request classifiers, with their own tests (`stryker.config.mjs`) | Tests that pass without asserting; the report lands under `local/mutation/`. Not a gate: see [Mutation Testing](#mutation-testing) |
 | Live runtime security (release gate) | `make test-runtime` | Source-backed CLI plus real Docker | Both tiers below |
-| Live runtime core | `make test-runtime-core` | The trust-boundary subset of the layer above | Topology, capabilities, egress, CONNECT guard, request shape and write approval, inert policy edits and live revocation, managed-launch file safety, exact session admission, the pinned Claude and Pi `--session-id` contract on the built agent image, and two interrupted conversations resuming at the same time; run for every runtime, proxy, firewall, network, or credential change |
+| Live runtime core | `make test-runtime-core` | The trust-boundary subset of the layer above | Topology, capabilities, egress, CONNECT guard, request shape and write approval, inert policy edits and live revocation, managed-launch file safety, exact session admission, the pinned Claude and Pi `--session-id` contract on the built agent image, the `runfree` skill in the skill listings of Claude, Codex, and Pi, and two interrupted conversations resuming at the same time; run for every runtime, proxy, firewall, network, or credential change |
 | Live runtime extended | Runs in `make test-runtime` | The rest of the live suite | Crash recovery, rolling upgrades and proxy replacement, renewal under load, session-entry ordering, helper cleanup, audit mode |
 | Live git providers (gated, before a release) | `TEST_RUNTIME_GIT_PROVIDERS=github,gitlab` with `tests/runtime/live/git-https-provider.live.test.ts` | Source-backed CLI, real Docker, and a real GitHub and GitLab private repository | SSH remotes reaching the provider over HTTPS, injected git credentials, a clean anonymous failure, approved and denied pushes, and Git LFS batch classification; skipped unless the gate is set |
 | Live runtime, one file | `make test-live-<name>` | One file of the live suite, `tests/runtime/live/<name>.live.test.ts` | What that file covers. `make test-live-runtime-topology` is a good quick check: fixture drift against the CLI, topology, capability floor, egress containment, and the CONNECT guard. A subset, not a substitute |
@@ -231,6 +231,9 @@ outcome, rarely the text) and the grant bookkeeping in `approvals.ts`.
   is not evidence about Docker Desktop, or the reverse.
 - `make test-runtime` needs a Docker host and runs by hand; neither
   pull-request CI nor the release pipeline runs it.
+- Antigravity lists its skills only after a login, which the live suite does
+  not have. The suite checks that the `runfree` skill is at a path Antigravity
+  reads, not that it is in Antigravity's listing.
 - The git provider tranche covers only the token types its sources use. It
   is the only layer that talks to a real git provider.
 - Older-reader compatibility is tested by replaying the policy readers of

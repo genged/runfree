@@ -77,6 +77,7 @@ describe("runtime bundle build", () => {
     expect(paths).toContain("agent/codex-runfree.sh");
     expect(paths).toContain("agent/session-entry.sh");
     expect(paths).toContain("agent/session-ready-probe.cjs");
+    expect(paths).toContain("agent/skills/runfree/SKILL.md");
     expect(paths).toContain("agent/host-service-relay.cjs");
     expect(paths).not.toContain("agent/session-finalizer.Dockerfile");
     expect(paths).not.toContain("agent/session-supervisor.c");

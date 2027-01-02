@@ -195,9 +195,12 @@ function extractCandidates(): Candidate[] {
 // Public documentation: every `runfree ...` line in a fenced block and every
 // inline `runfree ...` code span. Release notes and the per-release
 // "what's new" pages describe the command surface of their own release and
-// are reviewed when that release is cut, so they are not held to today's.
+// are reviewed when that release is cut, so they are not held to today's. The
+// agent skill is held to the same rule: the agent repeats its commands to the
+// human.
+const AGENT_SKILL = "packages/agent-runtime/agent/skills/runfree/SKILL.md";
 function listPublicDocs(): string[] {
-  const output = childProcess.spawnSync("git", ["ls-files", "-z", "--", "README.md", "CONTRIBUTING.md", "SECURITY.md", "docs"], {
+  const output = childProcess.spawnSync("git", ["ls-files", "-z", "--", "README.md", "CONTRIBUTING.md", "SECURITY.md", "docs", AGENT_SKILL], {
     cwd: repoRoot,
     encoding: "utf8",
   });
@@ -354,6 +357,7 @@ describe("emitted commands parse under the real command app", () => {
     // An empty scan would pass vacuously; the docs hold hundreds of examples.
     expect(candidates.length).toBeGreaterThan(200);
     expect(candidates.some((candidate) => candidate.file === "docs/cli.md" && !candidate.mention)).toBe(true);
+    expect(candidates.some((candidate) => candidate.file === AGENT_SKILL && !candidate.mention)).toBe(true);
     const failures: string[] = [];
     for (const candidate of candidates) {
       const failure = await parseFailure(candidate.argv);
