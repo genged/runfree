@@ -129,7 +129,7 @@ import { TOKEN_SYNC_DEFERRED_STATUS, TOKEN_SYNC_REPREPARE_STATUS } from "../pack
 import { parseEmittedCommandArgs } from "../packages/cli/src/commands/app.ts";
 import { createCommandContext } from "../packages/cli/src/commands/context.ts";
 import { findTerminologyViolations } from "./check-terminology.ts";
-import { cliNodeCommand } from "../tests/support/prebuilt-entry.ts";
+import { cliCommand } from "../tests/support/prebuilt-entry.ts";
 
 import {
   installAdminTestFixture,
@@ -5176,11 +5176,7 @@ describe("convergent proxy token store", () => {
     expect(unreachableReports).toBeGreaterThanOrEqual(2);
   });
 
-  // Node only, so this case runs the CLI under Node with tsx, not the
-  // compiled executable: under Bun a socket on an inherited
-  // pipe emits no end, close or error (still so in Bun 1.4.5), and there the
-  // parent-PID poll in `credential-cancellation.ts` is the wake-up instead.
-  test("watcher exits when the parent lifetime pipe closes even though the parent PID is alive (Node)", async () => {
+  test("watcher exits when the parent lifetime pipe closes even though the parent PID is alive", async () => {
     writeFixtureRepo({
       hosts: ["api.github.com"],
       tokens: {
@@ -5211,8 +5207,8 @@ describe("convergent proxy token store", () => {
       RUNFREE_TEST_TOKEN_SYNC_WATCH_SLEEP_MS: "200",
     };
     const child = childProcess.spawn(
-      cliNodeCommand().command,
-      [...cliNodeCommand().args, "--workspace", tmp, "credential", "sync", "--watch"],
+      cliCommand().command,
+      [...cliCommand().args, "--workspace", tmp, "credential", "sync", "--watch"],
       { cwd: repoRoot, env, stdio: ["ignore", "pipe", "pipe", "pipe"] },
     );
     let stderr = "";

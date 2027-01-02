@@ -340,10 +340,9 @@ function tokenSyncWatchSleepMs(intervalMs: number): number {
 // no event-loop turn. `process.kill(pid, 0)` is not used: a process that later
 // gets the session's PID would keep a watcher (and its 1Password access)
 // alive. The asynchronous wake-up, for a watch that awaits, is a 1 s poll of
-// the same check plus SIGINT/SIGTERM/SIGHUP. Under Node the inherited
-// lifetime pipe's end of file also stops it at once (the parent holds the
-// write end and never writes); under Bun that socket sees no end of file
-// (credential-cancellation.ts).
+// the same check plus SIGINT/SIGTERM/SIGHUP. The inherited lifetime pipe's
+// end of file also stops it at once (the parent holds the write end and never
+// writes).
 function parentLifetimePipeFd(): number | undefined {
   return inheritedFdFromEnv(childEnv().RUNFREE_TOKEN_SYNC_LIFETIME_FD);
 }
