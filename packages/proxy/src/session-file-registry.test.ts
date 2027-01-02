@@ -326,7 +326,7 @@ test("removal ⇒ 'removed'; rewrite with the same identity preserves; rewrite w
 
 test("the served principal carries the file's launchMode", () => {
   const { root, registry } = harness();
-  writeFile(root, makeFile({ launchMode: "headless", credentials: [] }));
+  writeFile(root, makeFile({ launchMode: "headless", credentials: [], mcpServers: [] }));
   writeFile(root, makeFile({ sessionKey: KEY_B, sourceIp: IP_B, sessionId: "rf-20260907-def456" }));
   expect(registry.refresh()).toEqual({ kind: "ok", served: 2 });
 
@@ -345,7 +345,7 @@ test("a rewrite that changes only launchMode is a replaced session", () => {
   expect(registry.refresh()).toEqual({ kind: "ok", served: 1 });
 
   advance(1_000, 1_000);
-  writeFile(root, makeFile({ nonce: "b".repeat(32), inspectedAtMs: T0 + 1_000, launchMode: "headless", credentials: [] }));
+  writeFile(root, makeFile({ nonce: "b".repeat(32), inspectedAtMs: T0 + 1_000, launchMode: "headless", credentials: [], mcpServers: [] }));
   expect(registry.refresh()).toEqual({ kind: "ok", served: 1 });
   expect(invalidations).toEqual([[KEY_A, "replaced"]]);
   const lookup = registry.lookup(IP_A);

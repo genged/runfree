@@ -327,7 +327,7 @@ describe("proxy server entrypoint: denied tunnels", () => {
       extraEnv: { NODE_EXTRA_CA_CERTS: path.join(tmp, "upstream.crt") },
       policy,
       secretFiles,
-      sessionFile: { launchMode: "headless", credentials: ["picked"] },
+      sessionFile: { launchMode: "headless", credentials: ["picked"], mcpServers: [] },
     });
     const get = (requestPath: string) => httpsViaProxy({
       proxyPort: proxy.port,

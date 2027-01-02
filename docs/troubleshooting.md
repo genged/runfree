@@ -326,6 +326,23 @@ it. The 403 names the flag to add, for example:
 runfree run claude --prompt-file task.md --credential github
 ```
 
+## A headless run cannot use an MCP server
+
+A run uses only the MCP servers that `--mcp` names, and none without it. The
+agent does not list the others, and a request to one gets a 403 with
+`x-runfree-blocked: mcp-server-not-selected`. Name the server:
+
+```bash
+runfree run claude --prompt-file task.md --mcp linear
+```
+
+- `<agent> has no such MCP server in this project`: use a name from the list
+  it prints.
+- `the project's MCP servers or their credentials changed while the run
+  started`: start the run again. It then uses the new setup.
+- `the project's Codex config.toml could not be read`: fix or remove that
+  file, then start the run again.
+
 ## A headless run exits 65, 66, or 68
 
 `runfree run` never prompts, so a step that would ask refuses instead:

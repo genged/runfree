@@ -779,6 +779,9 @@ in [Headless runs](cli.md#headless-runs).
   file carries the selection, so the proxy never adds another one for that
   session even when it holds it for an interactive session
   ([`CRED-9`](security-rules.md#credentials)).
+- **Uses only named MCP servers.** The default is none. The agent starts with
+  only the named servers, and the proxy refuses the other remote ones for that
+  session ([`MCP-12`](security-rules.md#mcp)).
 - **Never asks for a credential.** The run holds a never-ask rule for its
   whole life, and its credential watcher is started with the same rule. The
   run refuses any credential binding that may ask a person before it

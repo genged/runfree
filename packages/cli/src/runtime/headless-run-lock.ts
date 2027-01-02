@@ -62,8 +62,8 @@ const INSPECT_MAX_BYTES = 1024 * 1024;
  */
 export const HEADLESS_SESSION_EVIDENCE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_EVIDENCE_MAX_BYTES = 64 * 1024;
-/** The inbox prompt files headless runs write (`<runId>.prompt`). */
-const INBOX_PROMPT_PATTERN = new RegExp(`^${HEADLESS_RUN_ID_PATTERN.source.slice(1, -1)}\\.prompt$`);
+/** The inbox files headless runs write (`<runId>.prompt`, `<runId>.mcp.json`). */
+const INBOX_PROMPT_PATTERN = new RegExp(`^${HEADLESS_RUN_ID_PATTERN.source.slice(1, -1)}\\.(?:prompt|mcp\\.json)$`);
 
 export function headlessRunLockPath(stateDir: string): string {
   return path.join(stateDir, HEADLESS_RUN_LOCK_DIRNAME);
@@ -276,7 +276,7 @@ function judgeExistingLock(lockPath: string, input: AcquireHeadlessRunLockInput)
 }
 
 /**
- * Deletes stale `run-*.prompt` files from the inbox. Safe only under the
+ * Deletes stale `run-*.prompt` and `run-*.mcp.json` files from the inbox. Safe only under the
  * lock: no other headless run can be live while this process holds it, so
  * every such file was left by a run that crashed before its stop routine.
  * Other inbox files (pasted images) are not touched.

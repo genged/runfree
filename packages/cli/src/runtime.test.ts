@@ -10624,7 +10624,7 @@ describe("runtime command flow", () => {
       .rejects.toThrow(/stop at the VM preparation/);
     const prompt = path.join(tmp, "prompt.txt");
     fs.writeFileSync(prompt, "hello\n");
-    const headless = await vmStartSession({ mode: "headless", context, io, agent: "claude", options: { promptFile: prompt, acceptDeniedWrites: false, credentials: [] } } as never, deps);
+    const headless = await vmStartSession({ mode: "headless", context, io, agent: "claude", options: { promptFile: prompt, acceptDeniedWrites: false, credentials: [], mcpServers: [] } } as never, deps);
     // A failure before the VM exists is a refusal (65), as on Docker.
     expect(headless).toBe(65);
     expect(prepared).toEqual(["prepare", "prepare"]);

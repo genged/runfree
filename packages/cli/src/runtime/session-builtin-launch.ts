@@ -125,13 +125,15 @@ function hostChosenConversationArgs(descriptor: BuiltinAgentDescriptor, launchCo
  * Mints the typed headless launch target for one built-in agent: the exact
  * default command, the host-chosen conversation id when given (before the
  * headless flags, as in the interactive launch), then the agent's headless
- * argv. The prompt is never argv to the agent: `promptPath` names the
+ * argv. `mcpArgs` (headless-mcp.ts) narrow the agent's MCP servers and come
+ * before the headless argv. The prompt is never argv to the agent: `promptPath` names the
  * host-minted inbox copy that the session entry opens as the agent's stdin.
  */
 export function createBuiltinSessionHeadlessLaunchTarget(input: Readonly<{
   agentId: string;
   configuredCommand: string;
   launchConversationId?: string;
+  mcpArgs: readonly string[];
   promptPath: string;
 }>): SessionLaunchTarget {
   const descriptor = requireExactBuiltin(input);
@@ -142,7 +144,7 @@ export function createBuiltinSessionHeadlessLaunchTarget(input: Readonly<{
     : hostChosenConversationArgs(descriptor, input.launchConversationId);
   return sessionEntryLaunchTarget({
     path: descriptor.directLaunch.path,
-    args: [...descriptor.directLaunch.args, ...conversationArgs, ...headlessArgs],
+    args: [...descriptor.directLaunch.args, ...conversationArgs, ...input.mcpArgs, ...headlessArgs],
   }, { promptPath: input.promptPath });
 }
 
