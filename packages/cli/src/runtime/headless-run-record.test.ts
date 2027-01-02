@@ -57,6 +57,7 @@ function runJson(overrides: Partial<HeadlessRunJson> = {}): HeadlessRunJson {
     containerId: "a".repeat(64),
     headlessDenials: 0,
     acceptDeniedWrites: false,
+    credentials: [],
     uncheckedAuthority: { hostServices: [], oauthExchanges: [], localMcpServers: [], unreadable: [] },
     askExposure: null,
     streamsDrained: true,

@@ -219,6 +219,8 @@ export function buildTokenAutoRefreshSpawnPlan(input: {
   initialSourceTruth?: boolean;
   /** A headless run's watcher: it reads only sources that never ask (`--unattended`). */
   unattended?: boolean;
+  /** A headless run's watcher: the only credentials it acts on (`--only-credentials`). */
+  onlyCredentials?: readonly string[];
 }): TokenAutoRefreshSpawnPlan {
   const receipts = input.receipts ?? [];
   // Build the stdio array once and derive each channel's fd from its slot, so
@@ -250,6 +252,7 @@ export function buildTokenAutoRefreshSpawnPlan(input: {
       "--quiet",
       input.initialSourceTruth ? "--initial-source-truth" : "--delay-first-sync",
       ...(input.unattended ? ["--unattended"] : []),
+      ...(input.onlyCredentials ? [`--only-credentials=${input.onlyCredentials.join(",")}`] : []),
     ],
     options: {
       // An interactive session's watcher keeps the session's controlling
@@ -313,7 +316,7 @@ function writeTokenResolutionReceipts(child: childProcess.ChildProcess, plan: To
 function startTokenAutoRefreshProcess(
   context: RuntimeContext,
   receipts: TokenResolutionReceipt[] = [],
-  options: Readonly<{ initialSourceTruth?: boolean; unattended?: boolean }> = {},
+  options: Readonly<{ initialSourceTruth?: boolean; unattended?: boolean; onlyCredentials?: readonly string[] }> = {},
 ): TokenAutoRefreshHandle {
   const stderrFd = openTokenAutoRefreshLog(context);
   const plan = buildTokenAutoRefreshSpawnPlan({
@@ -324,6 +327,7 @@ function startTokenAutoRefreshProcess(
     stderrFd,
     initialSourceTruth: options.initialSourceTruth === true,
     unattended: options.unattended === true,
+    ...(options.onlyCredentials ? { onlyCredentials: options.onlyCredentials } : {}),
   });
   let child: childProcess.ChildProcess;
   try {
@@ -900,7 +904,7 @@ async function dispatchRuntimeAdmin(intent: RuntimeAdminIntent, context: Runtime
       prepareRuntimeTokenSources(intent.mode ? { mode: intent.mode } : {});
       return;
     case "unattended-credential-check":
-      unattendedCredentialCheckIntent();
+      unattendedCredentialCheckIntent({ policySelected: intent.policySelected });
       return;
     case "token-sync":
       await credentialSyncIntent({

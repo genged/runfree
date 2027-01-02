@@ -186,11 +186,11 @@ const settle = () => new Promise((r) => setImmediate(r));
 describe("addSession (VM-PD-3)", () => {
   test("writes eligibility, the ip-reuse request, then the session file with the real launchMode, then attaches the relay and boots the VM", async () => {
     const h = harness();
-    const reply = await addOk(h, {}, { launchMode: "headless" });
+    const reply = await addOk(h, {}, { launchMode: "headless", credentials: ["github"] });
     expect(reply).toEqual({ ok: true, key: expect.stringMatching(/^[0-9a-f]{64}$/), slot: 1, ip: "127.1.0.1", networkId: NETWORK });
     expect(h.events).toEqual(["put:eligibility", "put:ip-reuse:127.1.0.1", `put:file:${reply.key.slice(0, 6)}`, "launch:1:headless"]);
     const file = h.file(reply.key);
-    expect(file).toMatchObject({ sessionKey: reply.key, sourceIp: "127.1.0.1", networkId: NETWORK, launchMode: "headless", name: "fix the build" });
+    expect(file).toMatchObject({ sessionKey: reply.key, sourceIp: "127.1.0.1", networkId: NETWORK, launchMode: "headless", credentials: ["github"], name: "fix the build" });
     expect(Date.parse(file?.aliveUntil ?? "") - Date.parse(file?.inspectedAt ?? "")).toBe(SESSION_LEASE_MS);
     expect(JSON.parse(h.store.get(ipReusePath("127.1.0.1")) ?? "")).toEqual({ v: 1, sourceIp: "127.1.0.1", sessionKey: reply.key, nonce: expect.stringMatching(/^[0-9a-f]{32}$/), state: "ready" });
     expect(h.table.size).toBe(1);

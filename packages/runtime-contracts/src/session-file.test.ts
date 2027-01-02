@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import { createSessionAdmissionEligibility, type SessionAdmissionEligibility } from "./session-admission.ts";
-import { sameProxySessionStableIdentity } from "./session-registry.ts";
+import { sameProxySessionStableIdentity, sessionMayUseCredential } from "./session-registry.ts";
 import {
   isSessionFileEligible,
   mintSessionFileNonce,
@@ -112,8 +112,46 @@ describe("session file contract", () => {
     for (const launchMode of ["batch", "", "Headless", null, true, 1]) {
       expect(parseSessionFileV1(`${JSON.stringify({ ...base, launchMode })}\n`, SESSION_KEY)).toBeUndefined();
     }
-    const headless = { ...base, launchMode: "headless" as const };
+    const headless = { ...base, launchMode: "headless" as const, credentials: [] };
     expect(parseSessionFileV1(serializeSessionFileV1(headless), SESSION_KEY)).toEqual(headless);
+  });
+
+  test("a headless file needs its exact credential selection; an interactive one cannot carry any", () => {
+    const headless: SessionFileV1 = { ...base, launchMode: "headless", credentials: ["gemini", "github"] };
+    expect(parseSessionFileV1(serializeSessionFileV1(headless), SESSION_KEY)).toEqual(headless);
+    const parse = (value: unknown) => parseSessionFileV1(`${JSON.stringify(value)}\n`, SESSION_KEY);
+    expect(parse({ ...base, launchMode: "headless" })).toBeUndefined();
+    for (const credentials of [
+      null, "github", "All", ["github", "gemini"], ["github", "github"], ["Git Hub"], [""], [1],
+      Array.from({ length: 33 }, (_, index) => `c${String(index).padStart(2, "0")}`),
+    ]) {
+      expect(parse({ ...headless, credentials }), JSON.stringify(credentials)).toBeUndefined();
+    }
+    for (const credentials of [[], ["github"], "all"]) expect(parse({ ...base, credentials })).toBeUndefined();
+  });
+
+  test("the largest credential selection fits the session file", () => {
+    const credentials = Array.from({ length: 32 }, (_, index) => `c${String(index).padStart(2, "0")}${"x".repeat(61)}`);
+    const file: SessionFileV1 = { ...base, launchMode: "headless", credentials, name: "n".repeat(64) };
+    expect(Buffer.byteLength(serializeSessionFileV1(file))).toBeLessThan(SESSION_FILE_MAX_BYTES);
+  });
+
+  test("the credential selection is part of the stable identity and decides what a session may use", () => {
+    const some: SessionFileV1 = { ...base, launchMode: "headless", credentials: ["github"] };
+    const rewritten: SessionFileV1 = { ...some, nonce: "1".repeat(32) };
+    expect(sameProxySessionStableIdentity(some, rewritten)).toBe(true);
+    expect(sameProxySessionStableIdentity(some, { ...some, credentials: [] })).toBe(false);
+    expect(sessionMayUseCredential(some, "github")).toBe(true);
+    expect(sessionMayUseCredential(some, "gemini")).toBe(false);
+    expect(sessionMayUseCredential(base, "gemini")).toBe(true);
+    // An MCP login says "all" outright, and a credential named "all" is not that.
+    const login: SessionFileV1 = { ...some, credentials: "all" };
+    expect(parseSessionFileV1(serializeSessionFileV1(login), SESSION_KEY)).toEqual(login);
+    expect(sessionMayUseCredential(login, "gemini")).toBe(true);
+    expect(sessionMayUseCredential({ ...some, credentials: ["all"] }, "gemini")).toBe(false);
+    expect(sameProxySessionStableIdentity(login, { ...some, credentials: ["all"] })).toBe(false);
+    // Never open by accident: a headless session with no selection uses none.
+    expect(sessionMayUseCredential({ launchMode: "headless" }, "github")).toBe(false);
   });
 
   test("a parser from before launchMode refuses a current file", () => {
@@ -128,8 +166,8 @@ describe("session file contract", () => {
     ];
     expect(PRE_LAUNCH_MODE_KEYS).toHaveLength(21);
     for (const launchMode of ["interactive", "headless"] as const) {
-      const keys = Object.keys(JSON.parse(serializeSessionFileV1({ ...base, launchMode })));
-      expect(keys.filter((key) => !PRE_LAUNCH_MODE_KEYS.includes(key))).toEqual(["launchMode"]);
+      const keys = Object.keys(JSON.parse(serializeSessionFileV1({ ...base, launchMode, ...(launchMode === "headless" ? { credentials: [] } : {}) })));
+      expect(keys.filter((key) => !PRE_LAUNCH_MODE_KEYS.includes(key))).toEqual(launchMode === "headless" ? ["launchMode", "credentials"] : ["launchMode"]);
     }
   });
 

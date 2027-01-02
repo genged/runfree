@@ -153,9 +153,9 @@ describe("launchVmSession", () => {
   test("an MCP login: the login helper, marked headless, with no stdin and this session's callback", async () => {
     seams.callbackRequired = true;
     const w = world();
-    await launch(w, {}, { target: { kind: "mcp-login", agent: "codex", server: "docs" }, launchMode: "headless" });
+    await launch(w, {}, { target: { kind: "mcp-login", agent: "codex", server: "docs" }, launchMode: "headless", credentials: "all" });
     const run = w.runs[0];
-    expect(run?.body).toMatchObject({ agent: "codex", launchMode: "headless" });
+    expect(run?.body).toMatchObject({ agent: "codex", launchMode: "headless", credentials: "all" });
     expect(run?.entry).toMatchObject({ tty: false, interactive: false });
     expect(run?.entry.request.argv.slice(-4)).toEqual([
       "/usr/local/libexec/runfree/session-entry", "/usr/local/libexec/runfree/mcp-login", "codex", "docs",

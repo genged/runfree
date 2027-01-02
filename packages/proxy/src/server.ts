@@ -82,6 +82,7 @@ import {
   assertAllowedWebSocketRequest,
   assertRequestMatchesAdmission,
   beforeAllowedRequest,
+  UNSELECTED_CREDENTIAL_PREFIX,
   configuredCredentialHeaderNames,
   evaluateRequestWriteAsk,
   gitHttpRequestKind,
@@ -111,6 +112,7 @@ import { SESSION_ADMISSION_PROVISIONING_REQUEST } from "@runfree/runtime-contrac
 import {
   isExactSessionSourceIpv4,
   sameProxySessionStableIdentity,
+  sessionMayUseCredential,
   type ApprovalRequestPrincipal,
 } from "@runfree/runtime-contracts/session-registry";
 import { GRAPHQL_BODY_CAP_BYTES, classifyGraphqlRequestBody } from "./graphql-classify.js";
@@ -392,6 +394,7 @@ function identityForPeer(address: string | undefined):
         controlPlaneGenerationDigest: result.file.controlPlaneGenerationDigest,
         admissionContractEpoch: result.file.admissionContractEpoch,
         launchMode: result.file.launchMode,
+        ...(result.file.credentials !== undefined ? { credentials: result.file.credentials } : {}),
       },
     },
   };
@@ -407,6 +410,12 @@ function currentAdmissionPrincipal(admission: AdmissionRecord): ApprovalRequestP
   return sameProxySessionStableIdentity(current.file, binding)
     ? current.session
     : undefined;
+}
+
+/** Whether the admitted session may use a credential; an admission with no session may use none. */
+function credentialSelectedFor(admission: AdmissionRecord): (tokenName: string) => boolean {
+  const binding = admission.sessionBinding;
+  return (tokenName) => binding !== undefined && sessionMayUseCredential(binding, tokenName);
 }
 
 function registerSessionSocket(identity: GuardIdentity, socket: net.Socket): void {
@@ -1216,7 +1225,11 @@ async function auditedRequestMutation(admission: AdmissionRecord, req: ProxyRequ
     ...req,
     headers: headers ?? req.headers,
   };
-  const oauthMutation = await oauthMediator.beforeRequest(nextReq, { allowlisted: false, responseMediated });
+  const oauthMutation = await oauthMediator.beforeRequest(nextReq, {
+    allowlisted: false,
+    responseMediated,
+    credentialSelected: credentialSelectedFor(admission),
+  });
   return combineRequestMutations(headers ? { headers } : {}, oauthMutation);
 }
 
@@ -1392,6 +1405,7 @@ function residualDenialReason(message: string): DenialReason | undefined {
   if (isNonHttpsUrlMessage(message)) return "non-https-url";
   if (isNonWssUrlMessage(message)) return "non-wss-url";
   if (isMissingTokenMessage(message)) return "missing-required-token";
+  if (message.startsWith(UNSELECTED_CREDENTIAL_PREFIX)) return "credential-not-selected";
   return undefined;
 }
 
@@ -1816,6 +1830,7 @@ async function policedRequestMutation(
   const mutation = beforeAllowedRequest(admission, req, {
     allowedHosts: currentPolicy.allowedHosts,
     credentials: currentPolicy.credentials,
+    credentialSelected: credentialSelectedFor(admission),
     observeCredentialMutation: (summary) => {
       credential = summary;
     },
@@ -1850,6 +1865,7 @@ async function policedRequestMutation(
   }
   const oauthMutation = await oauthMediator.beforeRequest(nextReq, {
     responseMediated: options.responseMediated,
+    credentialSelected: credentialSelectedFor(admission),
     ...(protocolRead ? { protocolRead: protocolRead.match } : {}),
   });
   logAllowedRequest(req, { credential });
@@ -1883,7 +1899,7 @@ function policyDenialResponse(req: ProxyRequest, error: Error) {
     return {
       response: {
         statusCode: 403,
-        headers: { "content-type": "text/plain" },
+        headers: { "content-type": "text/plain", "x-runfree-blocked": reason },
         body: blockedBody(host, error.message),
       },
     };

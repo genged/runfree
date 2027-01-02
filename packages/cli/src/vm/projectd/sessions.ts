@@ -177,6 +177,7 @@ const ADD_SESSION_FIELDS = [
   "controlPlaneGenerationDigest",
   "admissionContractEpoch",
   "launchMode",
+  "credentials",
   "name",
   "command",
   "agentCommand",
@@ -218,7 +219,7 @@ export function parseAddSessionBody(body: Readonly<Record<string, unknown>>): Ad
     aliveUntil: new Date(SESSION_LEASE_MS).toISOString(),
   } as unknown as SessionFileV1;
   if (parseSessionFileV1(serializeSessionFileV1(candidate), HEX64) === undefined) {
-    return projectdError("bad-request", "addSession fields do not make a valid session file (project, session id, image and generation digests, epoch, launchMode, name, command, startedAt)");
+    return projectdError("bad-request", "addSession fields do not make a valid session file (project, session id, image and generation digests, epoch, launchMode, credentials, name, command, startedAt)");
   }
   return Object.freeze({ agent, vm, fields: fields as AddSessionInput["fields"] });
 }

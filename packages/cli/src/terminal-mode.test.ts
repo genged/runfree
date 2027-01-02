@@ -142,8 +142,8 @@ describe("headless runtime IO", () => {
       },
     };
     createHeadlessRuntimeIO(base).startTokenAutoRefresh?.({} as RuntimeContext, [], { initialSourceTruth: true });
-    createHeadlessRuntimeIO(base).startTokenAutoRefresh?.({} as RuntimeContext);
-    expect(seen).toEqual([{ initialSourceTruth: true, unattended: true }, { unattended: true }]);
+    createHeadlessRuntimeIO(base, ["github"]).startTokenAutoRefresh?.({} as RuntimeContext);
+    expect(seen).toEqual([{ initialSourceTruth: true, unattended: true, onlyCredentials: [] }, { unattended: true, onlyCredentials: ["github"] }]);
     expect(createHeadlessRuntimeIO(baseIO(true))).not.toHaveProperty("startTokenAutoRefresh");
   });
 

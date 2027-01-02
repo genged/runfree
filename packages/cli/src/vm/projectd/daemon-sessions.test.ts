@@ -139,6 +139,7 @@ const ADD = {
   controlPlaneGenerationDigest: DIGEST,
   admissionContractEpoch: 1,
   launchMode: "headless",
+  credentials: [],
   name: "run",
   command: "codex",
   startedAt: "2026-11-23T10:00:00.000Z",

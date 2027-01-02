@@ -4,9 +4,11 @@ import path from "node:path";
 
 import {
   isExactSessionSourceIpv4,
+  isSessionCredentials,
   isSessionLaunchMode,
   SESSION_ADMISSION_LEASE_MAX_DURATION_MS,
   SESSION_DISPLAY_COMMAND_MAX_CHARACTERS,
+  type SessionCredentials,
   type SessionLaunchMode,
 } from "@runfree/runtime-contracts/session-registry";
 
@@ -70,6 +72,10 @@ export type SessionContainerRecordV2 = {
   // Set once at allocation from the launch request, never derived from
   // `interactive` or `tty`, and projected into the session file.
   launchMode: SessionLaunchMode;
+  // A headless session's credential selection, projected into the session
+  // file. Absent on an interactive record, and on a headless record written
+  // before selections existed (readable, so its session can be cleaned up).
+  credentials?: SessionCredentials;
   state: SessionContainerStateV2;
   containerName: string;
   containerId?: string;
@@ -118,6 +124,7 @@ export type AllocatedSessionContainerInputV2 = Pick<
   | "hostProcessStart"
   | "createdAt"
   | "launchMode"
+  | "credentials"
 > & {
   materialization: SessionAgentMaterializationManifestV2;
   effectiveControlPlane: ControlPlaneEffectiveSelectionV2;
@@ -181,6 +188,7 @@ const REQUIRED_RECORD_KEYS = [
 ] as const;
 
 const OPTIONAL_RECORD_KEYS = [
+  "credentials",
   "containerId",
   "hostBootId",
   "hostProcessStart",
@@ -399,6 +407,8 @@ export function parseSessionContainerRecordV2(input: unknown): SessionContainerR
   if (!hasExactRecordKeys(value)) return undefined;
   if (value.schemaVersion !== SESSION_CONTAINER_RECORD_SCHEMA_VERSION) return undefined;
   if (!isSessionLaunchMode(value.launchMode)) return undefined;
+  if (Object.hasOwn(value, "credentials")
+    && (value.launchMode !== "headless" || !isSessionCredentials(value.credentials))) return undefined;
   if (typeof value.projectId !== "string" || !PROJECT_ID_PATTERN.test(value.projectId)) return undefined;
   if (value.composeProject !== `runfree-${value.projectId}`) return undefined;
   if (typeof value.sessionId !== "string" || !SESSION_ID_PATTERN.test(value.sessionId)) return undefined;
@@ -485,6 +495,9 @@ export function createAllocatedSessionContainerRecordV2(
   if (materialization.generation.admissionContractEpoch !== controlPlane.admissionContractEpoch) {
     throw new Error("allocated session-container authorities have incompatible admission epochs");
   }
+  if ((input.launchMode === "headless") !== (input.credentials !== undefined)) {
+    throw new Error("a headless session needs its credential selection, and an interactive one cannot have one");
+  }
   const record: SessionContainerRecordV2 = {
     schemaVersion: SESSION_CONTAINER_RECORD_SCHEMA_VERSION,
     projectId: materialization.projectId,
@@ -499,6 +512,7 @@ export function createAllocatedSessionContainerRecordV2(
     interactive: input.launch.interactive,
     tty: input.launch.tty,
     launchMode: input.launchMode,
+    ...(input.credentials !== undefined ? { credentials: input.credentials === "all" ? input.credentials : Object.freeze([...input.credentials]) } : {}),
     state: "allocated",
     containerName: sessionContainerName(materialization.projectId, input.sessionId),
     sourceIp: input.sourceIp,
@@ -611,6 +625,11 @@ export function assertSessionContainerRecordProject(
   }
 }
 
+/** A reloaded record holds an equal array, not the same one, so this compares names. */
+function sameRecordCredentials(left: SessionContainerRecordV2, right: SessionContainerRecordV2): boolean {
+  return JSON.stringify(left.credentials) === JSON.stringify(right.credentials);
+}
+
 export function assertSessionContainerTransitionV2(
   current: SessionContainerRecordV2,
   next: SessionContainerRecordV2,
@@ -623,6 +642,9 @@ export function assertSessionContainerTransitionV2(
   }
   for (const key of IMMUTABLE_RECORD_KEYS) {
     if (current[key] !== next[key]) throw new Error(`session-container lifecycle transition changed immutable ${key}`);
+  }
+  if (!sameRecordCredentials(current, next)) {
+    throw new Error("session-container lifecycle transition changed immutable credentials");
   }
   if (current.launchArgs.length !== next.launchArgs.length
     || current.launchArgs.some((argument, index) => argument !== next.launchArgs[index])) {
@@ -898,6 +920,9 @@ export function assertAttachedSessionContainerControlPlaneRebindV2(
     if (current[key] !== next[key]) {
       throw new Error(`control-plane rebind changed immutable ${key}`);
     }
+  }
+  if (!sameRecordCredentials(current, next)) {
+    throw new Error("control-plane rebind changed immutable credentials");
   }
   if (current.controlPlaneGenerationDigest === next.controlPlaneGenerationDigest
     || current.launchArgs.length !== next.launchArgs.length

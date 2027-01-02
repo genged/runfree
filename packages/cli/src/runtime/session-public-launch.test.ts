@@ -135,7 +135,7 @@ describe("public launch through session admission", () => {
 
   test("threads a headless option into the driver beside the host-chosen conversation id", async () => {
     const observer = { allocated: vi.fn(), containerCreated: vi.fn() };
-    const headless = { promptContainerPath: "/runfree/inbox/run-20261025T101500Z-0a1b2c3d.prompt", observer };
+    const headless = { promptContainerPath: "/runfree/inbox/run-20261025T101500Z-0a1b2c3d.prompt", credentials: [], observer };
     const status = await launchConfiguredAgentThroughAdmission({
       preparedRuntime: preparedRuntime(),
       io,
@@ -151,7 +151,7 @@ describe("public launch through session admission", () => {
   });
 
   describe("headless launch", () => {
-    const headless = { promptContainerPath: "/runfree/inbox/run-20261025T101500Z-0a1b2c3d.prompt" };
+    const headless = { promptContainerPath: "/runfree/inbox/run-20261025T101500Z-0a1b2c3d.prompt", credentials: [] };
     function cancellation() {
       return { signal: new AbortController().signal, escalate: new AbortController().signal };
     }

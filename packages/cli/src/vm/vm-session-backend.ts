@@ -192,6 +192,7 @@ export function vmHeadlessRunDeps(deps: VmSessionBackendDeps, verbose: boolean):
           io: input.io,
           target: { kind: "headless", agent, promptPath, ...(launchConversationId ? { launchConversationId } : {}) },
           launchMode: "headless",
+          credentials: input.headless.credentials,
           stdio: {
             kind: "pipes",
             stdout: { write: (chunk: Buffer) => { sinks.stdout(chunk); return true; } },
@@ -415,6 +416,7 @@ export async function vmMcpCallback(input: McpAuthInput, context: RuntimeContext
         io,
         target: { kind: "mcp-login", agent: entry.agent, server: entry.name },
         launchMode: "headless",
+        credentials: "all",
         stdio: { kind: "pipes", stdout: sink, stderr: sink },
         signals: deps.signals,
         cancellation: { signal: deadline, escalate: new AbortController().signal },

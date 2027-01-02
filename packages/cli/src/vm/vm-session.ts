@@ -23,6 +23,7 @@
 // live session: refused without --force, ended with it). So no VM helper of
 // this launch starts while destroy proves that none lives.
 
+import type { SessionCredentials } from "@runfree/runtime-contracts/session-registry";
 import { builtinAgent } from "../agents.ts";
 import { resolveAgentCommand } from "../config.ts";
 import type { ControlActivationResult } from "../control/activation.ts";
@@ -102,6 +103,8 @@ export type VmSessionLaunchInput = Readonly<{
   io: RuntimeIO;
   target: VmSessionTarget;
   launchMode: "interactive" | "headless";
+  /** A headless session's credential selection; absent for an interactive session. */
+  credentials?: SessionCredentials;
   stdio: Readonly<{ kind: "terminal"; terminal: ExecTerminal }> | Readonly<{ kind: "pipes"; stdout: ExecSink; stderr: ExecSink }>;
   signals: VmSessionSignalSource;
   cancellation?: VmSessionRunInput["cancellation"];
@@ -220,6 +223,7 @@ export async function launchVmSession(input: VmSessionLaunchInput, deps: VmSessi
     selectedAgentImageId: prepared.image.id,
     ...prepared.identity,
     launchMode: input.launchMode,
+    ...(input.credentials !== undefined ? { credentials: input.credentials } : {}),
     name: `${command} ${startedAt.toISOString().slice(11, 16)}`,
     command,
     startedAt: startedAt.toISOString(),

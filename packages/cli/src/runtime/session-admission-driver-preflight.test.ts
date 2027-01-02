@@ -514,6 +514,7 @@ describe("session admission driver preflight", () => {
       ...recordInput(),
       command: "claude",
       launchMode: "headless",
+      credentials: [],
     });
     expect(record).toMatchObject({ launchMode: "headless", interactive: false, tty: false });
     expect(createSessionContainerCreatePlanFromPreflight(preflight, record).launch.args[0]).toBe("--stdin-file");
@@ -529,7 +530,7 @@ describe("session admission driver preflight", () => {
     });
     expect(() => createAllocatedSessionContainerRecordFromPreflight(preflight, recordInput()))
       .toThrow("launch mode interactive does not match its headless launch target");
-    expect(createAllocatedSessionContainerRecordFromPreflight(preflight, { ...recordInput(), launchMode: "headless" }))
+    expect(createAllocatedSessionContainerRecordFromPreflight(preflight, { ...recordInput(), launchMode: "headless", credentials: "all" }))
       .toMatchObject({ launchMode: "headless", interactive: false, tty: false });
   });
 
@@ -546,7 +547,7 @@ describe("session admission driver preflight", () => {
     expect(() => createAllocatedSessionContainerRecordFromPreflight(headless, { ...recordInput(), command: "claude" }))
       .toThrow("launch mode interactive does not match its headless launch target");
     const interactive = value.build();
-    expect(() => createAllocatedSessionContainerRecordFromPreflight(interactive, { ...recordInput(), launchMode: "headless" }))
+    expect(() => createAllocatedSessionContainerRecordFromPreflight(interactive, { ...recordInput(), launchMode: "headless", credentials: [] }))
       .toThrow("launch mode headless does not match its interactive launch target");
   });
 

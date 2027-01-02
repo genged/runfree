@@ -13,6 +13,7 @@ import {
 import {
   SESSION_CONTAINER_LEASE_MAX_DURATION_MS,
   SESSION_CONTAINER_LEASE_MIN_DURATION_MS,
+  assertAttachedSessionContainerControlPlaneRebindV2,
   assertSessionContainerTransitionV2,
   enumerateSessionContainerRecordsV2,
   listQuarantinedSessionContainerRecordNamesV2,
@@ -732,8 +733,9 @@ describe("session-container launch mode", () => {
       hostPid: 1234,
       createdAt: "2026-08-05T12:00:00.000Z",
       launchMode: "headless",
+      credentials: ["github"],
     });
-    expect(headless.launchMode).toBe("headless");
+    expect(headless).toMatchObject({ launchMode: "headless", credentials: ["github"] });
     expect(() => createAllocatedSessionContainerRecordV2({
       sessionId: SESSION_ID,
       displayName: "payments refactor",
@@ -745,6 +747,39 @@ describe("session-container launch mode", () => {
       hostPid: 1234,
       createdAt: "2026-08-05T12:00:00.000Z",
     } as never)).toThrow("lifecycle record is invalid");
+  });
+
+  test("a headless allocation needs a credential selection; an interactive one cannot have any", () => {
+    const input = {
+      sessionId: SESSION_ID,
+      displayName: "payments refactor",
+      command: "codex",
+      launch: createSessionLaunchTarget({ path: "/usr/local/bin/codex", args: [], interactive: false, tty: false }),
+      sourceIp: "172.31.90.20",
+      materialization: sessionAgentMaterializationFixture(),
+      effectiveControlPlane: effectiveControlPlaneFixture(),
+      hostPid: 1234,
+      createdAt: "2026-08-05T12:00:00.000Z",
+    };
+    expect(() => createAllocatedSessionContainerRecordV2({ ...input, launchMode: "headless" })).toThrow("credential selection");
+    expect(() => createAllocatedSessionContainerRecordV2({ ...input, launchMode: "interactive", credentials: [] })).toThrow("credential selection");
+    const record = createAllocatedSessionContainerRecordV2({ ...input, launchMode: "headless", credentials: [] });
+    expect(parseSessionContainerRecordV2(JSON.parse(serializeSessionContainerRecordV2(record)))).toEqual(record);
+    expect(parseSessionContainerRecordV2({ ...record, credentials: ["b", "a"] })).toBeUndefined();
+    expect(() => assertSessionContainerTransitionV2(record, { ...state(record, "revoking"), credentials: ["github"] }))
+      .toThrow("changed immutable credentials");
+    // A record reloaded from disk holds an equal selection in another array.
+    const attached = state(createAllocatedSessionContainerRecordV2({ ...input, launchMode: "headless", credentials: ["github"] }), "attached");
+    const reloaded = parseSessionContainerRecordV2(JSON.parse(serializeSessionContainerRecordV2(attached))) as SessionContainerRecordV2;
+    expect(() => assertSessionContainerTransitionV2(reloaded, { ...attached, state: "revoking" })).not.toThrow();
+    const rebound = { ...attached, controlPlaneGenerationDigest: digest("9") };
+    expect(() => assertAttachedSessionContainerControlPlaneRebindV2(reloaded, rebound)).not.toThrow();
+    expect(() => assertAttachedSessionContainerControlPlaneRebindV2(reloaded, { ...rebound, credentials: [] }))
+      .toThrow("changed immutable credentials");
+    // A headless record from before selections stays readable, so it can be torn down.
+    const { credentials: _credentials, ...older } = record;
+    expect(parseSessionContainerRecordV2(older)).toEqual(older);
+    expect(() => transitionSessionContainerToRevokingV2(older)).not.toThrow();
   });
 
   test("a transition cannot change the launch mode", () => {

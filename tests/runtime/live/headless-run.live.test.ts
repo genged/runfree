@@ -73,7 +73,7 @@ import {
   startStandingSession,
   type StandingSessionHandle,
 } from "./fixture.ts";
-import { parseProbeAnswer } from "./proxy-answer.ts";
+import { curlProbeCommand, parseProbeAnswer, PROXY_UPSTREAM_FAILURE_CODE } from "./proxy-answer.ts";
 import { liveTierSelected } from "./tiers.ts";
 
 const coreTest = liveTierSelected("core") ? test : test.skip;
@@ -111,6 +111,11 @@ const LINGER_GRACE_MS = 3_000;
 
 /** The write probe host. Every case starts and ends with it at `writeAction=allow`. */
 const WRITE_HOST = "runfree-headless-write.invalid";
+
+/** A host whose every request needs `RUN_CREDENTIAL`; writes to it never ask. */
+const CREDENTIAL_HOST = "runfree-headless-credential.invalid";
+const RUN_CREDENTIAL = "headless-probe";
+const RUN_CREDENTIAL_ENV = "RUNFREE_HEADLESS_PROBE_TOKEN";
 
 /** Where the stub records what it saw, relative to the project root (`/workspace` in the session). */
 const STUB_DIRNAME = ".runfree-headless";
@@ -257,6 +262,14 @@ function configureHeadlessProject(fixture: LiveFixture): void {
   // needs `ask` sets it and restores `allow`.
   runOrThrow(fixture, ["host", "add", WRITE_HOST, "--no-reload"]);
   runOrThrow(fixture, ["host", "rules", WRITE_HOST, "--write", "allow", "--no-reload"]);
+  runOrThrow(fixture, ["host", "add", CREDENTIAL_HOST, "--no-reload"]);
+  runOrThrow(fixture, [
+    "credential", "add", RUN_CREDENTIAL,
+    "--host", CREDENTIAL_HOST,
+    "--header", "Authorization", "--scheme", "bearer",
+    "--from-env", RUN_CREDENTIAL_ENV, "--no-reload",
+  ]);
+  runOrThrow(fixture, ["host", "rules", CREDENTIAL_HOST, "--write", "allow", "--no-reload"]);
 }
 
 function stubDir(fixture: LiveFixture, tag: string): string {
@@ -603,6 +616,8 @@ describe("headless runs (runfree run) on the real backend", () => {
 
   beforeAll(() => {
     requiredBackend();
+    // A placeholder, never a real token; the fixture passes the host environment on.
+    process.env[RUN_CREDENTIAL_ENV] = "headless-not-a-real-token";
     fixture = provisionLiveFixture({ repoRoot: REPO_ROOT, isolateHostHome: true, configure: configureHeadlessProject });
     project = composeProjectName(fixture);
     proxyId = composeServiceContainerId(project, "proxy");
@@ -664,7 +679,7 @@ describe("headless runs (runfree run) on the real backend", () => {
       expect(readPublishedSessionEligibility(proxyId).admissionContractEpoch, "published eligibility epoch")
         .toBe(RUNTIME_ADMISSION_CONTRACT_EPOCH);
       expect(headlessFile.keys.filter((key) => key !== "hostTty" && key !== "hostTermProgram"), "session file keys")
-        .toEqual(interactiveFile.keys.filter((key) => key !== "hostTty" && key !== "hostTermProgram"));
+        .toEqual([...interactiveFile.keys.filter((key) => key !== "hostTty" && key !== "hostTermProgram"), "credentials"].sort());
       expect(headlessFile.keys, "a headless session records no host terminal").not.toContain("hostTty");
 
       // The prompt is in the inbox while the run is live.
@@ -717,6 +732,44 @@ describe("headless runs (runfree run) on the real backend", () => {
     } finally {
       await abandonRun(run, fixture, tag);
       if (standing) await standing.stop();
+      await forceCleanSessions(fixture);
+    }
+  }, TEST_TIMEOUT_MS);
+
+  coreTest("a run uses only the credentials it names, while an interactive session in the same proxy keeps using the others", async () => {
+    let standing: StandingSessionHandle | undefined;
+    const runs: Array<Readonly<{ tag: string; run: StartedRun }>> = [];
+    const runOnce = async (tag: string, flags: readonly string[]) => {
+      const run = startRun(fixture, writePrompt(fixture, { tag, post: `https://${CREDENTIAL_HOST}/${tag}` }), flags);
+      runs.push({ tag, run });
+      const outcome = await finishRun(run, RUN_READY_TIMEOUT_MS + RUN_FINISH_TIMEOUT_MS, `${tag} run`);
+      expect(outcome.status, `the ${tag} run did not exit 0: ${describeOutput(outcome.output, 4000)}`).toBe(0);
+      return { outcome, post: readStubPost(fixture, tag) };
+    };
+    try {
+      standing = await startStandingSession(fixture);
+      const interactiveId = standing.session.containerId;
+      // Admitted with the credential: the proxy's own answer for a host that never resolves.
+      const interactiveAnswer = () => parseProbeAnswer(dockerOrThrow("interactive credential probe", ["exec", interactiveId, "sh", "-c",
+        curlProbeCommand(`https://${CREDENTIAL_HOST}/interactive`, { maxTimeSeconds: 60 })]));
+      expect(interactiveAnswer(), "the interactive session cannot use the credential").toEqual({ code: PROXY_UPSTREAM_FAILURE_CODE });
+
+      const none = await runOnce("credential-none", []);
+      expect(none.post.blocked, "a run without --credential used the credential").toBe("credential-not-selected");
+      expect(none.post.code).toBe("403");
+      expect(none.outcome.output).toContain(`credentials: none (not used: ${RUN_CREDENTIAL}; add --credential <name>)`);
+      expect(readRunJson(none.outcome).credentials).toEqual([]);
+
+      const named = await runOnce("credential-named", ["--credential", RUN_CREDENTIAL]);
+      expect(named.post, "a run that names the credential cannot use it").toMatchObject({ code: PROXY_UPSTREAM_FAILURE_CODE });
+      expect(named.post.blocked).toBeUndefined();
+      expect(readRunJson(named.outcome).credentials).toEqual([RUN_CREDENTIAL]);
+
+      // The runs left the value the proxy holds for the interactive session alone.
+      expect(interactiveAnswer(), "a run took the credential from the interactive session").toEqual({ code: PROXY_UPSTREAM_FAILURE_CODE });
+    } finally {
+      for (const { tag, run } of runs) await abandonRun(run, fixture, tag);
+      await standing?.stop();
       await forceCleanSessions(fixture);
     }
   }, TEST_TIMEOUT_MS);

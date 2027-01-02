@@ -214,6 +214,7 @@ import {
   unattendedReadVerdict,
   unattendedRefusalLines,
 } from "./credential-interaction.ts";
+import { selectedTokens } from "./credential-selection.ts";
 import {
   APP_LOGIN,
   connectionOpEnv,
@@ -3988,7 +3989,7 @@ export async function planWatchCredentialReads(input: Readonly<{
   const nowMs = tokenSyncWatchNowMs();
   const assumedHeld = new Set(Object.keys(policy.tokens));
   const reads: CredentialReadInput[] = [];
-  for (const tokenName of Object.keys(policy.tokens)) {
+  for (const tokenName of Object.keys(selectedTokens(policy.tokens))) {
     if (input.only && !input.only.has(tokenName)) continue;
     const source = config[tokenName];
     if (!source || tokenSourceReadsRegistry(source) && !registryReadable) continue;
@@ -4073,7 +4074,7 @@ export function recordWatchCredentialRefusal(cause: string): string[] {
     const receipts = loadPersistedTokenReceipts();
     const status = loadTokenStatus();
     const marked: string[] = [];
-    for (const tokenName of Object.keys(policy.tokens)) {
+    for (const tokenName of Object.keys(selectedTokens(policy.tokens))) {
       const source = config[tokenName];
       const receipt = receipts.get(tokenName);
       if (!source || !receipt) continue;
@@ -4195,7 +4196,7 @@ function warmSkippableTokens(
   if (!held) return skippable;
   const receipts = loadPersistedTokenReceipts();
   const now = Date.now();
-  for (const name of Object.keys(policy.tokens)) {
+  for (const name of Object.keys(selectedTokens(policy.tokens))) {
     const source = config[name];
     const receipt = receipts.get(name);
     if (!source || !receipt || !held.has(name)) continue;
@@ -4228,7 +4229,7 @@ export function prepareRuntimeTokenSources(options: Readonly<{ mode?: RuntimeTok
   const registry = Object.values(config).some((source) => tokenSourceReadsRegistry(source)) ? loadSourceRegistry() : undefined;
   // The skip set only ever spares a read, so with no configured source to read
   // there is nothing to spare and no reason to ask the proxy.
-  const readsSources = Object.keys(policy.tokens).some((name) => config[name] !== undefined);
+  const readsSources = Object.keys(selectedTokens(policy.tokens)).some((name) => config[name] !== undefined);
   const skippable = options.mode === "convergence" && readsSources
     ? warmSkippableTokens(policy, config, registry, hostCacheDefault)
     : new Set<string>();
@@ -4238,7 +4239,7 @@ export function prepareRuntimeTokenSources(options: Readonly<{ mode?: RuntimeTok
   // it. A later preparation pass reads again.
   const scope = createCredentialPreparationScope();
   try {
-    for (const [name, tokenPolicy] of Object.entries(policy.tokens)) {
+    for (const [name, tokenPolicy] of Object.entries(selectedTokens(policy.tokens))) {
       const source = config[name];
       if (!source) {
         if (tokenPolicy.allowAnonymous) continue;
@@ -4287,7 +4288,7 @@ function assertPreparedTokenSourceInputs(
   config: TokenSourceConfig,
   registry: SourceRegistry | undefined,
 ): readonly string[] {
-  const names = Object.entries(policy.tokens).filter(([name, token]) => config[name] || !token.allowAnonymous).map(([name]) => name).sort();
+  const names = Object.entries(selectedTokens(policy.tokens)).filter(([name, token]) => config[name] || !token.allowAnonymous).map(([name]) => name).sort();
   if (!isDeepStrictEqual([...prepared.values.keys()].sort(), names)) {
     throw new EffectiveControlSelectionChanged("prepared credential set changed before disruption or sync; resolve current sources and retry");
   }
@@ -4628,7 +4629,7 @@ function syncTokensUnderLock(
   // record to `failed` here would misreport a healthy session.
   const reportRunUnreachable = (): TokenSyncResult => {
     const message = runtimeStateMessage("proxy-unreachable");
-    for (const tokenName of Object.keys(policy.tokens)) {
+    for (const tokenName of Object.keys(selectedTokens(policy.tokens))) {
       failed.push(tokenName);
       failedMessages[tokenName] = message;
       if (!options.quiet) console.error(`${tokenName}: ${message}`);
@@ -4765,7 +4766,7 @@ function syncTokensUnderLock(
     // The whole due set is decided before the first effect, so a deferral can
     // never land after a write or a removal this run already made.
     const dueTokenNames: string[] = [];
-    for (const [tokenName] of Object.entries(policy.tokens)) {
+    for (const tokenName of Object.keys(selectedTokens(policy.tokens))) {
       const source = config[tokenName];
       if (!source) continue;
       const registryForSource = tokenSourceReadsRegistry(source) ? sourceRegistry : undefined;
@@ -4790,7 +4791,7 @@ function syncTokensUnderLock(
     // needs a value read before the lock, and a required token needs a
     // source: the whole set is decided before the first effect.
     const covered: string[] = [];
-    for (const [tokenName, tokenPolicy] of Object.entries(policy.tokens)) {
+    for (const [tokenName, tokenPolicy] of Object.entries(selectedTokens(policy.tokens))) {
       if (config[tokenName]) covered.push(tokenName);
       else if (tokenPolicy.allowAnonymous !== true) {
         throw new TokenSyncDeferredError(`${tokenName} is required and has no source`, "preparation");
@@ -4822,7 +4823,9 @@ function syncTokensUnderLock(
   // needs no proxy re-observation. A value read before the lock is taken from
   // memory, which is no effect: the write's own fence is the next
   // observation, and a source failure's removal fences itself.
-  for (const [tokenName, tokenPolicy] of Object.entries(policy.tokens)) {
+  // A run's unselected credentials are not visited: their held values,
+  // receipts, and status belong to the project's other sessions.
+  for (const [tokenName, tokenPolicy] of Object.entries(selectedTokens(policy.tokens))) {
     const source = config[tokenName];
     if (!source) {
       fence();
@@ -5151,6 +5154,8 @@ export type CredentialSyncInput = {
    * its whole life.
    */
   unattended?: boolean;
+  /** Watch only: the run's credential selection; the watcher acts on no other credential. */
+  onlyCredentials?: readonly string[];
   /**
    * One-shot only, in-process startup. `startup-convergence`: the
    * receipt-gated warm-launch sync. `prepared-source-truth`: a cold launch's
