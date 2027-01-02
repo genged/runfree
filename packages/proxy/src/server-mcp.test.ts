@@ -121,6 +121,70 @@ async function waitForPendingRecord(dirs: ApprovalDirs): Promise<PendingApproval
 }
 
 describe("proxy server MCP operation policy", () => {
+  test("a headless session reaches only the MCP servers its run selected, before any hold, credential, or upstream contact", async () => {
+    const dirs = approvalDirs();
+    const upstream = await startHttpsUpstream();
+    const proxy = await startProxy({
+      extraEnv: {
+        NODE_EXTRA_CA_CERTS: path.join(tmp, "upstream.crt"),
+        RUNFREE_MCP_OPERATION_POLICY_PATH: mcpOperationPolicyPath(),
+        RUNFREE_APPROVALS_PENDING_DIR: dirs.pendingDir,
+        RUNFREE_APPROVALS_DECISIONS_DIR: dirs.decisionsDir,
+        RUNFREE_APPROVALS_DECISION_OWNER_UID: OWN_UID,
+      },
+      policy: mcpPolicy("ask"),
+      secretFiles: { example: "real-proxy-token\n" },
+      // The credential alone does not open the server.
+      sessionFile: { launchMode: "headless", credentials: ["example"], mcpServers: [] },
+    });
+    const call = (requestPath: string) => httpsViaProxy({
+      proxyPort: proxy.port,
+      targetPort: upstream.port,
+      method: "POST",
+      path: requestPath,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "write", arguments: {} } }),
+    });
+
+    for (const spelling of ["/mcp", "/mcp/", "/mcp/messages", "/%6dcp", "//mcp", "/x/%2e%2e%2fmcp"]) {
+      const denied = await call(spelling);
+      expect(denied.statusCode, spelling).toBe(403);
+      expect(denied.headers["x-runfree-blocked"], spelling).toBe("mcp-server-not-selected");
+      expect(denied.body).toContain("start the run with --mcp local");
+      expect(denied.raw).not.toContain("real-proxy-token");
+    }
+    expect(upstream.requests).toHaveLength(0);
+    expect(fs.readdirSync(dirs.pendingDir).filter((name) => name.endsWith(".json") && name.startsWith("wa"))).toEqual([]);
+    await proxy.waitForOutput(/proxy-denial: [^\n]*"reason":"mcp-server-not-selected","host":"127\.0\.0\.1"/);
+
+    // The rest of the host is not the server's.
+    const other = await httpsViaProxy({ proxyPort: proxy.port, targetPort: upstream.port, path: "/mcp-docs" });
+    expect(other.statusCode).toBe(200);
+  }, 20_000);
+
+  test("a headless session that selected the MCP server uses it", async () => {
+    const upstream = await startHttpsUpstream();
+    const proxy = await startProxy({
+      extraEnv: {
+        NODE_EXTRA_CA_CERTS: path.join(tmp, "upstream.crt"),
+        RUNFREE_MCP_OPERATION_POLICY_PATH: mcpOperationPolicyPath(),
+      },
+      policy: mcpPolicy("ask"),
+      secretFiles: { example: "real-proxy-token\n" },
+      sessionFile: { launchMode: "headless", credentials: ["example"], mcpServers: ["codex:local"] },
+    });
+    const response = await httpsViaProxy({
+      proxyPort: proxy.port,
+      targetPort: upstream.port,
+      method: "POST",
+      path: "/mcp",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+    });
+    expect(response.statusCode).toBe(200);
+    expect(upstream.requests[0]?.headers.authorization).toBe("Bearer real-proxy-token");
+  }, 20_000);
+
   test("MCP initialize POST is forwarded as a protocol read under the default ask posture", async () => {
     const { proxy, upstream } = await startMcpProxy();
     const response = await httpsViaProxy({

@@ -58,6 +58,8 @@ export const COMMAND_EXAMPLES = {
   ],
   run: [
     { cmd: "runfree run claude --prompt-file task.md", blurb: "Run one headless Claude turn with task.md as its prompt" },
+    { cmd: "runfree run claude --prompt-file task.md --credential github,gemini", blurb: "Let the run use these two credentials; without the flag it uses none" },
+    { cmd: "runfree run claude --prompt-file task.md --mcp linear", blurb: "Let the run use this MCP server and its credential; without the flag it uses none" },
     { cmd: "runfree run claude --prompt-file task.md --timeout 30m", blurb: "Stop the run after 30 minutes (exit 67)" },
     { cmd: "runfree run claude --prompt-file task.md --accept-denied-writes", blurb: "Exit 0 even if writes that would ask were denied" },
     { cmd: "runfree --workspace ~/proj run claude --prompt-file task.md", blurb: "Run in another project folder, as a scheduler does" },

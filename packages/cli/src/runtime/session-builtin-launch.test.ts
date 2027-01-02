@@ -250,6 +250,7 @@ describe("built-in session headless launch", () => {
       agentId: "claude",
       configuredCommand: CLAUDE_DEFAULT,
       launchConversationId: ID,
+      mcpArgs: [],
       promptPath: PROMPT_PATH,
     });
 
@@ -279,6 +280,7 @@ describe("built-in session headless launch", () => {
     expect(() => createBuiltinSessionHeadlessLaunchTarget({
       agentId: "claude",
       configuredCommand: "claude --dangerously-skip-permissions",
+      mcpArgs: [],
       promptPath: PROMPT_PATH,
     })).toThrow("exact claude built-in command");
   });
@@ -288,7 +290,7 @@ describe("built-in session headless launch", () => {
     "/runfree/inbox/../etc/run-20261025T101500Z-0a1b2c3d.prompt",
     "/runfree/inbox/task.md",
   ])("refuses the prompt path %j before minting", (promptPath) => {
-    expect(() => createBuiltinSessionHeadlessLaunchTarget({ agentId: "claude", configuredCommand: CLAUDE_DEFAULT, promptPath }))
+    expect(() => createBuiltinSessionHeadlessLaunchTarget({ agentId: "claude", configuredCommand: CLAUDE_DEFAULT, mcpArgs: [], promptPath }))
       .toThrow("session entry prompt path");
   });
 
@@ -297,6 +299,7 @@ describe("built-in session headless launch", () => {
       agentId: "claude",
       configuredCommand: CLAUDE_DEFAULT,
       launchConversationId: ID.toUpperCase(),
+      mcpArgs: [],
       promptPath: PROMPT_PATH,
     })).toThrow("not a valid conversation UUID");
   });
@@ -307,6 +310,7 @@ describe("built-in session headless launch", () => {
     const target = createBuiltinSessionHeadlessLaunchTarget({
       agentId: "codex",
       configuredCommand: requireDefaultCommand("codex"),
+      mcpArgs: [],
       promptPath: PROMPT_PATH,
     });
     expect(target).toMatchObject({
@@ -330,6 +334,7 @@ describe("built-in session headless launch", () => {
       agentId: "codex",
       configuredCommand: requireDefaultCommand("codex"),
       launchConversationId: ID,
+      mcpArgs: [],
       promptPath: PROMPT_PATH,
     })).toThrow("does not accept a host-chosen conversation id");
   });
@@ -339,6 +344,7 @@ describe("built-in session headless launch", () => {
       agentId: "pi",
       configuredCommand: requireDefaultCommand("pi"),
       launchConversationId: ID,
+      mcpArgs: [],
       promptPath: PROMPT_PATH,
     });
     expect(target).toMatchObject({
@@ -360,7 +366,7 @@ describe("built-in session headless launch", () => {
   });
 
   test("the canonical builder refuses a headless argv carried on an interactive or TTY target", () => {
-    const target = createBuiltinSessionHeadlessLaunchTarget({ agentId: "claude", configuredCommand: CLAUDE_DEFAULT, promptPath: PROMPT_PATH });
+    const target = createBuiltinSessionHeadlessLaunchTarget({ agentId: "claude", configuredCommand: CLAUDE_DEFAULT, mcpArgs: [], promptPath: PROMPT_PATH });
     expect(() => createSessionLaunchTarget({ path: target.path, args: target.args, interactive: true, tty: true }))
       .toThrow("headless session entry launch requires no stdin and no TTY");
   });

@@ -313,6 +313,42 @@ describe("proxy server entrypoint: denied tunnels", () => {
     tunnel.socket.destroy();
   }, 20_000);
 
+  test("a headless session uses only the credentials its run selected; the others are never read or sent", async () => {
+    const policy = {
+      hosts: ["127.0.0.1"],
+      tokens: {
+        picked: { description: "picked", credentials: [{ host: "127.0.0.1", pathPrefix: "/picked/", header: "Authorization", scheme: "bearer" }] },
+        "left-out": { description: "left out", credentials: [{ host: "127.0.0.1", pathPrefix: "/left-out/", header: "Authorization", scheme: "bearer" }] },
+      },
+    };
+    const secretFiles = { picked: "picked-secret", "left-out": "left-out-secret" };
+    const upstream = await startHttpsUpstream();
+    const proxy = await startProxy({
+      extraEnv: { NODE_EXTRA_CA_CERTS: path.join(tmp, "upstream.crt") },
+      policy,
+      secretFiles,
+      sessionFile: { launchMode: "headless", credentials: ["picked"], mcpServers: [] },
+    });
+    const get = (requestPath: string) => httpsViaProxy({
+      proxyPort: proxy.port,
+      targetPort: upstream.port,
+      path: requestPath,
+      headers: { Authorization: "Bearer agent-placeholder" },
+    });
+
+    const denied = await get("/left-out/x");
+    expect(denied.statusCode).toBe(403);
+    expect(denied.headers["x-runfree-blocked"]).toBe("credential-not-selected");
+    expect(denied.body).toContain("start the run with --credential left-out");
+    expect(denied.raw).not.toContain("left-out-secret");
+    expect(upstream.requests).toHaveLength(0);
+    await proxy.waitForOutput(/proxy-denial: [^\n]*"reason":"credential-not-selected","host":"127\.0\.0\.1"/);
+
+    expect((await get("/picked/x")).statusCode).toBe(200);
+    expect(upstream.requests).toHaveLength(1);
+    expect(upstream.requests[0]?.headers.authorization).toBe("Bearer picked-secret");
+  }, 20_000);
+
   test("missing-admission and missing-token denials emit rate-bounded structured events", async () => {
     const upstream = await startHttpsUpstream();
     const proxy = await startProxy({
@@ -339,6 +375,7 @@ describe("proxy server entrypoint: denied tunnels", () => {
       headers: { Authorization: "Bearer agent-placeholder" },
     });
     expect(missingToken.statusCode).toBe(403);
+    expect(missingToken.headers["x-runfree-blocked"]).toBe("missing-required-token");
     expect(missingToken.body).toContain("missing required proxy token: firecrawl");
     expect(missingToken.body).toContain("runfree credential set-source firecrawl --from-env FIRECRAWL_TOKEN");
     expect(upstream.requests).toHaveLength(0);

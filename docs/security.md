@@ -263,6 +263,12 @@ the token to an allowed request.
 - A value revoked at its source is dropped at the next read. A short outage,
   such as a locked vault, keeps the last good value. A value read from
   1Password is not read again until its cache time ends (24 hours by default).
+- A headless run uses only the credentials its command names, and none by
+  default. The proxy refuses the others for that session, even while it holds
+  them for an interactive one.
+- The same holds for remote MCP servers and their stored logins. A local MCP
+  server does not pass the proxy, so for it the run only narrows the agent's
+  own list.
 - A headless run reads only sources that cannot ask a person: environment
   variables and 1Password connection sources. Any other source refuses the
   run before its provider starts.

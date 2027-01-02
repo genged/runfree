@@ -100,6 +100,9 @@ describe("runfree run", () => {
       [["run", "claude", "--prompt-file", "task.md", "--timeout", "0"], /--timeout/],
       [["run", "claude", "--prompt-file", "task.md", "--timeout", "25h"], /--timeout must be at most 24h/],
       [["run", "claude", "--prompt-file", "task.md", "--no-accept-denied-writes"], /Unknown argument/],
+      [["run", "claude", "--prompt-file", "task.md", "--credential"], /credential/],
+      [["run", "claude", "--prompt-file", "task.md", "--credential", "github,"], /--credential needs a credential name/],
+      [["run", "claude", "--prompt-file", "task.md", "--credential", "Git Hub"], /is not a credential name/],
     ];
     for (const [args, reason] of cases) {
       const error = await refusal(runCommandApp(strictContext(cwd), args, neverDelegate));
@@ -136,7 +139,7 @@ describe("runfree run", () => {
     seams.result = async () => 68;
     const status = await runCommandApp(
       strictContext(cwd, { runtimeContext: () => rc }),
-      ["run", "claude", "--prompt-file", "task.md", "--timeout", "30m", "--accept-denied-writes", "--verbose"],
+      ["run", "claude", "--prompt-file", "task.md", "--timeout", "30m", "--accept-denied-writes", "--verbose", "--credential", "github,gemini", "--credential", "stripe", "--mcp", "linear,docs"],
       neverDelegate,
     );
     expect(status).toBe(68);
@@ -147,6 +150,8 @@ describe("runfree run", () => {
     // The prompt path resolves against the invocation directory, not the
     // `--workspace` project.
     expect(options).toEqual({
+      credentials: ["gemini", "github", "stripe"],
+      mcpServers: ["docs", "linear"],
       promptFile: path.join(cwd, "task.md"),
       timeoutMs: 30 * 60 * 1000,
       acceptDeniedWrites: true,
@@ -170,7 +175,7 @@ describe("runfree run", () => {
     expect(seams.calls[0]?.[2]).toBe(agentId);
   });
 
-  test("without optional flags no timeout is set and denied writes are not accepted", async () => {
+  test("without optional flags no timeout is set, denied writes are not accepted, and no credential is used", async () => {
     const cwd = tempDir();
     const prompt = path.join(cwd, "task.md");
     fs.writeFileSync(prompt, "do the thing\n");
@@ -180,7 +185,7 @@ describe("runfree run", () => {
       neverDelegate,
     );
     expect(status).toBe(0);
-    expect(seams.calls[0]?.[3]).toEqual({ promptFile: prompt, acceptDeniedWrites: false, verbose: false });
+    expect(seams.calls[0]?.[3]).toEqual({ promptFile: prompt, acceptDeniedWrites: false, credentials: [], mcpServers: [], verbose: false });
   });
 
   test("an orchestrator failure is not reinterpreted as a usage error", async () => {

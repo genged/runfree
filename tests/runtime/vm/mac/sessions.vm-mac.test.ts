@@ -108,7 +108,7 @@ describe("sessions with real agent VMs on macOS", () => {
     const mine = {};
     const other = {};
     const a = await h.table.add(mine, BODY);
-    const b = await h.table.add(other, { ...BODY, launchMode: "headless" });
+    const b = await h.table.add(other, { ...BODY, launchMode: "headless", credentials: [], mcpServers: [] });
     if (!a.ok || !b.ok) throw new Error(`addSession refused: ${JSON.stringify([a, b])}`);
     expect([a.slot, b.slot]).toEqual([1, 2]);
     // F1: eligibility first, then the binding, then the file.

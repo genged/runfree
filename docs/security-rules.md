@@ -27,12 +27,12 @@ that the Enforced line names.
 | [Common rules](#common-rules) | `R-1` to `R-3` |
 | [Network](#network) | `NET-1` to `NET-10` |
 | [Policy](#policy) | `POL-1` to `POL-9` |
-| [Credentials](#credentials) | `CRED-1` to `CRED-8` |
+| [Credentials](#credentials) | `CRED-1` to `CRED-9` |
 | [Git Over HTTPS](#git-over-https) | `GIT-1` to `GIT-10` |
 | [Older Readers](#older-readers) | `OLD-1` to `OLD-4` |
 | [Sessions](#sessions) | `SESS-1` to `SESS-14` |
 | [Write Approval](#write-approval) | `WRITE-1` to `WRITE-8` |
-| [MCP](#mcp) | `MCP-1` to `MCP-11` |
+| [MCP](#mcp) | `MCP-1` to `MCP-12` |
 | [Agent Container](#agent-container) | `AGENT-1` to `AGENT-5` |
 | [Host Files](#host-files) | `FILE-1` to `FILE-5` |
 | [Lifecycle](#lifecycle) | `LIFE-1` to `LIFE-14` |
@@ -530,7 +530,8 @@ Tests: [google-service-account.test.ts](../packages/cli/src/admin/google-service
 - The rule comes from the binding and the source registry only. A host
   environment variable such as `OP_SERVICE_ACCOUNT_TOKEN` does not change
   it, and neither does a cached signing key.
-- The run checks every binding the policy uses after its lock and record,
+- The run checks the binding of every credential it selected (`CRED-9`)
+  after its lock and record,
   and before the prompt copy, Docker, and any source read. It checks again
   on the effective policy generation the launch selects, before the prompt
   copy and Docker. A refusal names the binding and the fix, and the run
@@ -602,6 +603,41 @@ leave macOS asking for the Keychain password in a loop.
 
 Enforced: [keychain-login.ts](../packages/cli/src/admin/keychain-login.ts) `keychainWriteRequest`, `keychainReadStep`, `keychainLockStateFromExit`, [admin-core.ts](../packages/cli/src/admin/admin-core.ts) `writeConnectionLogin`, `connectionSetupSecurityExit`, `connectionKeychainLockCheck`, [onepassword-connection.ts](../packages/cli/src/admin/onepassword-connection.ts) `connectionOpEnv`, `redactLogin`  
 Tests: [keychain-login.test.ts](../packages/cli/src/admin/keychain-login.test.ts), [onepassword-connection.test.ts](../packages/cli/src/admin/onepassword-connection.test.ts), [credential-source-reader.test.ts](../packages/cli/src/admin/credential-source-reader.test.ts), [admin-token-policy.test.ts](../scripts/admin-token-policy.test.ts).
+
+### CRED-9. A headless run uses only the credentials it names.
+
+- `runfree run` uses no credential unless `--credential` names it.
+- The host does not check, read, write, or remove a credential that the run
+  did not name. Startup, the syncs, and the run's credential watcher follow
+  the same selection. So a value that the proxy holds for an interactive
+  session stays as it is.
+- The selection is in the run's root-owned session file, and it arrives in
+  the same write that admits the session. It never comes from the container.
+- For each request the proxy decides from the session before it reads a token
+  file. A credential that is not selected is not read. The request goes out
+  without it when the policy allows an anonymous request, and is refused with
+  `credential-not-selected` otherwise.
+- An OAuth handle works only when every credential its provider is seeded
+  from is selected. This includes an access handle that another session got.
+- A headless session file with no selection is refused. An interactive
+  session file with a selection is refused too.
+- `runfree mcp auth` also starts a headless session. It selects `all`
+  explicitly: a person starts and watches it, it runs only the agent's own
+  login command, and the sign-in may share a host with a credential of the
+  project. `runfree run` cannot select `all`.
+- If a proxy does not know the selection, it refuses the session file. So the
+  run fails closed.
+
+Why: all sessions of a project share one proxy and its token store. Not
+reading a source for a run does not stop the run from using a value that
+another session's launch put there.
+
+Limit: the selection covers the credentials that the proxy adds. It does not
+cover the agent's own login. The OAuth login of an MCP server is covered by
+`MCP-12`.
+
+Enforced: [session-registry.ts](../packages/runtime-contracts/src/session-registry.ts) `sessionMayUseCredential`, [session-file.ts](../packages/runtime-contracts/src/session-file.ts) `parseSessionFileV1`, [policy.ts](../packages/proxy/src/policy.ts) `beforeAllowedRequest`, [oauth-mediation.ts](../packages/proxy/src/oauth-mediation.ts) `readHandle`, [credential-selection.ts](../packages/cli/src/admin/credential-selection.ts) `selectedTokens`  
+Tests: [session-file.test.ts](../packages/runtime-contracts/src/session-file.test.ts), [server-tunnels.test.ts](../packages/proxy/src/server-tunnels.test.ts), [oauth-mediation.test.ts](../packages/proxy/src/oauth-mediation.test.ts), [credential-selection.test.ts](../packages/cli/src/admin/credential-selection.test.ts), [admin-token-policy.test.ts](../scripts/admin-token-policy.test.ts), [headless-run.test.ts](../packages/cli/src/runtime/headless-run.test.ts).
 
 ## Git Over HTTPS
 
@@ -1252,6 +1288,36 @@ Why: a login must not wait for approval, but nothing else may pass as one.
 
 Enforced: [oauth-protocol-read.ts](../packages/proxy/src/oauth-protocol-read.ts) `protocolReadBodyAllowed`, `ProtocolReadRateLimiter`  
 Tests: [oauth-protocol-read.test.ts](../packages/proxy/src/oauth-protocol-read.test.ts), [mcp-enable.live.test.ts](../tests/runtime/live/mcp-enable.live.test.ts).
+
+### MCP-12. A headless run uses only the MCP servers it names.
+
+- `runfree run` uses no MCP server unless `--mcp` names it.
+- The ids of the named remote servers are in the run's root-owned session
+  file. A headless file without them is refused, and so is an interactive
+  file with them.
+- The proxy refuses a request to another server's endpoint, or to a path
+  below it, with `mcp-server-not-selected`. This comes before the approval
+  hold, the credential read, and the upstream connection. Another spelling of
+  the path is the same path. WebSocket upgrades follow the same rule.
+- A stored login works only when its server is selected. This covers access,
+  refresh, and client secret handles, also those another session got.
+- If the proxy has no MCP policy, a run that names servers can use no stored
+  MCP login.
+- Two agents may configure one endpoint. One selected server opens it.
+- The credential that the proxy adds for a named server joins the run's
+  selection (`CRED-9`). If that credential changes while the run starts, the
+  run is refused. The next run uses the new one.
+- `runfree mcp auth` selects `all`, as in `CRED-9`.
+
+Why: all sessions of a project share one proxy, its stored MCP logins, and the
+agents' config files.
+
+Limit: a local server (stdio or loopback) does not pass the proxy. The run
+leaves it out of the agent's list, but the agent can still start the program.
+A server at the root path of a host claims only `/`.
+
+Enforced: [session-registry.ts](../packages/runtime-contracts/src/session-registry.ts) `sessionMayUseMcpServers`, [mcp-operation-policy.ts](../packages/runtime-contracts/src/mcp-operation-policy.ts) `mcpServersAtPath`, [server.ts](../packages/proxy/src/server.ts) `unselectedMcpServers`, [oauth-mediation.ts](../packages/proxy/src/oauth-mediation.ts) `readHandle`, [headless-mcp.ts](../packages/cli/src/runtime/headless-mcp.ts) `resolveHeadlessMcpSelection`  
+Tests: [session-file.test.ts](../packages/runtime-contracts/src/session-file.test.ts), [server-mcp.test.ts](../packages/proxy/src/server-mcp.test.ts), [oauth-mediation.test.ts](../packages/proxy/src/oauth-mediation.test.ts), [headless-mcp.test.ts](../packages/cli/src/runtime/headless-mcp.test.ts), [headless-run.test.ts](../packages/cli/src/runtime/headless-run.test.ts), [headless-run.live.test.ts](../tests/runtime/live/headless-run.live.test.ts).
 
 ## Agent Container
 

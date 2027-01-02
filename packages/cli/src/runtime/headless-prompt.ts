@@ -88,6 +88,10 @@ function promptName(runId: string): string {
   return `${runId}.prompt`;
 }
 
+function mcpConfigName(runId: string): string {
+  return promptName(runId).replace(/prompt$/, "mcp.json");
+}
+
 /**
  * Writes the prompt as `<inbox>/<runId>.prompt` (0600, never over an existing
  * entry, symlinks included) and returns the path the session sees.
@@ -103,9 +107,21 @@ export function writeInboxPrompt(inboxDir: string, runId: string, bytes: Buffer)
   return containerPath;
 }
 
-/** Removes this run's prompt if it is a regular file; absence is fine, anything else is refused. */
+/** Writes the run's Claude MCP server list as `<inbox>/<runId>.mcp.json`, under the same rules as the prompt. */
+export function writeInboxMcpConfig(inboxDir: string, runId: string, text: string): string {
+  const name = mcpConfigName(runId);
+  ensureInbox(inboxDir);
+  fs.writeFileSync(path.join(inboxDir, name), text, { flag: "wx", mode: 0o600 });
+  return `${CONTAINER_INBOX_DIR}/${name}`;
+}
+
+/** Removes this run's prompt and MCP server list; absence is fine, anything but a regular file is refused. */
 export function deleteInboxPrompt(inboxDir: string, runId: string): void {
-  const filePath = path.join(inboxDir, promptName(runId));
+  deleteInboxFile(path.join(inboxDir, mcpConfigName(runId)));
+  deleteInboxFile(path.join(inboxDir, promptName(runId)));
+}
+
+function deleteInboxFile(filePath: string): void {
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(filePath);
@@ -113,7 +129,7 @@ export function deleteInboxPrompt(inboxDir: string, runId: string): void {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw error;
   }
-  if (!stat.isFile()) throw new Error(`headless prompt is not a regular file; left in place: ${filePath} (${statKind(stat)})`);
+  if (!stat.isFile()) throw new Error(`headless run file is not a regular file; left in place: ${filePath} (${statKind(stat)})`);
   try {
     fs.unlinkSync(filePath);
   } catch (error) {

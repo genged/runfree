@@ -1461,7 +1461,7 @@ describe("internal session admission driver", () => {
 
       const outcome = await driver.launchBuiltin("claude", {
         launchConversationId: ID,
-        headless: { promptContainerPath: PROMPT, observer },
+        headless: { promptContainerPath: PROMPT, credentials: ["github"], mcpServers: [], mcpArgs: [], observer },
       });
 
       expect(outcome).toEqual({ status: 0, signal: null });
@@ -1470,12 +1470,12 @@ describe("internal session admission driver", () => {
           kind: "builtin",
           agentId: "claude",
           launchConversationId: ID,
-          headless: { promptContainerPath: PROMPT },
+          headless: { promptContainerPath: PROMPT, mcpArgs: [] },
         }),
       }));
       expect(mocks.createAllocated).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ launchMode: "headless", displayName: "Claude headless run", command: "claude" }),
+        expect.objectContaining({ launchMode: "headless", credentials: ["github"], displayName: "Claude headless run", command: "claude" }),
       );
       const allocatedEvent = "observer-allocated:rf-20260809-abcdef:runfree-session-0123456789ab-rf-20260809-abcdef";
       expect(mocks.events.indexOf("write-allocated")).toBeLessThan(mocks.events.indexOf(allocatedEvent));
@@ -1504,7 +1504,7 @@ describe("internal session admission driver", () => {
 
       await expect(driver.launchBuiltin("claude", {
         launchConversationId: ID,
-        headless: { promptContainerPath: PROMPT },
+        headless: { promptContainerPath: PROMPT, credentials: [], mcpServers: [], mcpArgs: [] },
       })).resolves.toEqual({ status: 0, signal: null });
 
       expect(mocks.removeSessionMetadata).not.toHaveBeenCalled();
@@ -1531,7 +1531,7 @@ describe("internal session admission driver", () => {
       }));
       expect(mocks.createAllocated).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ launchMode: "headless", displayName: "Claude MCP login" }),
+        expect.objectContaining({ launchMode: "headless", credentials: "all", mcpServers: "all", displayName: "Claude MCP login" }),
       );
       expect(mocks.removeSessionMetadata).toHaveBeenCalledWith(expect.anything(), "rf-20260809-abcdef");
       expect(mocks.markSessionInterrupted).not.toHaveBeenCalled();
@@ -1583,7 +1583,7 @@ describe("internal session admission driver", () => {
 
       await expect(driver.launchBuiltin("claude", {
         resume: { conversationId: ID },
-        headless: { promptContainerPath: PROMPT, observer },
+        headless: { promptContainerPath: PROMPT, credentials: [], mcpServers: [], mcpArgs: [], observer },
       })).rejects.toThrow("a headless run cannot resume a conversation");
 
       expect(mocks.createPreflight).not.toHaveBeenCalled();
@@ -1602,7 +1602,7 @@ describe("internal session admission driver", () => {
       const input = fixture();
       const driver = createInternalSessionAdmissionDriver({ ...input, nowEpochMs: () => Date.parse("2026-08-09T00:00:00.000Z") });
 
-      await expect(driver.launchBuiltin("claude", { launchConversationId: ID, headless: { promptContainerPath } }))
+      await expect(driver.launchBuiltin("claude", { launchConversationId: ID, headless: { promptContainerPath, credentials: [], mcpServers: [], mcpArgs: [] } }))
         .rejects.toThrow("headless prompt path");
 
       expect(mocks.createPreflight).not.toHaveBeenCalled();
@@ -5285,7 +5285,7 @@ describe("session admission under the per-session file source", () => {
 
       const launch = driver.launchBuiltin("claude", {
         launchConversationId: "0f8b1a2c-3d4e-4f5a-8b6c-7d8e9f0a1b2c",
-        ...(headless ? { headless: { promptContainerPath: "/runfree/inbox/run-20261025T101500Z-0a1b2c3d.prompt" } } : {}),
+        ...(headless ? { headless: { promptContainerPath: "/runfree/inbox/run-20261025T101500Z-0a1b2c3d.prompt", credentials: [], mcpServers: [], mcpArgs: [] } } : {}),
       });
       await vi.waitFor(() => expect(mocks.events).toContain("release-attached-lock"));
       stalled = true;

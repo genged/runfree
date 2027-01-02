@@ -44,6 +44,7 @@ test("prints the sign-in URL from the session's pipes and reports success", asyn
   expect(seams.launch.mock.calls[0]?.[0]).toMatchObject({
     target: { kind: "mcp-login", agent: "codex", server: "docs" },
     launchMode: "headless",
+    credentials: "all", mcpServers: "all",
     stdio: { kind: "pipes" },
   });
   expect(log.mock.calls[0]?.[0]).toContain(`Sign in to docs at auth.example.com:\n\n${SIGN_IN}\n`);

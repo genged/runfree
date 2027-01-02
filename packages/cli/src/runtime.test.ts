@@ -3954,6 +3954,12 @@ console.log("RESULT " + JSON.stringify({ interactive: await run(false), unattend
     expect(unattended.args.slice(-3)).toEqual(["--quiet", "--initial-source-truth", "--unattended"]);
     const interactive = buildTokenAutoRefreshSpawnPlan({ base, context, parentPid: 1, initialSourceTruth: true });
     expect(interactive.args).not.toContain("--unattended");
+    // A run's watcher gets its selection too, and can be told "none".
+    for (const onlyCredentials of [[], ["gemini", "github"]]) {
+      const selected = buildTokenAutoRefreshSpawnPlan({ base, context, parentPid: 1, unattended: true, onlyCredentials });
+      expect(selected.args.slice(-2)).toEqual(["--unattended", `--only-credentials=${onlyCredentials.join(",")}`]);
+    }
+    expect(interactive.args.join(" ")).not.toContain("--only-credentials");
     // The rule travels as a flag, never as an environment variable a provider would inherit.
     expect(Object.keys(unattended.options.env ?? {}).filter((key) => /UNATTENDED/i.test(key))).toEqual([]);
   });
@@ -10618,7 +10624,7 @@ describe("runtime command flow", () => {
       .rejects.toThrow(/stop at the VM preparation/);
     const prompt = path.join(tmp, "prompt.txt");
     fs.writeFileSync(prompt, "hello\n");
-    const headless = await vmStartSession({ mode: "headless", context, io, agent: "claude", options: { promptFile: prompt, acceptDeniedWrites: false } } as never, deps);
+    const headless = await vmStartSession({ mode: "headless", context, io, agent: "claude", options: { promptFile: prompt, acceptDeniedWrites: false, credentials: [], mcpServers: [] } } as never, deps);
     // A failure before the VM exists is a refusal (65), as on Docker.
     expect(headless).toBe(65);
     expect(prepared).toEqual(["prepare", "prepare"]);

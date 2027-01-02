@@ -14,11 +14,13 @@ import path from "node:path";
 import type { ArgumentsCamelCase } from "yargs";
 
 import { parseDurationSeconds } from "../admin/admin-core.ts";
+import { parseCredentialSelection } from "../admin/credential-selection.ts";
 import { CliError } from "../errors.ts";
 import { nodeRuntimeIO } from "../runtime.ts";
 import { withControlPlaneRebindRefusal } from "../runtime/control-plane-rebind-refusal.ts";
 import { runtimeDryRun } from "../runtime/front.ts";
 import { HeadlessPromptFileError, readPromptFileBounded } from "../runtime/headless-prompt.ts";
+import { parseMcpSelection } from "../runtime/headless-mcp.ts";
 import { runtimeBackend } from "../runtime/backend.ts";
 import { HEADLESS_RUN_EXIT, headlessAgentIds } from "../runtime/headless-run.ts";
 import type { RuntimeContext } from "../runtime/types.ts";
@@ -33,6 +35,8 @@ type RunArgs = {
   agent: string;
   "prompt-file": string;
   timeout?: number;
+  credential?: readonly string[];
+  mcp?: readonly string[];
   "accept-denied-writes": boolean;
   verbose?: boolean;
 };
@@ -41,6 +45,16 @@ function parseRunTimeout(value: string): number {
   const seconds = parseDurationSeconds(value, "--timeout");
   if (seconds > RUN_TIMEOUT_MAX_SECONDS) throw new CliError("--timeout must be at most 24h", HEADLESS_RUN_EXIT.usage);
   return seconds;
+}
+
+function parseRunSelection(parse: (values: readonly string[]) => readonly string[]): (values: string[]) => readonly string[] {
+  return (values) => {
+    try {
+      return parse(values);
+    } catch (error) {
+      throw new CliError(error instanceof Error ? error.message : String(error), HEADLESS_RUN_EXIT.usage);
+    }
+  };
 }
 
 export const runCommand: CommandModule = {
@@ -68,6 +82,22 @@ export const runCommand: CommandModule = {
               requiresArg: true,
               describe: "Stop the run after this long, like 30m or 2h (at most 24h); exits 67",
               coerce: parseRunTimeout,
+            })
+            .option("credential", {
+              type: "string",
+              array: true,
+              requiresArg: true,
+              nargs: 1,
+              describe: "Credential the run may use: a name, or names separated by commas (repeatable); without it the run uses none",
+              coerce: parseRunSelection(parseCredentialSelection),
+            })
+            .option("mcp", {
+              type: "string",
+              array: true,
+              requiresArg: true,
+              nargs: 1,
+              describe: "MCP server the run may use, with its credential: a name, or names separated by commas (repeatable); without it the run uses none",
+              coerce: parseRunSelection(parseMcpSelection),
             })
             .option("accept-denied-writes", {
               type: "boolean",
@@ -129,6 +159,8 @@ export const runCommand: CommandModule = {
             promptFile,
             ...(argv.timeout !== undefined ? { timeoutMs: argv.timeout * 1000 } : {}),
             acceptDeniedWrites: argv["accept-denied-writes"],
+            credentials: argv.credential ?? [],
+            mcpServers: argv.mcp ?? [],
             verbose,
           },
         }));

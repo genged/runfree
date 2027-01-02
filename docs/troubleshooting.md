@@ -317,6 +317,32 @@ Run `runfree approvals --watch` to stay attached as the approver, and
 `runfree approvals --clear-deny` to bring back prompts you told Runfree to stop.
 The rest of the flow is in [Approve-On-Write](cli.md#approve-on-write).
 
+## A headless run's request fails with `credential not selected for this run`
+
+A run uses only the credentials that `--credential` names, and none without
+it. The 403 names the flag to add, for example:
+
+```bash
+runfree run claude --prompt-file task.md --credential github
+```
+
+## A headless run cannot use an MCP server
+
+A run uses only the MCP servers that `--mcp` names, and none without it. The
+agent does not list the others, and a request to one gets a 403 with
+`x-runfree-blocked: mcp-server-not-selected`. Name the server:
+
+```bash
+runfree run claude --prompt-file task.md --mcp linear
+```
+
+- `<agent> has no such MCP server in this project`: use a name from the list
+  it prints.
+- `the project's MCP servers or their credentials changed while the run
+  started`: start the run again. It then uses the new setup.
+- `the project's Codex config.toml could not be read`: fix or remove that
+  file, then start the run again.
+
 ## A headless run exits 65, 66, or 68
 
 `runfree run` never prompts, so a step that would ask refuses instead:
@@ -328,7 +354,10 @@ The rest of the flow is in [Approve-On-Write](cli.md#approve-on-write).
     reads 1Password only through a
     [connection source](cli.md#1password-connection-sources). Run the printed
     `runfree credential set-source ... --via <connection>` command. A command
-    source is refused the same way; use the printed `--from-env` fix.
+    source is refused the same way; use the printed `--from-env` fix. If the
+    prompt does not need that credential, leave it out of `--credential`.
+  - `--credential <name>: the project's approved policy has no such credential`:
+    use a name from the list it prints, or approve the policy that adds it.
   - A locked login Keychain: log in to the Mac, so that the login Keychain is
     unlocked, then run again.
   - A connection login that is missing or that 1Password refuses: run

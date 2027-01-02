@@ -73,7 +73,7 @@ import {
   startStandingSession,
   type StandingSessionHandle,
 } from "./fixture.ts";
-import { parseProbeAnswer } from "./proxy-answer.ts";
+import { curlProbeCommand, parseProbeAnswer, PROXY_UPSTREAM_FAILURE_CODE } from "./proxy-answer.ts";
 import { liveTierSelected } from "./tiers.ts";
 
 const coreTest = liveTierSelected("core") ? test : test.skip;
@@ -112,6 +112,17 @@ const LINGER_GRACE_MS = 3_000;
 /** The write probe host. Every case starts and ends with it at `writeAction=allow`. */
 const WRITE_HOST = "runfree-headless-write.invalid";
 
+/** A host whose every request needs `RUN_CREDENTIAL`; writes to it never ask. */
+const CREDENTIAL_HOST = "runfree-headless-credential.invalid";
+const RUN_CREDENTIAL = "headless-probe";
+const RUN_CREDENTIAL_ENV = "RUNFREE_HEADLESS_PROBE_TOKEN";
+
+/** Two project MCP servers on hosts that never resolve; a run names one of them. */
+const MCP_HOST = "runfree-headless-mcp.invalid";
+const MCP_PICKED = "headless-picked";
+const MCP_LEFT_OUT = "headless-left-out";
+const MCP_INITIALIZE = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+
 /** Where the stub records what it saw, relative to the project root (`/workspace` in the session). */
 const STUB_DIRNAME = ".runfree-headless";
 const STUB_CONTAINER_ROOT = `/workspace/${STUB_DIRNAME}`;
@@ -142,6 +153,8 @@ type StubDirective = Readonly<{
   ignoreSignals?: boolean;
   /** Send one `POST` to this URL (no retry) after any hold, and record the answer. */
   post?: string;
+  /** The JSON body of `post`; `{}` without a content type when absent. */
+  postJson?: string;
   /** The stub's exit code, after it prints its success `result` line. */
   exitCode?: number;
   /** After the `result` line, stay up without output until `<tag>/release` exists. */
@@ -183,6 +196,8 @@ if (directive.ignoreSignals === true) {
 }
 record("argv.json", JSON.stringify(args));
 record("stdin", input);
+const mcpConfig = args.indexOf("--mcp-config");
+if (mcpConfig >= 0) record("mcp-servers.json", JSON.stringify(Object.keys(JSON.parse(fs.readFileSync(args[mcpConfig + 1], "utf8")).mcpServers).sort()));
 record("terminal.json", JSON.stringify({ stdinTty: tty.isatty(0), stdoutTty: tty.isatty(1), stderrTty: tty.isatty(2) }));
 record("ready", os.hostname() + "\\n");
 if (directive.hold === true) {
@@ -195,7 +210,8 @@ if (directive.hold === true) {
 }
 if (typeof directive.post === "string") {
   const started = Date.now();
-  const curl = spawnSync("curl", ["-sS", "--max-time", "120", "-X", "POST", "--data-raw", "{}",
+  const curl = spawnSync("curl", ["-sS", "--max-time", "120", "-X", "POST",
+    ...(typeof directive.postJson === "string" ? ["-H", "content-type: application/json", "--data-raw", directive.postJson] : ["--data-raw", "{}"]),
     "-D", dir + "/post-headers", "-o", "/dev/null", "-w", "%{http_code}", directive.post], { encoding: "utf8" });
   record("post.json", JSON.stringify({ code: String(curl.stdout || "000").trim(), elapsedMs: Date.now() - started, stderr: String(curl.stderr || "") }));
 }
@@ -257,6 +273,22 @@ function configureHeadlessProject(fixture: LiveFixture): void {
   // needs `ask` sets it and restores `allow`.
   runOrThrow(fixture, ["host", "add", WRITE_HOST, "--no-reload"]);
   runOrThrow(fixture, ["host", "rules", WRITE_HOST, "--write", "allow", "--no-reload"]);
+  runOrThrow(fixture, ["host", "add", CREDENTIAL_HOST, "--no-reload"]);
+  runOrThrow(fixture, [
+    "credential", "add", RUN_CREDENTIAL,
+    "--host", CREDENTIAL_HOST,
+    "--header", "Authorization", "--scheme", "bearer",
+    "--from-env", RUN_CREDENTIAL_ENV, "--no-reload",
+  ]);
+  runOrThrow(fixture, ["host", "rules", CREDENTIAL_HOST, "--write", "allow", "--no-reload"]);
+  const mcpPath = path.join(fixture.projectRoot, ".mcp.json");
+  const current = fs.existsSync(mcpPath) ? JSON.parse(fs.readFileSync(mcpPath, "utf8")) as { mcpServers?: Record<string, unknown> } : {};
+  const mcpServers = { ...(current.mcpServers ?? {}) };
+  for (const server of [MCP_PICKED, MCP_LEFT_OUT]) mcpServers[server] = { type: "http", url: `https://${MCP_HOST}/${server}` };
+  fs.writeFileSync(mcpPath, `${JSON.stringify({ ...current, mcpServers })}\n`);
+  for (const server of [MCP_PICKED, MCP_LEFT_OUT]) {
+    runOrThrow(fixture, ["mcp", "enable", "claude", server, "--source", "project", "--no-discover"]);
+  }
 }
 
 function stubDir(fixture: LiveFixture, tag: string): string {
@@ -603,6 +635,8 @@ describe("headless runs (runfree run) on the real backend", () => {
 
   beforeAll(() => {
     requiredBackend();
+    // A placeholder, never a real token; the fixture passes the host environment on.
+    process.env[RUN_CREDENTIAL_ENV] = "headless-not-a-real-token";
     fixture = provisionLiveFixture({ repoRoot: REPO_ROOT, isolateHostHome: true, configure: configureHeadlessProject });
     project = composeProjectName(fixture);
     proxyId = composeServiceContainerId(project, "proxy");
@@ -664,7 +698,7 @@ describe("headless runs (runfree run) on the real backend", () => {
       expect(readPublishedSessionEligibility(proxyId).admissionContractEpoch, "published eligibility epoch")
         .toBe(RUNTIME_ADMISSION_CONTRACT_EPOCH);
       expect(headlessFile.keys.filter((key) => key !== "hostTty" && key !== "hostTermProgram"), "session file keys")
-        .toEqual(interactiveFile.keys.filter((key) => key !== "hostTty" && key !== "hostTermProgram"));
+        .toEqual([...interactiveFile.keys.filter((key) => key !== "hostTty" && key !== "hostTermProgram"), "credentials", "mcpServers"].sort());
       expect(headlessFile.keys, "a headless session records no host terminal").not.toContain("hostTty");
 
       // The prompt is in the inbox while the run is live.
@@ -717,6 +751,76 @@ describe("headless runs (runfree run) on the real backend", () => {
     } finally {
       await abandonRun(run, fixture, tag);
       if (standing) await standing.stop();
+      await forceCleanSessions(fixture);
+    }
+  }, TEST_TIMEOUT_MS);
+
+  coreTest("a run uses only the credentials it names, while an interactive session in the same proxy keeps using the others", async () => {
+    let standing: StandingSessionHandle | undefined;
+    const runs: Array<Readonly<{ tag: string; run: StartedRun }>> = [];
+    const runOnce = async (tag: string, flags: readonly string[]) => {
+      const run = startRun(fixture, writePrompt(fixture, { tag, post: `https://${CREDENTIAL_HOST}/${tag}` }), flags);
+      runs.push({ tag, run });
+      const outcome = await finishRun(run, RUN_READY_TIMEOUT_MS + RUN_FINISH_TIMEOUT_MS, `${tag} run`);
+      expect(outcome.status, `the ${tag} run did not exit 0: ${describeOutput(outcome.output, 4000)}`).toBe(0);
+      return { outcome, post: readStubPost(fixture, tag) };
+    };
+    try {
+      standing = await startStandingSession(fixture);
+      const interactiveId = standing.session.containerId;
+      // Admitted with the credential: the proxy's own answer for a host that never resolves.
+      const interactiveAnswer = () => parseProbeAnswer(dockerOrThrow("interactive credential probe", ["exec", interactiveId, "sh", "-c",
+        curlProbeCommand(`https://${CREDENTIAL_HOST}/interactive`, { maxTimeSeconds: 60 })]));
+      expect(interactiveAnswer(), "the interactive session cannot use the credential").toEqual({ code: PROXY_UPSTREAM_FAILURE_CODE });
+
+      const none = await runOnce("credential-none", []);
+      expect(none.post.blocked, "a run without --credential used the credential").toBe("credential-not-selected");
+      expect(none.post.code).toBe("403");
+      expect(none.outcome.output).toContain(`credentials: none (not used: ${RUN_CREDENTIAL}; add --credential <name>)`);
+      expect(readRunJson(none.outcome).credentials).toEqual([]);
+
+      const named = await runOnce("credential-named", ["--credential", RUN_CREDENTIAL]);
+      expect(named.post, "a run that names the credential cannot use it").toMatchObject({ code: PROXY_UPSTREAM_FAILURE_CODE });
+      expect(named.post.blocked).toBeUndefined();
+      expect(readRunJson(named.outcome).credentials).toEqual([RUN_CREDENTIAL]);
+
+      // The runs left the value the proxy holds for the interactive session alone.
+      expect(interactiveAnswer(), "a run took the credential from the interactive session").toEqual({ code: PROXY_UPSTREAM_FAILURE_CODE });
+    } finally {
+      for (const { tag, run } of runs) await abandonRun(run, fixture, tag);
+      await standing?.stop();
+      await forceCleanSessions(fixture);
+    }
+  }, TEST_TIMEOUT_MS);
+
+  coreTest("a run reaches only the MCP servers it names, and its agent lists only those", async () => {
+    const runs: Array<Readonly<{ tag: string; run: StartedRun }>> = [];
+    const runOnce = async (tag: string, server: string, flags: readonly string[]) => {
+      const run = startRun(fixture, writePrompt(fixture, { tag, post: `https://${MCP_HOST}/${server}`, postJson: MCP_INITIALIZE }), flags);
+      runs.push({ tag, run });
+      const outcome = await finishRun(run, RUN_READY_TIMEOUT_MS + RUN_FINISH_TIMEOUT_MS, `${tag} run`);
+      expect(outcome.status, `the ${tag} run did not exit 0: ${describeOutput(outcome.output, 4000)}`).toBe(0);
+      const listed = JSON.parse(readStubFile(fixture, tag, "mcp-servers.json")) as string[];
+      return { outcome, listed, post: readStubPost(fixture, tag) };
+    };
+    try {
+      const none = await runOnce("mcp-none", MCP_PICKED, []);
+      expect(none.post, "a run without --mcp reached an MCP server").toMatchObject({ code: "403", blocked: "mcp-server-not-selected" });
+      expect(none.listed).toEqual([]);
+      expect(none.outcome.output).toContain("MCP servers: none (not used: ");
+      expect(readRunJson(none.outcome).mcpServers).toEqual([]);
+
+      const picked = await runOnce("mcp-picked", MCP_PICKED, ["--mcp", MCP_PICKED]);
+      expect(picked.post, "a run that names the server cannot reach it").toMatchObject({ code: PROXY_UPSTREAM_FAILURE_CODE });
+      expect(picked.post.blocked).toBeUndefined();
+      expect(picked.listed).toEqual([MCP_PICKED]);
+      expect(readRunJson(picked.outcome).mcpServers).toEqual([MCP_PICKED]);
+
+      const other = await runOnce("mcp-other", MCP_LEFT_OUT, ["--mcp", MCP_PICKED]);
+      expect(other.post, "naming one server opened another").toMatchObject({ code: "403", blocked: "mcp-server-not-selected" });
+      expect(fs.readdirSync(paths.inboxDir).filter((name) => name.startsWith("run-")), "a run file was left in the inbox").toEqual([]);
+    } finally {
+      for (const { tag, run } of runs) await abandonRun(run, fixture, tag);
       await forceCleanSessions(fixture);
     }
   }, TEST_TIMEOUT_MS);

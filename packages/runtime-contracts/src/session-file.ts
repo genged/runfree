@@ -12,6 +12,8 @@ import {
   SESSION_KEY_PATTERN,
   SESSION_SAFE_ID_PATTERN,
   isExactSessionSourceIpv4,
+  isSessionCredentials,
+  isSessionMcpServers,
   isSessionLaunchMode,
   type ProxySessionStableIdentity,
 } from "./session-registry.js";
@@ -62,6 +64,8 @@ const KEYS = [
   "controlPlaneGenerationDigest",
   "admissionContractEpoch",
   "launchMode",
+  "credentials",
+  "mcpServers",
   "name",
   "command",
   "agentCommand",
@@ -72,7 +76,7 @@ const KEYS = [
   "inspectedAt",
   "aliveUntil",
 ] as const;
-const OPTIONAL_KEYS = new Set<string>(["agentCommand", "hostTty", "hostTermProgram"]);
+const OPTIONAL_KEYS = new Set<string>(["credentials", "mcpServers", "agentCommand", "hostTty", "hostTermProgram"]);
 
 export type SessionFileV1 = ProxySessionStableIdentity & {
   v: typeof SESSION_FILE_SCHEMA_VERSION;
@@ -139,6 +143,11 @@ export function parseSessionFileV1(raw: string, expectedKeyFromName: string): Se
     || !Number.isSafeInteger(value.admissionContractEpoch)
     || value.admissionContractEpoch < 1) return undefined;
   if (!isSessionLaunchMode(value.launchMode)) return undefined;
+  // A headless session without its credential and MCP server selections is
+  // refused, never served as unrestricted; an interactive one cannot carry any.
+  if (value.launchMode === "headless"
+    ? !isSessionCredentials(value.credentials) || !isSessionMcpServers(value.mcpServers)
+    : Object.hasOwn(value, "credentials") || Object.hasOwn(value, "mcpServers")) return undefined;
   if (typeof value.nonce !== "string" || !SESSION_FILE_NONCE_PATTERN.test(value.nonce)) return undefined;
 
   const inspectedAt = isoTimestamp(value.inspectedAt);

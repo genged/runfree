@@ -4,6 +4,7 @@
 import fs from "node:fs";
 
 import { isCancel, password } from "@clack/prompts";
+import { parseCredentialSelection } from "../../admin/credential-selection.ts";
 import type { ArgumentsCamelCase, Argv } from "yargs";
 
 import { createAdminState } from "../../admin/context.ts";
@@ -85,6 +86,7 @@ type SyncArgs = {
   "delay-first-sync"?: boolean;
   "initial-source-truth"?: boolean;
   unattended?: boolean;
+  "only-credentials"?: string;
   "no-cache-source-secrets"?: boolean;
 };
 type SourceAddArgs = {
@@ -377,6 +379,11 @@ export const credentialCommand: CommandModule = {
                 hidden: true,
                 describe: "Read only sources that never ask a person (internal: the credential watcher of a headless run)",
               })
+              .option("only-credentials", {
+                type: "string",
+                hidden: true,
+                describe: "Act only on these credentials, separated by commas; empty means none (internal: the credential watcher of a headless run)",
+              })
               .option("no-cache-source-secrets", { type: "boolean", describe: "Disable memory-only source-secret caching" }),
             handler((argv: ArgumentsCamelCase<SyncArgs>) => run(() => credentialSyncIntent({
               verbose: Boolean(argv.verbose),
@@ -385,6 +392,9 @@ export const credentialCommand: CommandModule = {
               delayFirstSync: Boolean(argv["delay-first-sync"]),
               initialSourceTruth: Boolean(argv["initial-source-truth"]),
               unattended: Boolean(argv.unattended),
+              ...(argv["only-credentials"] !== undefined
+                ? { onlyCredentials: argv["only-credentials"] === "" ? [] : parseCredentialSelection([argv["only-credentials"]]) }
+                : {}),
               cacheSourceSecrets: !argv["no-cache-source-secrets"],
             }))),
           )

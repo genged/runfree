@@ -26,7 +26,8 @@ import type { HeadlessRuntimeHooks, HeadlessRuntimeResult } from "../runtime.ts"
 import { deferSignalExit } from "../signal-exit.ts";
 import { createHeadlessRuntimeIO, enterHeadlessTerminalMode } from "../terminal-mode.ts";
 import { forbidCredentialInteraction } from "../admin/credential-interaction.ts";
-import { flushWarnings, runfreeError, warn } from "../warnings.ts";
+import { holdCredentialSelection } from "../admin/credential-selection.ts";
+import { flushWarnings, runfreeError, runfreeLog, warn } from "../warnings.ts";
 import {
   createHeadlessOutputParser,
   decideHeadlessOutcome,
@@ -61,8 +62,18 @@ import {
   uncheckedAuthority,
   type HeadlessAskExposure,
 } from "./headless-write-posture.ts";
+import {
+  assertHeadlessMcpSelectionCurrent,
+  headlessMcpArgs,
+  HeadlessMcpSelectionError,
+  omittedMcpServers,
+  resolveHeadlessMcpSelection,
+  type HeadlessMcpSelection,
+} from "./headless-mcp.ts";
 import { dockerClientEnvOptions } from "./docker.ts";
 import { createDockerClient } from "./docker-client.ts";
+import { SESSION_CREDENTIALS_MAX } from "@runfree/runtime-contracts/session-registry";
+import { readActiveEffectiveControl } from "../control/effective.ts";
 import {
   assertBuiltinLaunchAgent,
   launchHeadlessAgentThroughAdmission,
@@ -117,6 +128,10 @@ export type HeadlessRunOptions = Readonly<{
   promptFile: string;
   timeoutMs?: number;
   acceptDeniedWrites: boolean;
+  /** The only credentials the run may use (`parseCredentialSelection`); empty for none. */
+  credentials: readonly string[];
+  /** The only MCP servers the run may use (`parseMcpSelection`); empty for none. */
+  mcpServers: readonly string[];
   verbose?: boolean;
 }>;
 
@@ -140,6 +155,15 @@ export type HeadlessRunDeps = Readonly<{
   createSpawner: (sinks: HeadlessForegroundSinks) => HeadlessForegroundCapture;
   writePosture: (activeContext: RuntimeContext) => HeadlessAskExposure;
   uncheckedAuthority: (activeContext: RuntimeContext, agentName: string) => HeadlessUncheckedAuthority;
+  /** The credentials of the effective policy that the run did not select. */
+  unselectedCredentials: (activeContext: RuntimeContext, selected: readonly string[]) => readonly string[];
+  /** The run's MCP server selection (headless-mcp.ts). */
+  mcp: Readonly<{
+    resolve: typeof resolveHeadlessMcpSelection;
+    assertCurrent: typeof assertHeadlessMcpSelectionCurrent;
+    args: typeof headlessMcpArgs;
+    omitted: typeof omittedMcpServers;
+  }>;
   countDenials: (input: HeadlessDenialCountInput) => number | null;
   acquireLock: (input: AcquireHeadlessRunLockInput) => HeadlessRunLock;
   signals: HeadlessRunSignalSource;
@@ -162,7 +186,12 @@ export type HeadlessRunDeps = Readonly<{
    * read or checked with 1Password. It reads no credential value; it prints
    * its own refusal.
    */
-  credentialPreflight: (context: RuntimeContext, io: RuntimeIO) => Promise<number>;
+  credentialPreflight: (
+    context: RuntimeContext,
+    io: RuntimeIO,
+    /** `selected`: the launch chose its policy generation, so an unknown `--credential` name is final. */
+    policy: "before-selection" | "selected",
+  ) => Promise<number>;
 }>;
 
 /** The backend that starts the run supplies its runtime; the rest has defaults. */
@@ -173,6 +202,13 @@ const DEFAULT_DEPS: Omit<HeadlessRunDeps, "runtime" | "finalEventGraceMs"> = Obj
   createSpawner: (sinks: HeadlessForegroundSinks) => createHeadlessForegroundSpawner(sinks),
   writePosture: headlessAskExposure,
   uncheckedAuthority,
+  unselectedCredentials,
+  mcp: Object.freeze({
+    resolve: resolveHeadlessMcpSelection,
+    assertCurrent: assertHeadlessMcpSelectionCurrent,
+    args: headlessMcpArgs,
+    omitted: omittedMcpServers,
+  }),
   countDenials: countHeadlessDenials,
   acquireLock: acquireHeadlessRunLock,
   signals: process,
@@ -182,8 +218,21 @@ const DEFAULT_DEPS: Omit<HeadlessRunDeps, "runtime" | "finalEventGraceMs"> = Obj
   },
   now: () => new Date(),
   stdout: (line: string) => console.log(line),
-  credentialPreflight: (context: RuntimeContext, io: RuntimeIO) => io.admin({ kind: "unattended-credential-check" }, context),
+  credentialPreflight: (context: RuntimeContext, io: RuntimeIO, policy) => io.admin({
+    kind: "unattended-credential-check",
+    policySelected: policy === "selected",
+  }, context),
 });
+
+/** The effective policy's credentials the run left out, sorted; empty when the policy cannot be read. */
+export function unselectedCredentials(activeContext: RuntimeContext, selected: readonly string[]): readonly string[] {
+  try {
+    const policy = readActiveEffectiveControl(activeContext.project)?.policy;
+    return Object.keys(policy?.tokens ?? {}).filter((name) => !selected.includes(name)).sort();
+  } catch {
+    return [];
+  }
+}
 
 /** Built-in agents with a headless mode: the only `run` targets. */
 export function headlessAgentIds(): string[] {
@@ -311,9 +360,24 @@ export async function runHeadlessAgent(
     throw error;
   }
 
+  let mcp: HeadlessMcpSelection;
+  try {
+    mcp = deps.mcp.resolve(context, agentName, options.mcpServers);
+  } catch (error) {
+    if (!(error instanceof HeadlessMcpSelectionError)) throw error;
+    return refusedMcpSelection(error);
+  }
+  // A selected server brings its own credential.
+  const credentials = Object.freeze([...new Set([...options.credentials, ...mcp.credentials])].sort());
+  if (credentials.length > SESSION_CREDENTIALS_MAX) {
+    return usage(`--credential and --mcp together select more than ${SESSION_CREDENTIALS_MAX} credentials`);
+  }
+
   const releaseTerminalMode = enterHeadlessTerminalMode();
   // The whole run, and every credential read in it, never asks a person.
   const releaseCredentialRule = forbidCredentialInteraction();
+  // And it reads, writes, and removes only the credentials it selected.
+  const releaseCredentialSelection = holdCredentialSelection(credentials, options.credentials);
   const releaseSignalExit = deferSignalExit();
   const cancel = new AbortController();
   const escalate = new AbortController();
@@ -352,9 +416,11 @@ export async function runHeadlessAgent(
   try {
     return await runUnderLock({
       context,
-      io: createHeadlessRuntimeIO(baseIO),
+      io: createHeadlessRuntimeIO(baseIO, credentials),
       agentName,
       options,
+      credentials,
+      mcp,
       deps,
       prompt,
       outputFormat: headless.outputFormat,
@@ -368,6 +434,7 @@ export async function runHeadlessAgent(
     deps.signals.off("SIGINT", onSignal);
     deps.signals.off("SIGTERM", onSignal);
     releaseSignalExit();
+    releaseCredentialSelection();
     releaseCredentialRule();
     releaseTerminalMode();
   }
@@ -378,6 +445,9 @@ type RunInput = Readonly<{
   io: RuntimeIO;
   agentName: string;
   options: HeadlessRunOptions;
+  /** The selected credentials, with those of the selected MCP servers. */
+  credentials: readonly string[];
+  mcp: HeadlessMcpSelection;
   deps: HeadlessRunDeps;
   prompt: Buffer;
   outputFormat: Parameters<typeof createHeadlessOutputParser>[0];
@@ -388,8 +458,14 @@ type RunInput = Readonly<{
   stoppedAfterFinalEvent: () => boolean;
 }>;
 
+function refusedMcpSelection(error: HeadlessMcpSelectionError): number {
+  runfreeError(`run refused (65): ${error.message}`);
+  runfreeError("the headless run did not start");
+  return HEADLESS_RUN_EXIT.refused;
+}
+
 async function runUnderLock(input: RunInput): Promise<number> {
-  const { context, io, agentName, options, deps } = input;
+  const { context, io, agentName, options, credentials, mcp, deps } = input;
   const { stateDir, inboxDir, sessionsDir } = context.project.paths;
   const startedAt = deps.now();
   const runId = createHeadlessRunId(startedAt);
@@ -399,6 +475,8 @@ async function runUnderLock(input: RunInput): Promise<number> {
     agent: agentName,
     startedAt: startedAt.toISOString(),
     acceptDeniedWrites: options.acceptDeniedWrites,
+    credentials: options.credentials,
+    mcpServers: options.mcpServers,
   };
 
   try {
@@ -475,21 +553,29 @@ async function runUnderLock(input: RunInput): Promise<number> {
     record.startStderrTee();
     if (input.aborted() !== undefined) {
       refused = true;
-    } else if ((await deps.credentialPreflight(context, io)) !== 0) {
+    } else if ((await deps.credentialPreflight(context, io, "before-selection")) !== 0) {
       // A source that may ask: refused before the prompt copy, Docker, and
       // any credential read. The lock and the record are the run's own.
       refused = true;
     } else {
       let promptContainerPath: string | undefined;
+      let mcpArgs: readonly string[] = [];
       const result = await deps.runtime(context, io, agentName, { verbose: options.verbose === true }, {
         afterControlSelection: async () => {
           // The start may have selected a newer effective policy generation
           // than the one checked above: check its bindings too, before the
           // prompt copy and Docker.
-          const preflight = await deps.credentialPreflight(context, io);
+          const preflight = await deps.credentialPreflight(context, io, "selected");
           if (preflight !== 0) return preflight;
+          try {
+            deps.mcp.assertCurrent(context, agentName, mcp, credentials);
+            promptWritten = true;
+            mcpArgs = deps.mcp.args(context, agentName, mcp.names, { inboxDir, runId });
+          } catch (error) {
+            if (!(error instanceof HeadlessMcpSelectionError)) throw error;
+            return refusedMcpSelection(error);
+          }
           promptContainerPath = writeInboxPrompt(inboxDir, runId, input.prompt);
-          promptWritten = true;
           return 0;
         },
         beforeLaunch: (activeContext) => {
@@ -500,6 +586,14 @@ async function runUnderLock(input: RunInput): Promise<number> {
           // session, so an exposed run still starts (maintainer decision
           // 2026-10-29). The list goes to run.json, one line to the terminal.
           askExposure = deps.writePosture(activeContext);
+          const unselected = deps.unselectedCredentials(activeContext, credentials);
+          if (unselected.length > 0) {
+            runfreeLog(`credentials: ${options.credentials.join(", ") || "none"} (not used: ${unselected.join(", ")}; add --credential <name>)`);
+          }
+          const omitted = deps.mcp.omitted(activeContext, agentName, mcp.names);
+          if (omitted.length > 0) {
+            runfreeLog(`MCP servers: ${mcp.names.join(", ") || "none"} (not used: ${omitted.join(", ")}; add --mcp <name>)`);
+          }
           const warning = headlessWritePostureWarning(askExposure, { acceptDeniedWrites: options.acceptDeniedWrites });
           if (warning !== undefined) {
             warn(warning);
@@ -522,6 +616,9 @@ async function runUnderLock(input: RunInput): Promise<number> {
             reprepare: launch.reprepare,
             headless: {
               promptContainerPath,
+              credentials,
+              mcpServers: mcp.serverIds,
+              mcpArgs,
               observer: {
                 allocated: (allocated) => {
                   session.sessionId = allocated.sessionId;
@@ -649,7 +746,7 @@ async function runUnderLock(input: RunInput): Promise<number> {
 /** The record of a run skipped by a held lock; best effort, the exit is 66 regardless. */
 function writeSkippedRecord(
   input: RunInput,
-  baseRun: Pick<HeadlessRunJson, "v" | "runId" | "agent" | "startedAt" | "acceptDeniedWrites">,
+  baseRun: Pick<HeadlessRunJson, "v" | "runId" | "agent" | "startedAt" | "acceptDeniedWrites" | "credentials" | "mcpServers">,
 ): void {
   try {
     const record = createRunRecord(input.context.project.paths.stateDir, baseRun.runId, { projectRoot: input.context.projectRoot });
