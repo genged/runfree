@@ -158,7 +158,8 @@ describe("readCredentialSource", () => {
     const op = script("op-doc", `echo "$1" >> '${log}'; [ "$1" = read ] && while :; do sleep 0.1; done; echo document-value`);
     const lifetime = watchLifetime();
     const reading = readCredentialSource({ tokenName: "probe", fingerprint: "f".repeat(64), plan: { kind: "1password", read: onePasswordRead(op, "op://Private/AuthKey") } }, lifetime);
-    expect(await waitFor(() => fs.existsSync(log))).toBe(true);
+    // The shell creates the log before it writes the line, so wait for the line.
+    expect(await waitFor(() => fs.existsSync(log) && fs.readFileSync(log, "utf8") === "read\n")).toBe(true);
     await lifetime.close();
     expect(await reading).toEqual({ kind: "cancelled" });
     expect(fs.readFileSync(log, "utf8").split("\n").filter(Boolean)).toEqual(["read"]);
