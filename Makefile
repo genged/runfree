@@ -12,7 +12,7 @@ help:
 		'  make test-runtime         Release gate: the whole live suite. Up to 4 files at a time, fewer when Docker has little memory' \
 		'  make test-all             All static, unit, template, live runtime, and packaged offline/live tests' \
 		'' \
-		'Live targets take TEST_RUNTIME_BACKEND (default docker-engine on Linux, else docker-desktop) and TEST_RUNTIME_WORKERS (files at a time).' \
+		'Live targets take TEST_RUNTIME_BACKEND (default docker-engine on Linux, else docker-desktop), TEST_RUNTIME_WORKERS (files at a time), and TEST_RUNTIME_TIMINGS=1 (print how long each timed step took).' \
 		'' \
 		'Specialist:' \
 		'  make test-static          Syntax/config checks only' \
