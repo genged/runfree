@@ -739,6 +739,7 @@ async function continueControlPlaneRebind(
         }
         transaction = nextTransaction(input, transaction, "complete");
         break;
+      case "complete":
       default:
         throw new Error(`unsupported control-plane rebind phase: ${transaction.phase}`);
     }

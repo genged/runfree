@@ -223,7 +223,7 @@ export class SessionTeardownIncompleteError extends AggregateError {
 function failureIdentity(failure: unknown, depth = 0): string {
   if (!(failure instanceof Error)) return String(failure);
   const evidence = (failure as { evidence?: unknown }).evidence;
-  let evidenceText = "";
+  let evidenceText: string;
   try {
     evidenceText = evidence === undefined ? "" : JSON.stringify(evidence);
   } catch {

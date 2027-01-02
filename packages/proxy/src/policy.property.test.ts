@@ -532,7 +532,8 @@ describe("proxy policy path confusion properties", () => {
             expect(pushCategory, where).toBe(url.search === "?service=git-receive-pack");
             expect(classification.write, where).toBe(pushCategory);
             break;
-          default:
+          case "lfs-batch":
+          case "lfs-locks":
             expect(pushCategory, where).toBe(false);
         }
       }),

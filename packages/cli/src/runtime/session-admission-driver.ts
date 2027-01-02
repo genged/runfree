@@ -1790,7 +1790,7 @@ class InternalBuiltinAdmissionProbeSteps implements SessionAdmissionProbeSteps {
     try {
       return create();
     } catch (refusal) {
-      let reclaimed = 0;
+      let reclaimed: number;
       try {
         this.#lock();
         reclaimed = reclaimStaleSessionMcpCallbackForwarders({

@@ -127,7 +127,7 @@ function namedSourcesEqual(left: NamedSource, right: NamedSource): boolean {
 function sourceUsers(registryName: string): string[] {
   const users: string[] = [];
   const projectsDir = path.join(runfreeConfigRoot(childEnv()), "projects");
-  let projectDirs: string[] = [];
+  let projectDirs: string[];
   try {
     projectDirs = fs.readdirSync(projectsDir).map((entry) => path.join(projectsDir, entry));
   } catch (error) {

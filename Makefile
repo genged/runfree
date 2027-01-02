@@ -117,7 +117,7 @@ test-static:
 		echo 'project-id label filters must go through runtime/container-inventory.ts (images.ts keeps its image-scope filters)' >&2; \
 		exit 1; \
 	fi
-	pnpm check
+	pnpm lint
 	pnpm typecheck
 	jq empty package.json packages/proxy/package.json packages/cli/templates/network-policy.json packages/agent-runtime/runtime-inputs.lock.json
 

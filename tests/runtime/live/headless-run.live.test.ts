@@ -308,7 +308,7 @@ type StubPost = Readonly<{ code: string; blocked?: string; elapsedMs: number; st
 
 function readStubPost(fixture: LiveFixture, tag: string): StubPost {
   const post = JSON.parse(readStubFile(fixture, tag, "post.json")) as { code: string; elapsedMs: number; stderr: string };
-  let headers = "";
+  let headers: string;
   try { headers = readStubFile(fixture, tag, "post-headers"); } catch { headers = ""; }
   const answer = parseProbeAnswer(headers, post.code);
   return { ...post, ...(answer.blocked !== undefined ? { blocked: answer.blocked } : {}) };

@@ -539,7 +539,16 @@ export class Projectd {
       case "listForwards":
         if (this.#forwards === undefined || !("body" in request)) break;
         return this.#forwards.list(request.body);
-      default:
+      case "audit":
+      case "clearDeny":
+      case "decide":
+      case "logs":
+      case "pending":
+      case "requestProxyStatus":
+      case "restart":
+      case "setPolicy":
+      case "setToken":
+      case "verbose":
         if (PROXY_OPS.has(request.op) && this.#ops !== undefined && "body" in request) return this.#proxyOp(request.op, request.body);
         break;
     }

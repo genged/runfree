@@ -98,7 +98,7 @@ both the refusal and the reclamation.
 ## Verification
 
 Run the affected Vitest file first, then `pnpm test`; after every change run
-`pnpm check` and `pnpm typecheck` before committing or reporting completion.
+`pnpm lint` and `pnpm typecheck` before committing or reporting completion.
 Runtime asset changes: regenerate assets and run asset-sync tests. Sandbox,
 proxy, firewall, Docker network, or credential-boundary changes are not
 verified until `make test-runtime-core` passes on the final tree. Releases and

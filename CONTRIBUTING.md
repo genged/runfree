@@ -42,8 +42,8 @@ Compose project name comes from the project path alone, so use a scratch
 ## Before you open a pull request
 
 ```bash
-pnpm check        # Biome
-pnpm typecheck    # tsc --noEmit
+pnpm lint         # bun lint; size warnings may not exceed the --max-warnings cap
+pnpm typecheck    # bun check
 pnpm test         # the Vitest suite
 ```
 
@@ -231,8 +231,8 @@ Compose file that says the right thing is not proof that the container has it.
 Adding a dependency, a language, or a toolchain is a maintainer decision, not an
 implementation detail. Open an issue first and present options rather than
 picking one. Runfree deliberately runs TypeScript directly with `tsx` for
-scripts and compiles only the proxy for packaging; `tsc --noEmit` is the normal
-static gate.
+scripts and compiles only the proxy for packaging; `bun check` and `bun lint`
+(configured in `bunfig.toml`) are the static gates.
 
 The same applies to new CI actions, scanners, and recording tools. Actions are
 pinned to commit SHAs, and an unpinned reference fails

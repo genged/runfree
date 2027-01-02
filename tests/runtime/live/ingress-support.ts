@@ -677,7 +677,7 @@ export function hostHttpGet(port: string, requestPath: string, timeoutMs = 5000)
  */
 export async function awaitHostReach(port: string, requestPath: string, listener: SessionListener, label: string): Promise<HostHttpResult> {
   const deadline = Date.now() + HOST_REACH_TIMEOUT_MS;
-  let last = "<no attempt>";
+  let last: string;
   for (;;) {
     try {
       const result = await hostHttpGet(port, requestPath);

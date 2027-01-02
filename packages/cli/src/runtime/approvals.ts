@@ -373,7 +373,12 @@ export function actionPhrase(record: Pick<PendingApprovalRecord, "host" | "categ
       return `push code to ${target}`;
     case "websocket":
       return `open a live connection to ${target} it can keep sending data over`;
-    default:
+    case "graphql":
+    case "mcp-tool":
+    case "mcp-unknown":
+    case "method-override":
+    case "method":
+    case "write-path":
       return `make a change on ${target}`;
   }
 }
@@ -832,7 +837,7 @@ export function grantCoverageLabel(grant: WriteApprovalGrantSummary): string {
       return `all tool calls on ${server}`;
     case "mcp-tool":
       return `"${grant.mcp?.tool ?? "<unknown tool>"}" on ${server}`;
-    default:
+    case "mcp-method":
       return `"${grant.mcp?.method ?? "<unknown method>"}" on ${server}`;
   }
 }

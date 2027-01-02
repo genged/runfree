@@ -250,7 +250,6 @@ export function cloneSessionDisk(source: string, target: string, clone: CloneRun
     fs.fchmodSync(fd, 0o600);
   } catch (error) {
     if (fd !== undefined) fs.closeSync(fd);
-    fd = undefined;
     fs.rmSync(target, { force: true });
     throw error;
   }

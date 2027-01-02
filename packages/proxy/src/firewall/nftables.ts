@@ -412,7 +412,7 @@ export function renderHostServiceTeardown(
 export async function applyRuleset(plan: FirewallPlan, runner: CommandRunner): Promise<void> {
   validateFirewallPlan(plan);
   const { tableName } = plan.nftables;
-  let tableExists = false;
+  let tableExists: boolean;
   try {
     await runner.run("nft", ["list", "table", "inet", tableName]);
     tableExists = true;

@@ -104,6 +104,7 @@ export function realExecutableForRunner(command: string, env: NodeJS.ProcessEnv)
       fs.accessSync(candidate, fs.constants.X_OK);
       return fs.realpathSync(candidate);
     } catch {
+      // Not executable: try the next PATH entry.
     }
   }
   return undefined;

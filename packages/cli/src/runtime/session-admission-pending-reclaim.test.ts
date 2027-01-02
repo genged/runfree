@@ -208,7 +208,8 @@ function build(scenario: Scenario): Harness {
       case "removing": return containerInspect(CONTAINER_ID, "removing", SESSION_LABELS, sessionName);
       case "foreign": return containerInspect(CONTAINER_ID, "exited", { "io.runfree.project-id": "ffffffffffff" });
       case "malformed": return { status: 0, stdout: "not json", stderr: "" };
-      default: return DAEMON_DOWN;
+      case "unavailable":
+      case undefined: return DAEMON_DOWN;
     }
   };
   const callback = scenario.callback ?? "none";

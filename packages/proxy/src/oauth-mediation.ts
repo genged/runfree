@@ -1024,7 +1024,7 @@ function replaceSecretHandleInBasicAuth(
 ): BasicAuthReplacement {
   const credentials = decodeBasicCredentials(headerValue(headers, "authorization"));
   if (!credentials) return {};
-  let decodedSecret = credentials.secret;
+  let decodedSecret: string;
   try {
     decodedSecret = decodeURIComponent(credentials.secret);
   } catch {

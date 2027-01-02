@@ -244,36 +244,20 @@ export function printHelpTopic(topic: string | undefined): void {
   if (!HELP_TOPICS.includes(topic as HelpTopic)) {
     die(`unknown help topic: ${topic} (known: ${knownHelpTopics()})`);
   }
-  switch (topic as HelpTopic) {
-    case "quickstart":
-      console.log(helpQuickstart());
-      return;
-    case "run":
-      console.log(helpRun());
-      return;
-    case "network":
-      console.log(helpNetwork());
-      return;
-    case "credentials":
-      console.log(helpCredentials());
-      return;
-    case "services":
-      console.log(helpServices());
-      return;
-    case "mcp":
-      console.log(helpMcp());
-      return;
-    case "deps":
-      console.log(helpDeps());
-      return;
-    case "image":
-      console.log(helpImage());
-      return;
-    case "diagnostics":
-      console.log(helpDiagnostics());
-      return;
-  }
+  console.log(TOPIC_TEXT[topic as Exclude<HelpTopic, "all">]());
 }
+
+const TOPIC_TEXT: Record<Exclude<HelpTopic, "all">, () => string> = {
+  quickstart: helpQuickstart,
+  run: helpRun,
+  network: helpNetwork,
+  credentials: helpCredentials,
+  services: helpServices,
+  mcp: helpMcp,
+  deps: helpDeps,
+  image: helpImage,
+  diagnostics: helpDiagnostics,
+};
 
 // `runfree help all` complete reference. The command descriptions below remain
 // the authoritative per-command reference; the trailing Examples section is
