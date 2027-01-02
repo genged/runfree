@@ -91,9 +91,9 @@ export type CredentialLifetime = Readonly<{
 export type CredentialLifetimeOptions = Readonly<{
   /**
    * The inherited read end of the session's lifetime pipe; the parent never
-   * writes. Under Node its end of file stops the lifetime at the next
-   * event-loop turn. Under Bun (still in 1.4.5) a socket on an inherited pipe emits
-   * no end, close or error, so there the parent poll below is the wake-up.
+   * writes. Its end of file stops the lifetime at the next event-loop turn.
+   * It comes only once every copy of the write end is closed, so the parent
+   * poll below still covers a parent that exits while another process holds one.
    * It is never read synchronously: under Bun the descriptor stays blocking,
    * and a read would wait for the end of file.
    */
@@ -103,7 +103,7 @@ export type CredentialLifetimeOptions = Readonly<{
    * `assertActive()`: `spawnParentAlive` answers it without an event-loop
    * turn, which a check between `spawnSync` calls needs. Also polled every
    * `PARENT_POLL_MS` while the lifetime is active, so a watch that awaits
-   * async work stops soon after its parent exits under any runtime.
+   * async work stops soon after its parent exits, even if the pipe stays open.
    */
   parentAlive?: () => boolean;
   /** Process signals that stop the lifetime. */
@@ -159,8 +159,8 @@ export function spawnParentAlive(value: string | undefined): boolean {
  * One lifetime per watch process. Transitions `active -> stopping` on the first
  * stop cause and `stopping -> joined` in `close()`. Stop causes: the parent
  * probe failing, seen synchronously by `assertActive()` and by a poll within
- * `PARENT_POLL_MS` while the watch awaits; a stop signal, seen at the next
- * event-loop turn; and, under Node only, lifetime pipe EOF/close/error.
+ * `PARENT_POLL_MS` while the watch awaits; a stop signal, or
+ * lifetime pipe EOF/close/error, seen at the next event-loop turn.
  */
 export function createCredentialLifetime(options: CredentialLifetimeOptions = {}): CredentialLifetime {
   const controller = new AbortController();
@@ -214,8 +214,8 @@ export function createCredentialLifetime(options: CredentialLifetimeOptions = {}
     if (options.parentAlive && !options.parentAlive()) stop("parent-gone");
   };
 
-  // The portable wake-up for a parent exit while the watch awaits (a provider
-  // read, a sleep). Unref'd: it never keeps the process alive.
+  // The wake-up that needs no pipe, for a parent exit while the watch awaits
+  // (a provider read, a sleep). Unref'd: it never keeps the process alive.
   if (options.parentAlive && cause === undefined) {
     parentPoll = setInterval(probe, PARENT_POLL_MS);
     parentPoll.unref();

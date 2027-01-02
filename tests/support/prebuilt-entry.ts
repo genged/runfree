@@ -110,12 +110,8 @@ export function cliCommand(): CliCommand {
   return cliNodeCommand();
 }
 
-/**
- * The CLI under Node with tsx (the dev wrapper's fallback when Bun is absent).
- * Only for a case that proves Node-only behavior the compiled (Bun)
- * executable does not have, and says so; everything else uses `cliCommand()`.
- */
-export function cliNodeCommand(): CliCommand {
+/** The CLI under Node with tsx: the fallback when the executable was not built. */
+function cliNodeCommand(): CliCommand {
   return { command: process.execPath, args: ["--import", "tsx", CLI_ENTRY_SOURCE] };
 }
 

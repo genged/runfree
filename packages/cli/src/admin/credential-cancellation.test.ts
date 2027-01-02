@@ -111,8 +111,8 @@ function raceHung<T>(work: Promise<T>, ms: number): Promise<T | "hung"> {
 // session spawns its watcher (detached, lifetime pipe at fd 3, its own PID in
 // the environment), waits for the probe's "open" line, then exits. The pipe
 // is the test's own, passed through the parent, so it stays open after the
-// parent exits: only the parent check can see the exit, under either runtime
-// (under Node, a pipe the parent owned would also stop the lifetime). The probe
+// parent exits: only the parent check can see the exit (a pipe the parent
+// owned would also stop the lifetime). The probe
 // body runs with `lifetime` already created; it reports to a file, which
 // outlives the parent.
 async function runOrphanedProbe(runtime: Runtime, body: string): Promise<{
@@ -248,8 +248,8 @@ await lifetime.close();
   }, 60_000);
 
   test("a parent exit stops a lifetime that awaits, within the parent poll", async () => {
-    // The probe only awaits the abort: no assertActive call runs. Under Bun the
-    // lifetime pipe sees no end of file, so only the parent poll can stop it.
+    // The probe only awaits the abort: no assertActive call runs. The test holds
+    // the lifetime pipe open, so only the parent poll can stop it.
     const run = await runOrphanedProbe(runtime, `
 report({ step: "open", pid: process.pid, ppid: process.ppid, parentPid: Number(process.env.RUNFREE_TOKEN_SYNC_WATCH_PARENT_PID) });
 const keepAlive = setInterval(() => {}, 1_000);
@@ -287,10 +287,9 @@ report({ cause: lifetime.stopCause() ?? null });
     expect(probe.lines()).toEqual([{ cause: null }]);
   }, 60_000);
 
-  // Node only: Bun's net.Socket (still in 1.4.5) on an inherited pipe emits no end,
-  // close or error when the parent closes its end, so getppid plus the parent
-  // poll is the portable path (the tests above).
-  test.runIf(runtime === "node")("a closed lifetime pipe stops the lifetime at the next event-loop turn", async () => {
+  // No parent check here: only the pipe's end of file can stop it. Bun before
+  // 1.5 gave none.
+  test("a closed lifetime pipe stops the lifetime at the next event-loop turn", async () => {
     const probe = startProbe(runtime, `
 const lifetime = createCredentialLifetime({ lifetimeFd: 3, signals: [] });
 lifetime.assertActive();

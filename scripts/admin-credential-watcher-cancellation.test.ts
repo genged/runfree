@@ -703,32 +703,31 @@ describe("credential watcher cancellation (F08)", () => {
     }).toEqual({ watcherGone: true, providersRunning: [], completed: false, removals: 0, ...before });
   });
 
-  // Node only: under Bun (still in 1.4.5) a socket on the inherited pipe emits no end
-  // or close, so a pipe closed by a parent that stays alive wakes nothing.
-  // There a deliberate stop is the stop protocol's SIGTERM, covered above.
-  reproduction("lifetime EOF while the parent is still alive during an op read changes nothing", async () => {
-    const { fakeDocker, op } = await oneTokenFixture();
-    await seed(fakeDocker, [op.bin]);
-    const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
-    const before = credentialSnapshot();
-    op.setMode("read", "slow-fail");
+  for (const runtime of WATCH_RUNTIMES) {
+    reproduction(`lifetime EOF while the parent is still alive during an op read changes nothing (${runtime})`, async () => {
+      const { fakeDocker, op } = await oneTokenFixture();
+      await seed(fakeDocker, [op.bin]);
+      const { socketPath } = await startDockerBridge(fakeDocker.fakeBin);
+      const before = credentialSnapshot();
+      op.setMode("read", "slow-fail");
 
-    // The real parent closes only the pipe: no signal, and its PID stays the
-    // watcher's parent, so the pipe's end of file is the only stop cause.
-    const parent = await startWatchParent({ launch: "plan", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]));
-    const read = await waitForProviderStart(op, parent.watcherPid, "read", "GitHub");
-    parent.send("close-pipe");
-    const cleanup = await settleAfterCancellation(parent.watcherPid, [read.pid]);
+      // The real parent closes only the pipe: no signal, and its PID stays the
+      // watcher's parent, so the pipe's end of file is the only stop cause.
+      const parent = await startWatchParent({ launch: "plan", initialSourceTruth: true }, harnessEnv(fakeDocker, socketPath, [op.bin]), runtime);
+      const read = await waitForProviderStart(op, parent.watcherPid, "read", "GitHub");
+      parent.send("close-pipe");
+      const cleanup = await settleAfterCancellation(parent.watcherPid, [read.pid]);
 
-    reached();
-    expect({
-      ...cleanup,
-      completed: op.events().some((event) => event.kind === "end" && event.pid === read.pid),
-      removals: tokenRemovalCount(fakeDocker.dockerLog, "github"),
-      ...credentialSnapshot(),
-    }).toEqual({ watcherGone: true, providersRunning: [], completed: false, removals: 0, ...before });
-    parent.send("exit");
-  });
+      reached();
+      expect({
+        ...cleanup,
+        completed: op.events().some((event) => event.kind === "end" && event.pid === read.pid),
+        removals: tokenRemovalCount(fakeDocker.dockerLog, "github"),
+        ...credentialSnapshot(),
+      }).toEqual({ watcherGone: true, providersRunning: [], completed: false, removals: 0, ...before });
+      parent.send("exit");
+    });
+  }
 
   for (const runtime of WATCH_RUNTIMES) {
     test(`a live PID that is not the watcher's parent (a recycled PID) stops the watcher before any read (${runtime})`, async () => {
