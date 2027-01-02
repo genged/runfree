@@ -52,4 +52,14 @@ describe("the agent image's runfree skill", () => {
     expect(fields.get("description")).not.toMatch(/: /);
     expect(fields.get("description")?.length).toBeLessThanOrEqual(400);
   });
+
+  // Information only: nothing about one machine, project, or account.
+  test("holds no host path and no token-like string", () => {
+    const hostPaths = (text: string) => text.match(/(?<![\w.:<>/~$}-])(?:~[\w.-]*|\$\{?\w+\}?)?\/[\w.-]+[\w./-]*/g) ?? [];
+    for (const sample of ["see (/secrets)", "`/Users/alice/project`", "~/.ssh/id_ed25519", "$HOME/.config/runfree"]) {
+      expect(hostPaths(sample), sample).not.toEqual([]);
+    }
+    expect(hostPaths(skill)).toEqual([]);
+    expect(skill).not.toMatch(/\b(?:sk-|gh[pousr]_|github_pat_|xox[a-z]-|eyJ)[\w-]{8,}|[A-Za-z0-9+_-]{40,}/);
+  });
 });
